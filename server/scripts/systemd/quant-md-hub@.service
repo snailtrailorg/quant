@@ -12,6 +12,7 @@ User=quant
 WorkingDirectory=/data/websites/snailtrail.cc/quant/shared
 EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
 Environment=QUANT_LOG_SOURCE=hub
+Environment=QUANT_ENFORCE_DEPLOY_MARKETS=1
 Environment=QT_QPA_PLATFORM=offscreen
 Environment=INSTANCE_NAME=%i
 Environment=MD_CODE=%i

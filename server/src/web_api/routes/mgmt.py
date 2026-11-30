@@ -156,9 +156,20 @@ def _list(kind: str, cap: str | None = None) -> list[dict]:
     if cap and cap not in domain_capabilities(kind):   # 盲审 B-P2-6：值域校验（防旧词/跨域深链静默空表）
         raise ApiError(400, "IFACE_CAP_INVALID",
                        f"cap 须为 {sorted(domain_capabilities(kind))} 之一（{_KIND_LABEL[kind]}域）")
+    # D32 部署分片（批192b）：按 deploy_markets 收窄列表——provider→market 单源，
+    # 双市场 no-op；运行期读失败降级不过滤留痕（启动期 78 在 192e）。
+    try:
+        from src.quant_common.deploy_config import load_deploy_markets
+        from src.quant_common.markets import PROVIDER_MARKET
+        _deploy_markets = set(load_deploy_markets())
+    except Exception as e:
+        logger.warning("deploy_markets 读取失败（列表不过滤）: %s", e)
+        _deploy_markets = None
     items = []
     for r in config_store.list_rows(kind, cap):
         d = config_store.row_dict(r, kind)
+        if _deploy_markets is not None and PROVIDER_MARKET.get(d["provider"]) not in _deploy_markets:
+            continue
         ok, msg = check_capability_subset(d["provider"], set(d["capabilities"]))
         if not ok:
             logger.warning("%s %s(id=%s) 能力漂移：%s", _KIND_LABEL[kind], d["provider"], d["id"], msg)

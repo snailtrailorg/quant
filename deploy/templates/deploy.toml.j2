@@ -1,0 +1,5 @@
+# D32 部署分片 · 机器级市场配置（批192d）
+# 由 Ansible group_vars.deploy_markets 生成；release 树外 /etc/quant/deploy.toml。
+# 值域 ⊆ MARKETS.keys()（astock/crypto）；缺字段/空/未知市场 ⇒ 入口 EX_CONFIG(78)。
+# 改此文件须 michael 经 bootstrap 装位（bernard 无 sudo）；release 留证比 md5。
+deploy_markets = {{ deploy_markets | to_json }}

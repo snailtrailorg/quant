@@ -67,3 +67,5 @@ deploy_task_units_db_cmd_feishu: "{{ quant_dbro_cmd }} feishu"
 deploy_postverify_probe: true         # W2：staging 探针开（彩排即真验证）
 postverify_healthz_release: false    # 生产 healthz 无 release 字段（版本收敛由 quant-pinned 通道承载）
 deploy_hub_hb_mode: redis            # quant:hb:md-hub：gen+8 字段；批 66b v2=DB 期望集+两代自适应——redis url 不经 env 注入（env_reset 剥除+读错库风险，wrapper 内 .env 单一真源）
+# D32 部署分片（批192d）：彩排默认值；两次彩排用 -e deploy_markets=['astock'] / ['astock','crypto'] 覆盖。
+deploy_markets: [astock, crypto]

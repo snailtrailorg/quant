@@ -9,10 +9,12 @@ User=quant
 WorkingDirectory=/data/websites/snailtrail.cc/quant/shared
 EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
 Environment=QUANT_LOG_SOURCE=celery-beat
+Environment=QUANT_ENFORCE_DEPLOY_MARKETS=1
 Environment=QT_QPA_PLATFORM=offscreen
 ExecStartPre=/usr/bin/mkdir -p /data/websites/snailtrail.cc/quant/shared/runtime
 ExecStart=/data/websites/snailtrail.cc/quant/bin/run-current -m celery -A src.scheduler beat --loglevel=info --schedule /data/websites/snailtrail.cc/quant/shared/runtime/celerybeat-schedule
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=5
 TimeoutStopSec=60
 KillSignal=SIGTERM

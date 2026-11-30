@@ -17,6 +17,15 @@ from src.quant_common.config import valkey_url
 
 load_dotenv()
 
+# D32 部署分片（批192e）：启动期 fail-fast——模块顶层（Celery app 构建前、fork 前一次）
+# 读 deploy_markets；配置错 → SystemExit(78)。三 celery unit 加 RestartPreventExitStatus=78
+# 保证 Failed 不 crashloop。worker/beat/risk 各自 import src.scheduler.app 时校验。
+# env 闸 QUANT_ENFORCE_DEPLOY_MARKETS 由 systemd unit 置 1（真服务启动才强制）；
+# 测试/工具 import 不触发（防 import 即 78 炸测试收集期）。
+from src.quant_common.deploy_config import ensure_deploy_markets as _ensure_deploy_markets
+if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
+    _ensure_deploy_markets()
+
 VALKEY_URL = valkey_url()
 # SE1（F-35）：celery 独立 db（.env 的 CELERY_BROKER_URL/CELERY_RESULT_BACKEND 此前从未被读，
 # broker/backend 直连 VALKEY_URL=db0 与业务键（熔断/JWT 黑名单/锁/去重）混装——一次故障全带走

@@ -2167,6 +2167,17 @@ def _sa4_strategy_unit_files() -> list[str]:
     return [ln.split()[0] for ln in r.stdout.splitlines() if ln.strip()]
 
 
+def provider_of_td_code(code: str) -> str:
+    """D32 部署分片：从 td-exec code 解析 provider（纯函数，供 _desired_units 与测试共用）。
+
+    code 形如 td-xtp / td-binance-perp / td-xtp-2（多账号序号，迁移 0192 生成）：
+    去 td- 前缀 → 剥尾部 -<n> 序号 → 连字符转下划线（PROVIDER_MARKET 键为下划线形态）。
+    """
+    import re as _re
+    raw = code[3:] if code.startswith("td-") else code
+    return _re.sub(r"-\d+$", "", raw).replace("-", "_")
+
+
 def _desired_units(conn) -> list[tuple[str, str]]:
     """声明式期望表（批5 目标 2）：三处真相源归一为 [(unit, source)]，L3 调和循环统一消费。
 
@@ -2179,8 +2190,23 @@ def _desired_units(conn) -> list[tuple[str, str]]:
       一行=一 hub=quant-md-hub@{row.id}；去 crypto 过滤+builtin 常开条目退役）。
       provider 白名单保留（未实现 MD 网关的 provider 不进期望表——防「拉起→78→告警」死循环）
     """
-    cur = conn.execute("SELECT id FROM live_task WHERE status='running'")
-    desired = [(f"quant-live-task@{row[0]}.service", "live_task") for row in cur.fetchall()]
+    # D32 部署分片（批192b）：deploy_markets 单机市场过滤——按 market 维，不按 provider 维。
+    # 双市场 ("astock","crypto") 时 no-op；单市场时非本市场的 unit/symbol 不入期望集。
+    # load_deploy_markets 失败向上传播（不吞），由入口 ensure_deploy_markets 统一 78（192e）。
+    try:
+        from src.quant_common.deploy_config import load_deploy_markets
+        from src.quant_common.markets import market_of_symbol
+        _deploy_markets = set(load_deploy_markets())
+    except Exception as e:
+        # 运行期重读失败：降级放行（沿用旧集语义），不炸 reconciler；启动期 78 在 192e。
+        logger.warning("deploy_markets 读取失败（期望态降级不过滤）: %s", e)
+        _deploy_markets = None
+    cur = conn.execute("SELECT id, symbol FROM live_task WHERE status='running'")
+    desired = []
+    for row in cur.fetchall():
+        if _deploy_markets is not None and row[1] and market_of_symbol(row[1]) not in _deploy_markets:
+            continue
+        desired.append((f"quant-live-task@{row[0]}.service", "live_task"))
     cur = conn.execute(
         "SELECT DISTINCT strategy_id FROM live_task WHERE strategy_id IS NOT NULL")
     linked_sids = {str(row[0]) for row in cur.fetchall()}
@@ -2203,12 +2229,23 @@ def _desired_units(conn) -> list[tuple[str, str]]:
     md_providers |= {prov for (dom, prov) in registered() if dom == DOMAIN_MARKET}
     # I4：期望单元=行存在 ∧ provider 有行情载体；enabled 只管干活/空转，不参与起停
     cur = conn.execute(
-        "SELECT code FROM market_interface WHERE provider = ANY(%s)", (sorted(md_providers),))
+        "SELECT code, market FROM market_interface WHERE provider = ANY(%s)", (sorted(md_providers),))
     for row in cur.fetchall():
+        if _deploy_markets is not None and row[1] not in _deploy_markets:
+            continue
         desired.append((f"quant-md-hub@{row[0]}.service", "hub"))
     # 批188：账号级 TD 执行进程（enabled ∩ execution 能力域；与 web 下发同源 enabled_exec_accounts）
     from src.data_platform.config_store import exec_interface_codes as _exec_codes
+    from src.quant_common.markets import MARKETS, PROVIDER_MARKET
     for code in _exec_codes():
+        if _deploy_markets is not None and len(_deploy_markets) < len(MARKETS):
+            provider = provider_of_td_code(code)
+            # 单市场 fail-closed：未知 provider 也 skip（防序号/命名漂移导致分片机误拉起
+            # 非本市场 unit）——双市场 no-op 时不进此分支，故不影响现状。
+            if PROVIDER_MARKET.get(provider) not in _deploy_markets:
+                logger.warning("部署分片：td-exec %s(provider=%s) 不在 deploy_markets=%s，跳过",
+                               code, provider, sorted(_deploy_markets))
+                continue
         desired.append((f"quant-td-exec@{code}.service", "td_exec"))
     return desired
 

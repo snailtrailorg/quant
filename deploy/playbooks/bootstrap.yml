@@ -47,6 +47,16 @@
             mode: "0440"
             validate: "/usr/sbin/visudo -cf %s"
 
+        # D32 部署分片（批192d）：机器级市场配置 /etc/quant/deploy.toml（release 树外）。
+        # 由 group_vars.deploy_markets 生成；michael 经 bootstrap 装位（bernard 无 sudo）。
+        - name: 【D32】deploy.toml 下发（机器级市场归属，michael 装位）
+          ansible.builtin.template:
+            src: "{{ playbook_dir }}/../templates/deploy.toml.j2"
+            dest: "/etc/quant/deploy.toml"
+            owner: quant
+            group: quant
+            mode: "0600"
+
         - name: 【3b】requiretty 检查（sudoers 不得启用 requiretty——NOPASSWD 非交互必需）
           ansible.builtin.shell: |
             if grep -rE '^[^#]*\brequiretty\b' /etc/sudoers /etc/sudoers.d/ 2>/dev/null; then

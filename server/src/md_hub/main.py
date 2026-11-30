@@ -51,6 +51,22 @@ __all__ = ["LATEST_TICK_PREFIX", "main"]   # LATEST_TICK_PREFIX 仅重导出（t
 _alert = make_alert()
 
 
+def filter_symbols_by_market(rows: set[str], iface_market: str | None,
+                             deploy_markets: set[str] | tuple[str, ...]) -> set[str]:
+    """D32 部署分片：按本 md 接口市场收窄订阅候选（纯函数，供 _desired_symbols 与测试共用）。
+
+    - 双市场（deploy_markets 覆盖全部 MARKETS）⇒ no-op 原集返回。
+    - 单市场且接口 market 在 deploy_markets ⇒ 仅保留 market_of_symbol(s)==iface_market 的标的。
+    - 接口 market 缺失/不在部署集 ⇒ 不过滤（保守不误伤）。
+    """
+    from src.quant_common.markets import MARKETS, market_of_symbol
+    if not iface_market or len(set(deploy_markets)) >= len(MARKETS):
+        return rows
+    if iface_market not in deploy_markets:
+        return rows
+    return {s for s in rows if market_of_symbol(s) == iface_market}
+
+
 def _guard(name):
     return make_guard(name, _alert)
 
@@ -124,6 +140,13 @@ def main() -> None:
         report_schema_findings(verify_schema())
     except Exception as e:
         logger.warning("schema 校验异常（不阻断启动）: %s", e)
+
+    # D32 部署分片（批192e）：启动期 fail-fast——建连前读 deploy_markets；
+    # 配置错 → SystemExit(78) → md-hub unit 已有 RestartPreventExitStatus=0 78。
+    # env 闸由 unit 置 1（真服务启动才强制）；测试/工具直调 main() 不触发。
+    if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
+        from src.quant_common.deploy_config import ensure_deploy_markets
+        ensure_deploy_markets()
 
     # 批25：system_log 落库（md-hub 装配：source=hub；SIGTERM 链式冲刷）
     import signal as _sig
@@ -329,6 +352,25 @@ def main() -> None:
                 except Exception as e:
                     logger.warning("读 position_snapshot 持仓订阅源失败（account=%s）: %s",
                                    account_id, e)
+                # D32 部署分片（批192b）：按本 md 接口 market 收窄订阅候选——全局源
+                # （live_task/system_config 白名单/transient）无接口归属，走 market_of_symbol
+                # 市场维；持仓源已按 td_md_map 反查本接口（上方 account_id 过滤），不重复。
+                # 双市场 deploy_markets 时不过滤（no-op）；运行期读失败降级不过滤、留痕。
+                try:
+                    from src.quant_common.deploy_config import load_deploy_markets
+                    from src.quant_common.markets import MARKETS
+                    _deploy_markets = set(load_deploy_markets())
+                    if len(_deploy_markets) < len(MARKETS):
+                        _mkt = conn.execute(
+                            "SELECT market FROM market_interface WHERE code=%s",
+                            (account_id,)).fetchone()
+                        _mkt_name = _mkt[0] if _mkt else None
+                        _before = len(rows)
+                        rows = filter_symbols_by_market(rows, _mkt_name, _deploy_markets)
+                        if len(rows) != _before:
+                            logger.debug("部署分片订阅收窄 +market=%s 后 %d 标的", _mkt_name, len(rows))
+                except Exception as e:
+                    logger.warning("部署分片订阅过滤失败（不过滤继续）: %s", e)
                 # 172d：行情授权门（data_license 白名单；空=不限制）
                 try:
                     from src.data_platform.subscription import denied_symbols

@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Environment=QUANT_LOG_SOURCE=celery-risk
+Environment=QUANT_ENFORCE_DEPLOY_MARKETS=1
 Type=simple
 User=quant
 Group=quant
@@ -12,6 +13,7 @@ WorkingDirectory=/data/websites/snailtrail.cc/quant/shared
 EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
 ExecStart=/data/websites/snailtrail.cc/quant/bin/run-current -m celery -A src.scheduler worker -Q risk,alerts_im,alerts_email,alerts_sms -c 1 --loglevel=info
 Restart=always
+RestartPreventExitStatus=78
 RestartSec=10
 MemoryMax=512M
 StandardOutput=journal

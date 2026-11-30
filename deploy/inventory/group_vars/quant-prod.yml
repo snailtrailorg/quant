@@ -72,3 +72,7 @@ deploy_task_units_db_cmd_feishu: "{{ quant_dbro_cmd }} feishu"
 deploy_postverify_probe: true          # W2：prod 探针开
 postverify_healthz_release: false    # 生产 healthz 无 release 字段（版本收敛由 quant-pinned 通道承载）
 deploy_hub_hb_mode: redis            # quant:hb:md-hub：gen+8 字段；批 66b v2=DB 期望集+两代自适应——redis url 不经 env 注入（env_reset 剥除+读错库风险，wrapper 内 .env 单一真源）
+# D32 部署分片（批192d）：机器级市场归属——release 树外 /etc/quant/deploy.toml 的生成源。
+# 单机 prod 初值双市场=行为不变（机制 only）；多机分片时各机填各自市场。
+# 改此值须 michael 重跑 bootstrap 写 /etc + release -e force_full=true（管道外输入不可指纹）。
+deploy_markets: [astock, crypto]

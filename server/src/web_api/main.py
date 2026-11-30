@@ -15,6 +15,15 @@ from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
 
+# D32 部署分片（批192e）：启动期 fail-fast——模块顶层（app 构建前、lifespan 之外）读
+# deploy_markets；配置错 → SystemExit(78) → unit RestartPreventExitStatus=78 干净 Failed。
+# 不放 lifespan 内：starlette/uvicorn 捕获 lifespan 的 BaseException → 退出码 0，吞掉 78。
+# env 闸 QUANT_ENFORCE_DEPLOY_MARKETS 由 systemd unit 置 1：只在真服务启动时强制；
+# 测试/工具 import 本模块不触发（否则 import 即 78 会让测试收集期全炸）。
+from src.quant_common.deploy_config import ensure_deploy_markets as _ensure_deploy_markets
+if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
+    _ensure_deploy_markets()
+
 logger = logging.getLogger("web_api")
 
 from .auth import ensure_default_admin, init_users_table

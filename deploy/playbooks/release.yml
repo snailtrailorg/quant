@@ -152,6 +152,15 @@
         that: rsync_ok.rc == 0
         msg: "rsync 不在位（目标机与控制机均需）"
 
+    # D32 部署分片（批192d）：deploy_markets 变量在位 + 值域断言（防 host_vars 未加载=空→template 渲染错）
+    - name: preflight —— deploy_markets 值域断言（非空且 ⊆ 市场词表）
+      ansible.builtin.assert:
+        that:
+          - deploy_markets is defined
+          - deploy_markets | length > 0
+          - (deploy_markets | intersect(['astock', 'crypto'])) | length == (deploy_markets | length)
+        msg: "deploy_markets 未定义/空/含未知市场——须经 group_vars 配置且 ⊆ [astock,crypto]"
+
     - name: preflight —— 目录就位（releases/ var/）
       ansible.builtin.file:
         path: "{{ item }}"
@@ -343,6 +352,28 @@
             dest: "{{ deploy_root }}/releases/{{ release_id }}/RELEASE"
             mode: "0644"
 
+        # D32 部署分片（批192d）：留证——md5 取真实 /etc 文件（非 host_vars 渲染值，防真源分叉）。
+        # assert 文件内容 == deploy_markets 变量（不一致 fail，防"改 host_vars 未重 bootstrap"假绿）。
+        - name: 阶段 2 —— /etc/quant/deploy.toml 在场 + 内容一致断言（grep 不依赖 venv 解释器）
+          ansible.builtin.shell: |
+            set -eu
+            test -f /etc/quant/deploy.toml || { echo "缺 /etc/quant/deploy.toml（须 michael bootstrap 装位）"; exit 1; }
+            expect='deploy_markets = {{ deploy_markets | to_json }}'
+            grep -Fqx "$expect" /etc/quant/deploy.toml || {
+              echo "/etc/quant/deploy.toml 内容与 deploy_markets 变量不一致（须 michael 重跑 bootstrap）"
+              grep -n 'deploy_markets' /etc/quant/deploy.toml || true
+              exit 1
+            }
+          changed_when: false
+
+        - name: 阶段 2 —— deploy-market.txt 留证（渲染值 + 真实文件 md5）
+          ansible.builtin.shell: |
+            set -eu
+            rel='{{ deploy_root }}/releases/{{ release_id }}'
+            md5=$(md5sum /etc/quant/deploy.toml | cut -d' ' -f1)
+            printf 'deploy_markets=%s\nmd5=%s\n' '{{ deploy_markets | to_json }}' "$md5" > "$rel/deploy-market.txt"
+          changed_when: false
+
         - name: 阶段 2 —— staged 四切片指纹采集
           ansible.builtin.shell: |
             set -u
@@ -391,6 +422,7 @@
               🚀 批 8 快车道：server 四切片+units 指纹与上一版 {{ prev_release_id }} 一致
               —— 跳过导入冒烟/pip/迁移/波次重启（web-only 发布）；双链照切，postverify pinned 断言=旧版。
               ⚠️ 共享目录下的 .env 与应用 venv 是管道外输入（结构上不可指纹）——本轮若改过它们，须 -e force_full=true 重跑（补审A-P1）。
+              ⚠️ D32 批192：/etc/quant/deploy.toml 同为管道外输入——本轮若改过 deploy_markets（须 michael 重跑 bootstrap），须 -e force_full=true 重跑，否则活进程仍持旧值、分片静默不生效。
           when: not (server_changed | bool)
 
         - name: 阶段 2.5 前置 —— emd .so 在位探针（快车道豁免的产物校验；缺=升格编译）
