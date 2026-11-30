@@ -14,11 +14,11 @@
 
 # ① staging 第一轮彩排用单市场 ["astock"]（真触发过滤）——用 -e 覆盖 group_vars 值
 .venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/bootstrap.yml \
-  --tags deploy_markets -e bootstrap_enabled=true -e "deploy_markets=['astock']" --ask-become-pass
+  --tags deploy_markets -e bootstrap_enabled=true -e '{"deploy_markets": ["astock"]}' --ask-become-pass
 
 # ② staging 第二轮彩排用双市场 ["astock","crypto"]（no-op 证明）——重写一次
 .venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/bootstrap.yml \
-  --tags deploy_markets -e bootstrap_enabled=true -e "deploy_markets=['astock','crypto']" --ask-become-pass
+  --tags deploy_markets -e bootstrap_enabled=true -e '{"deploy_markets": ["astock", "crypto"]}' --ask-become-pass
 
 # ③ prod（值取 group_vars/quant-prod.yml 的 [astock, crypto]，无需 -e 覆盖）
 .venv/bin/ansible-playbook -i inventory/quant-prod.yml playbooks/bootstrap.yml \

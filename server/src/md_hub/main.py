@@ -140,14 +140,6 @@ def main() -> None:
         report_schema_findings(verify_schema())
     except Exception as e:
         logger.warning("schema 校验异常（不阻断启动）: %s", e)
-
-    # D32 部署分片（批192e）：启动期 fail-fast——建连前读 deploy_markets；
-    # 配置错 → SystemExit(78) → md-hub unit 已有 RestartPreventExitStatus=0 78。
-    # env 闸由 unit 置 1（真服务启动才强制）；测试/工具直调 main() 不触发。
-    if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
-        from src.quant_common.deploy_config import ensure_deploy_markets
-        ensure_deploy_markets()
-
     # 批25：system_log 落库（md-hub 装配：source=hub；SIGTERM 链式冲刷）
     import signal as _sig
 
@@ -166,6 +158,13 @@ def main() -> None:
 
     _chain(_on_term)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+    # D32 部署分片（批192e）：启动期 fail-fast——日志就绪后、建连（make_valkey）前读
+    # deploy_markets；配置错 → SystemExit(78) → md-hub unit RestartPreventExitStatus=0 78。
+    # env 闸由 unit 置 1（真服务启动才强制）；测试/工具直调 main() 不触发。
+    if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
+        from src.quant_common.deploy_config import ensure_deploy_markets
+        ensure_deploy_markets()
     if EventEngine is None:
         logger.error("vnpy 未安装")
         raise SystemExit(1)
