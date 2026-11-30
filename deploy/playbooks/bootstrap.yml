@@ -56,6 +56,8 @@
             owner: quant
             group: quant
             mode: "0600"
+          become: yes   # 顶层 become:false，写 /etc 须本任务覆盖提权（michael break-glass root）
+          tags: [deploy_markets]
 
         - name: 【3b】requiretty 检查（sudoers 不得启用 requiretty——NOPASSWD 非交互必需）
           ansible.builtin.shell: |
