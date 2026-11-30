@@ -12,7 +12,9 @@ def test_emt_trade_entity_has_no_ports_until_p4c():
     from src.registry import DOMAIN_TRADING, PORT_CAPS, REGISTRY
     plugin = REGISTRY[(DOMAIN_TRADING, "emt_emq")]
     caps = set(plugin.manifest.port_caps)
-    assert caps == set() and caps <= PORT_CAPS
+    # 批193（P4）：已声明 execution（端口落地），但 activation=declared 不激活。
+    assert caps == {"execution"} and caps <= PORT_CAPS
+    assert getattr(plugin.manifest, "exec_activation", "ready") == "declared"
 
 
 def test_emt_market_entity_carried_by_bridge():

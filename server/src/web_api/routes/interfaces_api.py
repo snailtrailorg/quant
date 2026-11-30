@@ -27,6 +27,12 @@ def _probe(role: str, provider: str) -> bool:
         from src.registry import DOMAIN_MARKET, DOMAIN_TRADING, pick
         domain, need = ((DOMAIN_MARKET, {"market_data"}) if role == "market"
                         else (DOMAIN_TRADING, {"execution"}))
+        if role != "market":
+            # 批193：交易域可启用=可激活（active_exec_providers），declared（如 EMT 外部 gate）
+            # 有端口但不可启用——否则 enabled 却无进程消费（静默丢单）。
+            from src.registry import active_exec_providers
+            if provider not in active_exec_providers():
+                raise RuntimeError(f"provider {provider} 未激活（exec_activation!=ready）")
         pick(domain, provider, need, "plugin")
         return True
     except Exception as e:  # noqa: BLE001 —— 未登记/无端口=无载体（留痕：接线错误不得静默成 400）
@@ -70,8 +76,10 @@ def _providers(role: str) -> list[dict]:
     out = []
     for prov in sorted({name for (dom, name) in registered() if dom == domain}):
         try:
-            pick(domain, prov, need, "plugin")
-            ready = True
+            plugin = pick(domain, prov, need, "plugin")
+            # 批193：ready=可激活（manifest.exec_activation==ready）；declared（如 EMT 外部 gate）
+            # 有端口但标待接入——与 execution 激活谓词同源，防声明即显示就绪。
+            ready = getattr(getattr(plugin, "manifest", None), "exec_activation", "ready") == "ready"
         except Exception:  # noqa: BLE001 —— 实体在、端口缺 = 待接入
             ready = False
         sch = schemas.get(prov) or schemas.get(_alias.get(prov, ""), {})

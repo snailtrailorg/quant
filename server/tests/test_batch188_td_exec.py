@@ -348,7 +348,7 @@ def test_exec_interface_codes_follow_carriers():
     ctx.__enter__ = lambda s: conn
     ctx.__exit__ = lambda *a: False
     with patch("src.data_platform.db.get_conn", return_value=ctx), \
-         patch("src.registry.exec_capable_providers", return_value={"xtp", "emt_emq"}):
+         patch("src.registry.active_exec_providers", return_value={"xtp", "emt_emq"}):
         out = config_store.exec_interface_codes()
     sql = conn.execute.call_args[0][0]
     assert "impl" not in sql and "enabled" not in sql

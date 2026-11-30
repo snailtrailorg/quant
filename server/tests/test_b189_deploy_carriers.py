@@ -27,15 +27,10 @@ def _registry_sets() -> tuple[set[str], set[str]]:
     from src.registry import DOMAIN_MARKET, DOMAIN_TRADING, registered
     market = {prov for (dom, prov) in registered() if dom == DOMAIN_MARKET}
     trade = {prov for (dom, prov) in registered() if dom == DOMAIN_TRADING}
-    from src.registry import UnsupportedCapability, pick
-    exec_capable = set()
-    for prov in trade:
-        try:
-            pick(DOMAIN_TRADING, prov, {"execution"}, "plugin")
-            exec_capable.add(prov)
-        except UnsupportedCapability:
-            pass
-    return market, exec_capable
+    # 批193：部署波次应对齐**可激活**集（active_exec_providers），非 declared 声明集。
+    from src.registry import active_exec_providers
+    exec_active = active_exec_providers()
+    return market, exec_active
 
 
 def test_td_exec_provider_list_matches_carriers():

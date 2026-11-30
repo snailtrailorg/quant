@@ -55,8 +55,10 @@ def test_emt_runtime_goes_through_plugin_port(monkeypatch):
                           client_id=2, order_prefix="a-td-emt-emq:e100:")
 
     assert set(rt) == {"gw", "td_api", "adapter", "setting", "td_open", "lead", "lag",
-                       "cfg_adapter", "session_slot"}
-    assert "exec_port" not in rt          # 端口未落地 → 不得以裸 adapter 冒充
+                       "cfg_adapter", "exec_port", "session_slot"}
+    from src.providers.emt.td import EmtExecutionPort
+    assert isinstance(rt["exec_port"], EmtExecutionPort)   # 批193：端口落地
+    assert rt["exec_port"].adapter is adapter
     assert rt["gw"] is rt["td_api"] is rt["adapter"] is adapter
     assert rt["session_slot"].terminal_id == 2
     assert rt["cfg_adapter"] == "emt_emq" and rt["td_open"] is True
@@ -90,7 +92,7 @@ def test_emt_runtime_accepts_both_impl_values(monkeypatch):
     for impl in ("plugin", "legacy"):
         _env(monkeypatch, impl=impl)
         rt = build_td_runtime("emt_emq", MagicMock(), 7, "td-emt-emq", 100)
-        assert rt["cfg_adapter"] == "emt_emq" and "exec_port" not in rt
+        assert rt["cfg_adapter"] == "emt_emq" and "exec_port" in rt
 
 
 def test_emt_runtime_rejects_unknown_impl(monkeypatch):

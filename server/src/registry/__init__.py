@@ -94,6 +94,9 @@ def register(domain: str, provider: str, plugin: Any, *, legacy_only: bool = Fal
         raise ValueError(
             f"({domain}, {provider}) 声明了不属于该域的端口能力：{sorted(off_domain)}"
             f"（{domain} 只允许 {sorted(DOMAIN_PORT_CAPS[domain])}）")
+    _act = _manifest_field(plugin, "exec_activation")
+    if _act is not None and _act not in ("declared", "ready"):
+        raise ValueError(f"({domain}, {provider}) exec_activation 非法：{_act!r}（仅 declared/ready）")
     if not callable(getattr(plugin, "build", None)):
         raise ValueError(f"({domain}, {provider}) 的 plugin 缺少可调用的 build()")
     declared_id = _manifest_field(plugin, "id")
@@ -136,10 +139,10 @@ def pick(domain: str, provider: str, need: set[str], impl: str) -> Any:
 
 
 def exec_capable_providers() -> set:
-    """批188：具备 execution 能力（交易执行）的 provider 集。
+    """具备 execution 端口能力的 provider 集（**声明态**；批188）。
 
-    TD 执行进程（td_exec）与 web 下发账号集共用此集合（SA4 第四源 + enabled_exec_accounts），
-    保证「下发覆盖的账号 = SA4 拉起 exec 的账号」，杜绝静默丢单。
+    只反映 manifest 是否声明 execution，**不代表可激活**（能否拉起 td_exec 见
+    active_exec_providers，批193 D32-P4：declared 只注册不激活）。
     """
     out = set()
     for _domain, _provider in registered():
@@ -150,6 +153,26 @@ def exec_capable_providers() -> set:
             out.add(_provider)
         except UnsupportedCapability:
             pass
+    return out
+
+
+def active_exec_providers() -> set:
+    """批193：**可激活**的 execution provider 集 = 声明 execution 且 manifest.exec_activation==ready。
+
+    SA4 期望态 / td_exec / web 下发集只认此集（exec_interface_codes 消费）——
+    declared 态 provider（如 EMT 外部 gate 未开）注册可见、端口可 pick，但不拉起常驻进程、
+    不进波次、不触发下发。缺省 exec_activation=ready（既有 provider 行为不变）。
+    """
+    out = set()
+    for _domain, _provider in registered():
+        if _domain != DOMAIN_TRADING:
+            continue
+        try:
+            plugin = pick(_domain, _provider, {"execution"}, "plugin")
+        except UnsupportedCapability:
+            continue
+        if (_manifest_field(plugin, "exec_activation") or "ready") == "ready":
+            out.add(_provider)
     return out
 
 

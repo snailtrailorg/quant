@@ -157,17 +157,15 @@ def _build_emt_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, ord
                                         terminal_id=code_terminal(td_code))
 
     from src.registry import DOMAIN_TRADING, pick
-    plugin = pick(DOMAIN_TRADING, "emt_emq", set(), "plugin")   # 端口未落地：按实体取插件，不声明 execution
+    plugin = pick(DOMAIN_TRADING, "emt_emq", set(), "plugin")   # 取插件实体（端口由插件 build 返回）
     _prefix = order_prefix if order_prefix is not None else f"t{tid}:e{boot_epoch}:"
     if client_id is not None:
         logger.info("EMT 终端号由会话槽派生（忽略 client_id=%s）", client_id)
-    adapter = plugin.build(None, "td", slot, event_engine=ee, setting=setting, order_prefix=_prefix)
+    port = plugin.build(None, "td", slot, event_engine=ee, setting=setting, order_prefix=_prefix)
+    adapter = getattr(port, "adapter", port)   # EmtAdapter：hub_worker connect/connect_status 消费面
     logger.info("EMT 接口 %s 走插件端口（terminal_id=%s）", td_code, slot.terminal_id)
-    # gw/td_api 均 adapter（hub_worker: connect_status 消费面；main: gw.connect 窗开沿）。
-    # 不返回 exec_port：EmtAdapter 只有 connect/connect_status，不是 ports.ExecutionPort；
-    # live_task 侧缺省即回落 LegacyExecutionPort(adapter)（行为等价），td_exec 侧显式
-    # 拒绝启动（无端口=不可执行，等 EmtExecutionPort 落地）。给个裸 adapter 会在
-    # subscribe_order/connected 处 AttributeError。
+    # 批193（P4 收口）：exec_port=EmtExecutionPort（端口落地）；gw/td_api 仍为适配器
+    # （hub_worker connect_status/connect 消费面）。td_exec/live_task 用 exec_port 走端口契约。
     return {"gw": adapter, "td_api": adapter, "adapter": adapter, "setting": setting,
             "td_open": td_open, "lead": lead, "lag": lag, "cfg_adapter": "emt_emq",
-            "session_slot": slot}
+            "exec_port": port, "session_slot": slot}
