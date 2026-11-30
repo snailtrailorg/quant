@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 from . import xtp  # noqa: F401  —— import 即注册（P3 交易实体）
-from . import emt  # noqa: F401  —— import 即注册（P4 EMT 交易实体，端口 P4c）
+from . import emt  # noqa: F401  —— import 即注册（P4 EMT 交易实体）
+from . import binance_perp  # noqa: F401  —— P5 加密（declared 不激活）
+from . import okx_perp  # noqa: F401  —— P5 加密（declared 不激活）
 from .market_bridge import register_market_bridge
 
 # 行情实体由 md_gateway 注册表投影（过渡桥）——md_gateway 顶层 import vnpy 的形状探测，
@@ -27,6 +29,11 @@ def ensure_registered() -> None:
         get(DOMAIN_TRADING, "emt_emq")
     except UnknownProvider:
         register(DOMAIN_TRADING, "emt_emq", emt.EmtPlugin())
+    for _cid, _mod in (("binance_perp", binance_perp), ("okx_perp", okx_perp)):
+        try:
+            get(DOMAIN_TRADING, _cid)
+        except UnknownProvider:
+            register(DOMAIN_TRADING, _cid, _mod.Plugin())
     # legacy 网关模块先导入（@register_md_gateway 在 import 时登记各 provider 的行情载体）
     try:
         from .xtp import md_gateway  # noqa: F401
@@ -36,4 +43,4 @@ def ensure_registered() -> None:
     register_market_bridge()
 
 
-__all__: list[str] = ["xtp", "emt", "ensure_registered", "register_market_bridge"]
+__all__: list[str] = ["xtp", "emt", "binance_perp", "okx_perp", "ensure_registered", "register_market_bridge"]
