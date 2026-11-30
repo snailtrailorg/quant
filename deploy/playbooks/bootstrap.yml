@@ -55,7 +55,7 @@
             dest: "/etc/quant/deploy.toml"
             owner: quant
             group: quant
-            mode: "0600"
+            mode: "0640"   # 批192：deploy 在 quant 组，release 需读做内容断言/md5（内容无密钥）
           become: yes   # 顶层 become:false，写 /etc 须本任务覆盖提权（michael break-glass root）
           tags: [deploy_markets]
 

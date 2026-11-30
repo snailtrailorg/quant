@@ -32,7 +32,7 @@
 
 1. `deploy/inventory/group_vars/quant-prod.yml`：`deploy_markets: [astock, crypto]`（**用既有 group_vars 而非新建 host_vars/quant-prod.yml——后者不被加载，审B P0-1**）；`deploy/inventory/group_vars/quant-staging.yml`：彩排值（两次用 `-e deploy_markets=[astock]` / `[astock,crypto]` 覆盖，extra-vars 优先级最高）。
 2. `deploy/templates/deploy.toml.j2`（新）：`deploy_markets = {{ deploy_markets | to_json }}`。
-3. `deploy/playbooks/bootstrap.yml`：template 任务写 `/etc/quant/deploy.toml`（owner quant/group quant/mode 0600，和 `.api_env` 同安全级）；michael 经 `-e bootstrap_enabled=true` 执行。
+3. `deploy/playbooks/bootstrap.yml`：template 任务写 `/etc/quant/deploy.toml`（owner quant/group quant/mode **0640**（deploy 在 quant 组，release 需读做内容断言/md5；内容无密钥））；michael 经 `-e bootstrap_enabled=true` 执行。
 4. `deploy/playbooks/release.yml`：①preflight assert `deploy_markets` 非空且 ⊆ `['astock','crypto']`（变量在位断言）；②阶段 2 staged 写 `deploy-market.txt`——**计算 md5 时读真实 `/etc/quant/deploy.toml`**（非 host_vars 渲染值，消解审A P1-5 真源分叉），两行：`deploy_markets=[...]` + `md5=<hexdigest of actual file bytes>`；③断言文件内容值 == `deploy_markets` 变量（不一致 fail，防假绿）。**内容一致性用 `grep -Fqx "deploy_markets = {{ deploy_markets | to_json }}"`（编码期实证：不依赖 venv 解释器——deploy 身份读不到 `shared/venv` 0700，模板值可预测故 grep 即可；`test_release_playbook_has_no_ddl_logic.py` 守门）。**
 5. `docs/architecture/A06-部署管道架构.md` §11 加行 + §9 注记；`server/tests/test_deploy_input_consumer_map.py` 强断言样本加一条 tuple = `("deploy_markets", "server/src/md_hub/main.py", <实测行>, "deploy_markets")`（锚词必须真实出现在 ±50 行窗口）。
 6. `server/tests/test_deploy_config.py` 增留证 md5 断言（与 A1 共用文件）。

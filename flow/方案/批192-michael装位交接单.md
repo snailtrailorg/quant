@@ -25,7 +25,16 @@
   --tags deploy_markets -e bootstrap_enabled=true --ask-become-pass
 ```
 
-**落点**：`/etc/quant/deploy.toml`，owner `quant:quant`，mode `0600`，内容 `deploy_markets = ["astock", "crypto"]`（由 `deploy.toml.j2` 的 `to_json` 渲染）。
+## 触点一补：已写文件的 chmod 0640（重要，否则 release 读不到）
+
+release 由 **deploy** 用户执行（deploy 在 quant 组）；deploy.toml 若 0600 组无读权 → stage2 内容断言/md5 读失败。内容无密钥，改 0640（owner quant rw / group quant r）：
+
+```bash
+sudo chmod 0640 /etc/quant/deploy.toml
+sudo stat -c '%A %U:%G' /etc/quant/deploy.toml   # 期望 -rw-r----- quant:quant
+```
+
+**落点**：`/etc/quant/deploy.toml`，owner `quant:quant`，mode `0640`（deploy 在 quant 组可读），内容 `deploy_markets = ["astock", "crypto"]`（由 `deploy.toml.j2` 的 `to_json` 渲染）。
 **验收**：`sudo cat /etc/quant/deploy.toml` 见该行；`sudo md5sum /etc/quant/deploy.toml` 与 `releases/<id>/deploy-market.txt` 的 `md5=` 行一致。
 
 ## 触点二：systemd unit 重装位（无需 michael 手工）
