@@ -824,3 +824,10 @@
 - **裁定**：P4c（EMT 执行端口 + `impl` 翻转）**暂缓**，不在订单异步链路阶段 1–3 完成前启动。
 - **前置门槛**：XTP 下单/撤单/`queryUnfinishedOrdersEx` 查询/超时对账/unknown 收敛全部调试通过并有测试；再接入 EMT。
 - **影响**：`DOMAIN_TRADING` 改名与 `impl=legacy` 销账继续与 P4c 同批，不单独动。
+
+## 2026-11-26 · 台账 GC 三域即时 + 依赖清单退役（用户裁定）
+
+- **裁定**（用户）：①`requirements-dev.txt` 退役——pybind11/filelock/importlib-metadata 迁入 `requirements.txt`（进 lock），ruff 走 OS 包；②台账 pip/os/binary **三域本轮未见即删**，撤 3 天宽限（"相信 dep_audit 的准确性"）；③lock 外无用途三包 `decorator/cachecontrol/exceptiongroup` 纳入 prune 白名单清零。
+- **理由**：文件命名与实际消费者（staging/prod）错位，dev 从不读它；宽限只为兼容偶发漏识别，用户接受即时语义；三包经反向依赖证实零用途（decorator 无 Required-by / cachecontrol 零依赖 / exceptiongroup 仅 celery 的 py<3.11 marker）。
+- **影响**：deploy 链 4 处引用清理 + wrapper 新增 `prune`（六包硬编码），需 michael 重装位；SCA「可更新 PyPI 包」清零；D32/171s 不受影响。
+
