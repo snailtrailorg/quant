@@ -387,6 +387,8 @@ def load_factors_from_db() -> list[str]:
                 else:
                     raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
                 needs_history = final_needs.get("bar_minute", 0)
+                if ftype == "python":
+                    _enforce_calc_needs(code, final_needs)   # 批199：坏行启动期跳过
                 if ftype == "dsl":
                     # web 长尾批（wd-13 #2）：DSL 因子——静态校验（坏表达式启动期
                     # 跳过并 warning，不炸进程）+ partial 注册（entry["cls"]() 零参
@@ -433,6 +435,68 @@ def load_factors_from_db() -> list[str]:
     return loaded
 
 
+_CALC_FUNCS = frozenset({"zscore", "rolling_corr", "rank_pct", "pct_change"})
+
+
+def _calc_needs(code: str) -> tuple[int, bool]:
+    """扫描 ctx.calc 调用 ⇒ (最大窗口, 是否需 static_list)；非字面量窗口拒写。
+
+    与运行时预算单源：写侧把窗口绑进 needs，保证缺数只发生在 degraded 路径。
+    """
+    if not code:
+        return 0, False
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return 0, False          # 编译期会拦，此处不重复报错
+    # 别名/间接引用一律拒写：unparse 里 ctx.calc 出现次数必须恰好等于合法调用数
+    unparsed = ast.unparse(tree)
+    valid_calls = sum(
+        1 for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+        and n.func.attr in _CALC_FUNCS
+        and isinstance(n.func.value, ast.Attribute)
+        and n.func.value.attr == "calc"
+        and isinstance(n.func.value.value, ast.Name)
+        and n.func.value.value.id == "ctx")
+    if unparsed.count("ctx.calc") != valid_calls:
+        raise ValueError("CALC_NEEDS_MISMATCH: ctx.calc 仅允许直接调用白名单函数（禁别名/间接引用）")
+    max_window, need_static = 0, False
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _CALC_FUNCS):
+            continue
+        base = node.func.value
+        if not (isinstance(base, ast.Attribute) and base.attr == "calc"
+                and isinstance(base.value, ast.Name) and base.value.id == "ctx"):
+            continue
+        idx = 2 if node.func.attr == "rolling_corr" else 1   # 第二个字段之后的窗口位
+        target = node.args[idx] if len(node.args) > idx else None
+        for kw in node.keywords:
+            if kw.arg in ("window", "lag"):
+                target = kw.value
+        if target is None or not isinstance(target, ast.Constant) \
+                or isinstance(target.value, bool) or not isinstance(target.value, int):
+            raise ValueError("CALC_NEEDS_MISMATCH: ctx.calc 窗口/lag 必须是整数字面量（禁动态表达式）")
+        n = target.value + 1 if node.func.attr == "pct_change" else target.value
+        max_window = max(max_window, n)
+        if any(kw.arg == "scope" and isinstance(kw.value, ast.Constant)
+               and kw.value.value == "underlying" for kw in node.keywords):
+            need_static = True
+    return max_window, need_static
+
+
+def _enforce_calc_needs(code: str, needs: dict) -> None:
+    """ctx.calc 的窗口与 scope 必须已被 needs 声明覆盖。"""
+    max_window, need_static = _calc_needs(code)
+    if max_window and int(needs.get("bar_daily", 0)) < max_window:
+        raise ValueError(
+            f"CALC_NEEDS_MISMATCH: ctx.calc 窗口 {max_window} > needs.bar_daily "
+            f"{needs.get('bar_daily', 0)}")
+    if need_static and not needs.get("static_list"):
+        raise ValueError("CALC_NEEDS_MISMATCH: ctx.calc scope=underlying 需声明 needs.static_list")
+
+
 def register_custom_factor(name: str, category: str, code: str,
                             description: str = "", params: dict | None = None,
                             needs_history: int = 0, ftype: str = "python",
@@ -476,6 +540,8 @@ def register_custom_factor(name: str, category: str, code: str,
     # 批 118：糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
     final_needs = merge_needs(needs, int(needs_history or 0))
     validate_supplied_needs(final_needs)
+    if ftype == "python":
+        _enforce_calc_needs(code, final_needs)      # 批199：写侧绑定 calc 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)
 
     # 2. 写 DB
@@ -579,7 +645,7 @@ class BarContext:
                  open_: float, volume: float, history: list[dict] | None = None,
                  symbol: str = "", bar_ts=None, *,
                  daily_history: list[dict] | None = None,
-                 static=None, supply_degraded: bool = False, data=None):
+                 static=None, supply_degraded: bool = False, data=None, calc=None):
         self.close = close
         self.high = high
         self.low = low
@@ -592,6 +658,7 @@ class BarContext:
         self.static = static
         self.supply_degraded = supply_degraded
         self.data = data        # 批197：受限数据能力门面（None=无供给）
+        self.calc = calc        # 批199：受控计算能力门面（与 data 同源）
 
     def sma(self, n: int) -> float:
         """简单移动平均。P4-1 缓存：同 bar 多次调 sma(n) 只算一次。"""
@@ -650,7 +717,7 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
                   daily_history: list[dict] | None = None,
                   daily_n: int = 0,
                   static=None, supply_degraded: bool = False,
-                  data=None) -> BarContext:
+                  data=None, calc=None) -> BarContext:
     """ctx 构造单源（批 119 D2：五构造点全改调此函数——窗规则/属性填充唯一真源）。
 
     daily_history：**整段供给**（回测=预载全段；实盘=滚动窗）——本函数按当前 bar_ts
@@ -668,12 +735,17 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         dh = trim_daily(dh, d.get("ts"), daily_n)
     if data is not None and hasattr(data, "bar_ts"):
         data.bar_ts = d.get("ts")     # 门面缺省 as_of = 当前 bar 时点
+    if calc is None and data is not None:
+        calc = getattr(data, "calc", None)
+    if calc is not None and hasattr(calc, "_set_current_bar"):
+        calc._set_current_bar(d)      # 当前 bar 合成行（严格日界沿之外的当前值）
     return BarContext(
         close=float(d.get("close") or 0.0), high=float(d.get("high") or 0.0),
         low=float(d.get("low") or 0.0), open_=float(d.get("open") or 0.0),
         volume=float(d.get("volume") or 0.0), history=history,
         symbol=str(d.get("symbol") or ""), bar_ts=d.get("ts"),
-        daily_history=dh, static=static, supply_degraded=supply_degraded, data=data)
+        daily_history=dh, static=static, supply_degraded=supply_degraded,
+        data=data, calc=calc)
 
 
 class Factor:

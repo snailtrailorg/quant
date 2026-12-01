@@ -37,6 +37,15 @@ class FactorDataStore:
         self._underlying = list(underlying_daily or [])
         self.bar_ts = bar_ts
         self.degraded = bool(degraded)
+        self._calc = None          # 批199：memoized 计算门面，恒等
+
+    @property
+    def calc(self):
+        """批199：同一 store 恒返回同一 FactorCalcFacade（预算/缓存唯一）。"""
+        if self._calc is None:
+            from .factor_calc import FactorCalcFacade
+            self._calc = FactorCalcFacade(self)
+        return self._calc
 
     def get(self, kind: str, *, scope: str = "self", window: int = 0,
             as_of: datetime | None = None, fields: list[str] | None = None) -> list[dict]:
@@ -172,8 +181,8 @@ def prefetch_factor_data(symbol: str, needs: dict[str, int], *,
 
     if "bar_daily" in needs and not own:
         own = _fetch_daily(symbol, int(needs.get("bar_daily", 0)), as_of)
-        if not own:
-            degraded = True
+    if "bar_daily" in needs and len(own) < int(needs.get("bar_daily", 0)):
+        degraded = True      # 批199：供给不足必须标 degraded，防 CalcUnavailable 落 0.0
 
     store = FactorDataStore(symbol=symbol, static_rows=static_rows,
                             own_daily=own, underlying_daily=under,

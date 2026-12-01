@@ -192,6 +192,7 @@ class Strategy:
     _supply_degraded = False
     _daily_n: int = 0
     _factor_data = None      # 批197：ctx.data 门面（runner/回测注入；层不触数据层）
+    calc = None              # 批199：ctx.calc 门面（默认无；build_bar_ctx 从 data 派生）
 
     def __init__(self, config: StrategyConfig, adapter):
         self.id = config.id
@@ -259,7 +260,8 @@ class Strategy:
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded, data=self._factor_data)
+            supply_degraded=self._supply_degraded, data=self._factor_data,
+            calc=self.calc)
         fv = self.compute_factors(ctx)
         sig = self._aggregator.aggregate(fv)
         sig.symbol = self.symbol
@@ -404,11 +406,17 @@ class Strategy:
         result = {}
         for f in self._factors:
             try:
+                if getattr(ctx, "calc", None) is not None:
+                    ctx.calc._consumer = f.name       # 批199：审计归属到因子
                 v = f.compute(ctx)
                 if ctx.supply_degraded and v is None:
                     continue          # 降级通道：None=跳过聚合（不进 0.0）
                 result[f.name] = v
             except Exception as e:
+                from src.data_platform.factor_calc import CalcUnavailable
+                if isinstance(e, CalcUnavailable):
+                    logger.warning("因子 %s 计算能力不可用（跳过聚合，不填 0）: %s", f.name, e)
+                    continue
                 if ctx.supply_degraded:
                     logger.warning("因子 %s 降级计算失败（跳过聚合，不填 0）: %s", f.name, e)
                     continue          # 降级通道：异常也跳过
@@ -753,12 +761,15 @@ class StrategyContext:
         self._supply_degraded = False
         self._daily_n: int = 0
         self.data = None        # 批197：宿主注入同一 FactorDataStore
+        self.calc = None        # 批199：宿主注入同一 FactorCalcFacade
 
     def _update(self, bar: dict, history: list[dict] | None, params: dict):
         self._bar = bar
         self._history = history or []
         self._params = params
         self._signal = None
+        # 批199：与 data 同源的 calc 门面（宿主已注入 data）
+        self.calc = self.data.calc if self.data is not None else None
         # 构建 BarContext 供 get_factor 调用（批 119：同经单源 builder）
         self._bar_ctx = build_bar_ctx(
             bar, history or [],

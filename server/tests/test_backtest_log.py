@@ -2,6 +2,15 @@
 from datetime import datetime
 from unittest.mock import patch
 
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _load_templates():
+    """批198b：ma_dev 等已迁 DB 模板，显式加载防单文件运行顺序依赖。"""
+    from src.strategy_framework.factor import load_factors_from_db
+    load_factors_from_db()
+
 
 def test_strategy_log_uses_injected_log_fn():
     """Strategy.log 注入 _log_fn 后走收集器，不 fallback 模块 logger。"""
