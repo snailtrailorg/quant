@@ -4,6 +4,8 @@
 > 变更物：`deploy/wrappers/quant-alembic-wrapper`（批198a：新增 `downgrade <rev>` 受控形态，白名单仅 0197）。commit `ef4d5bb` 已 push。
 > 当前时间基准：2026-12-01 18:00 CST（ prod 盘后窗内，15:05 之后）。
 
+> **踩坑（2026-12-01）**：若 michael 在 **root shell** 里跑，inventory 的 `~/.ssh/quant_deploy_ed25519` 会解析成 `/root/.ssh/...` → staging 连接 `Permission denied`。修法：两条命令都追加 `-e ansible_ssh_private_key_file=/home/bernard/.ssh/quant_deploy_ed25519`；root shell 下可去掉 `--ask-become-pass`（已是 root）。首次失败只过了启用闸，零副作用。
+
 ## ① staging 装位（控制机执行，michael 输本地 sudo 密码）
 
 ```bash
