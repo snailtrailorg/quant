@@ -4,6 +4,24 @@
 > 变更物：`deploy/wrappers/quant-alembic-wrapper`（批198a：新增 `downgrade <rev>` 受控形态，白名单仅 0197）。commit `ef4d5bb` 已 push。
 > 当前时间基准：2026-12-01 18:00 CST（ prod 盘后窗内，15:05 之后）。
 
+## ① staging 装位（控制机执行，michael 输本地 sudo 密码）
+
+```bash
+cd /home/bernard/Projects/quant/deploy
+# 公钥以 extra-vars 文件传入，避免 bootstrap.yml 默认的 REPLACE_ME_3B 写坏 deploy authorized_keys
+printf '{"bootstrap_deploy_pubkey": "%s"}\n' "$(cat /home/bernard/.ssh/quant_deploy_ed25519.pub)" > /tmp/b198a_vars.json
+.venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/bootstrap.yml \
+  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json --ask-become-pass
+```
+
+## ② prod 装位（控制机执行，michael 输 root become 密码；须在盘后窗 15:05 后）
+
+```bash
+cd /home/bernard/Projects/quant/deploy
+.venv/bin/ansible-playbook -i inventory/quant-prod.yml playbooks/bootstrap.yml \
+  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json --ask-become-pass
+```
+
 ## 通用前置（两机都要满足）
 
 1. **文件真源**：控制机 `~/Projects/quant/deploy/wrappers/quant-alembic-wrapper`，mode 755；上游 md5 在控制机取：`md5sum deploy/wrappers/quant-alembic-wrapper`。
@@ -19,7 +37,7 @@
 | 账号 | michael（本地 sudo）；脚本内公钥来源需显式指 bernard 家 |
 | 凭据指针 | `server-info.md`；公钥实际路径 `/home/bernard/.ssh/quant_deploy_ed25519.pub`（**必须显式 PUB=**，否则 michael 的 SUDO_USER 会找错家） |
 | 前置 | 仓库已拉到 `ef4d5bb`；`deploy/scripts/bootstrap_staging.sh` 与 `deploy/wrappers/` 全套在位；本地 PG/Valkey 已由 dev-init 启动 |
-| 命令形态 | `sudo env PUB=/home/bernard/.ssh/quant_deploy_ed25519.pub bash deploy/scripts/bootstrap_staging.sh`（在控制机仓库根执行；按 A06 §3.5 既有路径，不新创路径） |
+| 命令形态 | 控制机执行下方「① staging 装位」三条命令；michael 在 `--ask-become-pass` 提示输本地 sudo 密码 |
 
 **验收（staging）**：
 ```bash
@@ -35,7 +53,7 @@ sudo /usr/local/sbin/quant-alembic-wrapper 2>&1 | head -2   # usage 必须含 do
 | 账号 | michael（ssh + sudo 全权，break-glass 装位通道） |
 | 凭据指针 | `server-info.md`（密码/密钥不落对话与文档） |
 | 前置 | michael 已把新 wrapper 放到服务器 `SRC=/home/michael/3b2`（与 A06 §3.5 既有装位源一致）；`bootstrap_server.sh` 与全套 wrappers/sudoers 模板/单元在该源树内；当前在盘后窗（15:05 后） |
-| 命令形态 | 在服务器上按 A06 §3.5 既有方式执行 `sudo SRC=/home/michael/3b2 bash <bootstrap_server.sh 所在路径>`（脚本路径以 michael 机上既有 checkout 为准；不得新创路径或单件手工 install） |
+| 命令形态 | 控制机执行下方「② prod 装位」三条命令；michael 在 `--ask-become-pass` 提示输 root become 密码 |
 
 **验收（prod）**：
 ```bash
