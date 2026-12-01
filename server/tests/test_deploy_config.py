@@ -60,3 +60,12 @@ def test_ensure_bad_config_exits_78_and_logs(tmp_path, caplog):
     assert ei.value.code == 78
     assert "deploy_markets 配置错误 reason=" in caplog.text
     assert REASON_BAD_FIELD in caplog.text
+
+
+def test_staging_wave_covers_manual_md_hub():
+    """staging 手工起的 md-hub 必须在波次里，否则回滚后钉旧版（三次复现）。"""
+    from pathlib import Path
+    p = Path(__file__).resolve().parents[2] / "deploy" / "inventory" / "group_vars" / "quant-staging.yml"
+    text = p.read_text(encoding="utf-8")
+    assert "quant-md-hub@md-xtp.service" in text
+    assert "quant-md-hub@md-emt-emq.service" in text

@@ -43,7 +43,13 @@ deploy_waves:
     # 2026-09-10 彩排实抓）；入波即每次发布重启收敛，与 prod 波次语义对齐
     units: [quant-im-pool@quant.service]
   - name: hub
-    units: "{{ deploy_hub_units }}"     # 批 66b：preflight DB 驱动期望集（dbro hub→provider 白名单过滤）
+    units: "{{ deploy_hub_units }}"     # preflight DB 驱动期望集（dbro hub→provider 白名单过滤）
+  # staging 的 md-hub 是手工起的，DB 驱动 hub 集合为空时不在任何波次 → 回滚/发布后仍钉旧版，
+  # 版本收敛断言出现双 release。显式列波，保证发布和回滚都重启这两个单元。
+  - name: md-hub
+    units:
+      - quant-md-hub@md-xtp.service
+      - quant-md-hub@md-emt-emq.service
 deploy_postverify_units: "{{ deploy_waves | map(attribute='units') | flatten }}"
 
 
