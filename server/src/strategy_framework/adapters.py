@@ -249,6 +249,31 @@ def _vnpy_exchange(ex: str):
         return Exchange.SSE
 
 
+class PaperAdapter(ExecutionAdapter):
+    """纸上交易执行适配器（provider=paper）：不持任何网关，下单只记 paper_trade_log。
+
+    paper 任务（live_task.mode='paper'）统一用它——无论绑的是虚拟账户还是真实账户，
+    都**不建立券商连接**；避免「paper 绑真实账户 → adapter 有 gateway → 真发单」。
+    持仓/资金查询返回空（paper 记账真源=paper_trade_log，不伪造仓位）。
+    """
+
+    close_policy_provider = "paper"
+
+    def __init__(self, gateway=None, **_kwargs):   # create_adapter 统一传 gateway；paper 忽略
+        self._gateway = None
+
+    def send_order(self, order: Order) -> str:
+        if self.paper_mode:
+            self._log_paper_fill(order)
+        return f"paper-{order.symbol}-{order.action}"
+
+    def cancel_order(self, order_id: str) -> None:
+        return None
+
+    def query_position(self) -> list[Position]:
+        return []
+
+
 class XTPAdapter(ExecutionAdapter):
     """中泰 XTP 交易适配器（底层 vnpy_xtp.XtpGateway）。
 
@@ -1002,6 +1027,7 @@ def create_adapter(adapter_type: str, gateway=None, event_engine=None) -> Execut
         "emt_emq": EmtAdapter,      # 批 63 P4：TD 注册表第二实例
         "binance_perp": CryptoPerpAdapter,
         "okx_perp": CryptoPerpAdapter,
+        "paper": PaperAdapter,      # 虚拟账户 td-paper：不持网关，仅记账
     }
     cls = mapping.get(adapter_type)
     if cls is None:
