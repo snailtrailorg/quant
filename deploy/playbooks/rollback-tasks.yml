@@ -10,6 +10,17 @@
   ansible.builtin.shell: echo "⚠ ROLLBACK $(TZ=Asia/Shanghai date '+%F %T') target={{ rollback_target | default('(待解析)') }}"
   changed_when: false
 
+# 批198a：downgrade 必须用**当前指向的新版 release** 的迁移树（旧版树没有待回退迁移文件）。
+# 该事实独立于下面的目标解析——显式 rollback_target 时那段会整体跳过，仍须拿到当前 id。
+- name: 回滚 —— 当前指向版本读取（downgrade 用）
+  ansible.builtin.shell: 'basename "$(readlink -f "{{ deploy_root }}/server")"'
+  register: rollback_current_release
+  changed_when: false
+
+- name: 回滚 —— current_release_id 固化
+  ansible.builtin.set_fact:
+    current_release_id: "{{ rollback_current_release.stdout | trim }}"
+
 - name: 回滚 —— 目标解析（独立跑缺省：当前指向之前最近的已部署版）
   ansible.builtin.shell: |
     set -u
@@ -135,6 +146,15 @@
 - name: 回滚 —— 波次对象解析（名单 → deploy_waves 全对象，供 include_tasks/wave.yml）
   ansible.builtin.set_fact:
     rollback_waves_resolved: "{{ deploy_waves | selectattr('name', 'in', rb_wave_names) | list }}"
+
+# 批198a：受控 DB downgrade 紧贴 flip 之前——目标存在断言已通过，且此后只剩 flip，
+# 无任何可失败任务，杜绝「DB 已降级、代码未回滚」的撕裂。
+# 禁止把 rollback_downgrade_to 写入 inventory/CI extra-vars：只在救火时显式 -e 传入。
+- name: 回滚 —— 受控 DB downgrade（显式 rollback_downgrade_to 时）
+  ansible.builtin.command: >-
+    {{ quant_alembic_cmd }} {{ current_release_id }} downgrade {{ rollback_downgrade_to }}
+  when: rollback_downgrade_to is defined and (rollback_downgrade_to | length) > 0
+  changed_when: true
 
 - name: 回滚 —— flip 回上一 release（原子：ln -sfn + mv -T）
   ansible.builtin.command: "{{ quant_flip_cmd }} {{ rollback_target }}"

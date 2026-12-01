@@ -6,6 +6,8 @@
 # 独立用法（从 deploy/ 目录，生产 3b）:
 #   .venv/bin/ansible-playbook playbooks/rollback.yml -i inventory/quant-prod.yml -e confirm=true \
 #     [-e rollback_target=<release_id>]        # 缺省=字典序紧邻当前指向之前的最近已部署版
+#     [-e rollback_downgrade_to=<rev>]  # 批198a：显式受控 DB 回退（如 0197，撤 0198 模板）；
+#                                       禁止写入 inventory/CI extra-vars——只在救火时显式传
 ---
 - hosts: all
   gather_facts: false

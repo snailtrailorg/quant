@@ -4,24 +4,56 @@
 # 属主约束（3b bootstrap 落实）: root:root 755，部署于 /usr/local/sbin/quant-alembic-wrapper。
 #   设计稿 §2：无参校验的 wrapper 等于允许任意 cwd 以 quant 跑 alembic——故严参校验。
 #
-# 动作（设计稿 §3 阶段 5）:
-#   cd releases/<release_id> → 以 shared/venv 解释器执行 alembic upgrade head
+# 动作:
+#   quant-alembic-wrapper <release_id>
+#       cd releases/<release_id> → alembic upgrade head（发布链阶段 5，原语义不变）
+#   quant-alembic-wrapper <release_id> downgrade <revision>
+#       受控回退（批198a）：revision 须为 4 位数字且命中 DOWNGRADE_ALLOWLIST；
+#       release_id 必须是**当前指向的新版 release**（旧版树没有待回退的迁移文件）。
 #   venv 路径恒定 shared/venv（不随 release 变），staged 树自带 alembic.ini/migrations。
 #   DB 连串由 shared/.env 提供（生产 .env 属 quant 600，deploy 不可读——本 wrapper 以 quant 跑才读得到，
 #   这正是它进 (quant) sudoers 组的原因）。
 #
 # 严参校验:
 #   release_id 匹配 ^[0-9]{12}-[a-f0-9]{7,}$；cwd 锁定 releases/<release_id>（不收任意路径）
+#   参数个数只允许 1（upgrade）或 3（downgrade）；3 参时 $2 必须字面量 downgrade
+#   revision 一次赋值 rev=$3，白名单校验与执行同用该变量（禁 $4 或透传第二来源）
+#   DOWNGRADE_ALLOWLIST 是提权面的一部分：新增回退点须改 wrapper + michael 两机重装位
+#
+# 审计: 每次执行写一条 logger（SUDO_USER 优先——sudo -u quant 下 id -un 恒为 quant）
 #
 # 环境变量:
 #   QUANT_DEPLOY_ROOT —— 部署根（生产默认 /data/websites/snailtrail.cc/quant）
 set -euo pipefail
 
 ROOT=${QUANT_DEPLOY_ROOT:-/data/websites/snailtrail.cc/quant}
+DOWNGRADE_ALLOWLIST="0197"     # 批198a：仅允许从 0198 回退到 0197（用于 198b 因子模板回滚）
 
-[ $# -eq 1 ] || { echo "用法: quant-alembic-wrapper <release_id>" >&2; exit 2; }
+usage() {
+  echo "用法: quant-alembic-wrapper <release_id> | quant-alembic-wrapper <release_id> downgrade <revision>" >&2
+}
+
+if [ $# -eq 1 ]; then
+  action="upgrade"
+  rev=""
+elif [ $# -eq 3 ]; then
+  action="downgrade"
+  [ "$2" = "downgrade" ] || { usage; exit 2; }
+  rev=$3
+  if [[ ! "$rev" =~ ^[0-9]{4}$ ]]; then
+    echo "✗ revision 非法（须 ^[0-9]{4}\$）: $rev" >&2
+    exit 2
+  fi
+  if [[ " $DOWNGRADE_ALLOWLIST " != *" $rev "* ]]; then
+    echo "✗ revision $rev 不在 DOWNGRADE_ALLOWLIST（$DOWNGRADE_ALLOWLIST）——新增回退点须改 wrapper 并重装配位" >&2
+    exit 2
+  fi
+else
+  usage
+  exit 2
+fi
+
 release_id=$1
-
 if [[ ! "$release_id" =~ ^[0-9]{12}-[a-f0-9]{7,}$ ]]; then
   echo "✗ release_id 非法（须匹配 ^[0-9]{12}-[a-f0-9]{7,}\$）: $release_id" >&2
   exit 2
@@ -34,6 +66,9 @@ REL="$ROOT/releases/$release_id"
 PY="$ROOT/shared/venv/bin/python"
 [ -x "$PY" ] || { echo "✗ shared/venv 解释器不存在: $PY" >&2; exit 1; }
 
+# 审计：set -e 下 logger 失败不得吞掉数据库动作
+logger -t quant-alembic-wrapper "${action} release=${release_id} target=${rev:-head} by=${SUDO_USER:-$(id -un)}" || true
+
 # 带服务环境（DB 连串）执行；cwd 锁定在 staged release
 set -a
 # shellcheck disable=SC1091
@@ -41,4 +76,7 @@ set -a
 set +a
 
 cd "$REL"
+if [ "$action" = "downgrade" ]; then
+  exec "$PY" -m alembic downgrade "$rev"
+fi
 exec "$PY" -m alembic upgrade head
