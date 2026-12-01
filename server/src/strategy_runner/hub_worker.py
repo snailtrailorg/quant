@@ -429,6 +429,17 @@ def _td_connect_due(now: float, win, last_conn_ts: float, dt_now) -> bool:
     return xtp_session_window_open(dt_now, win[0], win[1], trading_day=is_trading_day())
 
 
+def _halt_edge_once(adapter, halt_state, sid, account_id, closing, *, cancel=None) -> None:
+    """熔断沿撤单（单次）。闭包外提以便单测。
+
+    2026-12-01 修：原 run() 内写 account_id=self._account_id（模块函数里没有 self）——
+    每拍 NameError 被 EngineLoop 吞成 warning，熔断沿撤单从未真正执行。
+    """
+    if closing.is_set():
+        return
+    (cancel or trading.halt_edge_cancel)(adapter, halt_state, sid, account_id=account_id)
+
+
 def run(ctx: dict) -> None:
     """ctx: {tid, sid, symbol, strategy, adapter, event_engine, td_api, history, frozen, warmup_pg, stop_check, reconcile}"""
     # 2026-08-19 归位：直连 quant_common（原经 main 互指且连带加载入口模块级 vnpy import）
@@ -1051,13 +1062,10 @@ def run(ctx: dict) -> None:
             return
         trading.snapshot_cycle(adapter, ctx.get("account_id"), tid, _baseline_cache)
 
-    def _halt_edge_guarded():
-        if closing.is_set():   # 批 171s：急停期跳过熔断沿撤单（撤单归专用线程）
-            return
-        trading.halt_edge_cancel(adapter, halt_state, sid, account_id=self._account_id)
-
     loop.every("snapshot", 60.0, _snapshot_guarded)   # 快照+持仓批（旧 12 拍=60s）
-    loop.every("halt-edge", 0.0, _halt_edge_guarded)  # 熔断沿撤在场单
+    # 批 171s：急停期跳过熔断沿撤单（撤单归专用线程）；单次逻辑外提为可测函数
+    loop.every("halt-edge", 0.0,
+               lambda: _halt_edge_once(adapter, halt_state, sid, account_id, closing))
     loop.every("factor-recalc", 5.0, lambda: trading.recalc_hook(r, _rewarm, history))  # 因子重算+热重载
     loop.every("td-reconnect", 0.0, _td_reconnect)   # TD 重连沿对账：每步
     loop.every("zombie-claim", 5.0, _zombie_claim)   # xautoclaim 僵尸认领（评审 S3）
