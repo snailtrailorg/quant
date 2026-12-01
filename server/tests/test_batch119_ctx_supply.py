@@ -257,9 +257,17 @@ class TestProdNoop:
         """生产无感真因（A-P2-2 推理链修正）：**预置**因子（category≠custom——custom 含
         运行期/测试注册，批 118 测试因子 z118d 携 bar_daily 声明属测试态非生产面）
         needs 全无 bar_daily/static 族。"""
-        from src.strategy_framework.factor import list_factors
+        from src.strategy_framework.factor import list_factors, SUPPLIED_NEEDS, load_factors_from_db
+        load_factors_from_db()          # 显式加载模板，防单文件运行时循环空转
         banned = {"bar_daily", "static_list", "fundamental_daily"}
-        for e in list_factors():
-            if e.get("category") == "custom" or e.get("template_key"):
-                continue   # 用户层模板走 ctx.data 供给，不受源码预置约束
+        entries = list_factors()
+        assert {"ma_dev", "rsi", "volume_ratio", "funding_rate"} <= {
+            e["name"] for e in entries if e.get("template_key")}
+        for e in entries:
+            if e.get("template_key"):
+                # 批198：模板 needs 必须落在供给词表内（不再因 template_key 跳过）
+                assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["name"]
+                continue
+            if e.get("category") == "custom":
+                continue
             assert not (set(e.get("needs") or {}) & banned), e["name"]

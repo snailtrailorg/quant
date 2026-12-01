@@ -65,12 +65,15 @@ class TestCustomFactor:
         assert get_factor('dsl') is not None
 
     def test_preset_factors_not_custom(self):
-        """预置因子 is_custom=False。"""
+        """批197/198：业务预置因子全为 DB 只读模板；仅 dsl 仍是源码引擎。"""
+        from src.strategy_framework.factor import load_factors_from_db
+        load_factors_from_db()
         for f in list_factors():
-            if f['name'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'dsl'):
-                assert f['is_custom'] is False, f"{f['name']} should not be custom"
-        dl = next(f for f in list_factors() if f['name'] == 'double_low')
-        assert dl['read_only'] is True and dl['template_key'] == 'builtin.double_low'
+            if f['name'] == 'dsl':
+                assert f['is_custom'] is False
+            elif f['name'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'double_low'):
+                assert f['is_custom'] is True and f['read_only'] is True
+                assert f['template_key'] == "builtin." + f['name']
 
 
 class TestPythonModeGetFactor:

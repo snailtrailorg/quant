@@ -205,6 +205,8 @@ class TestAggregateNeeds:
 
     def test_max_per_kind(self):
         """多因子同 kind ⇒ 逐 kind max（250 > 20 > 14）。"""
+        from src.strategy_framework.factor import load_factors_from_db
+        load_factors_from_db()          # 批198：四因子已迁 DB 模板，显式加载防顺序依赖
         s = self._strategy([{"name": "ma_dev", "weight": 1},
                             {"name": "rsi", "weight": 1}])
         # ma_dev needs_history=20、rsi=14（预置注册表）

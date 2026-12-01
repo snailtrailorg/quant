@@ -191,7 +191,9 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
     return wrapper
 
 
-REQUIRED_TEMPLATES: frozenset[str] = frozenset({"double_low"})
+REQUIRED_TEMPLATES: frozenset[str] = frozenset({
+    "double_low", "ma_dev", "rsi", "volume_ratio", "funding_rate",
+})
 
 
 def verify_factor_templates(*, strict: bool = True) -> list[str]:
@@ -926,14 +928,13 @@ class DSLFactor(Factor):
 
 # ——— 预置因子 ———
 
-@register_factor("ma_dev", category="trend", params={"n": 20}, needs_history=20,
-                 description="均线偏离度: close / sma(close,n) - 1")
+# 批198：已迁为 factor_def 预装只读模板（迁移 0198）；本类不注册，仅供 parity 对照。
 class MADevFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return ctx.close / ctx.sma(self.params.get("n", 20)) - 1
 
 
-@register_factor("rsi", category="trend", params={"n": 14}, needs_history=14)
+# 批198：同上，模板真源在迁移 0198；本类不注册，仅供 parity 对照。
 class RSIFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         n = self.params.get("n", 14)
@@ -950,7 +951,7 @@ class RSIFactor(Factor):
         return round(100 - 100 / (1 + avg_gain / avg_loss), 2)
 
 
-@register_factor("volume_ratio", category="trend", params={"n": 5}, needs_history=5)
+# 批198：同上，模板真源在迁移 0198；本类不注册，仅供 parity 对照。
 class VolumeRatioFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return ctx.volume / max(ctx.sma(self.params.get("n", 5)), 1)
@@ -999,8 +1000,7 @@ class DoubleLowFactor(Factor):
             return ctx.close
 
 
-@register_factor("funding_rate", category="crypto", needs_history=0,
-                 description="资金费率因子")
+# 批198：占位因子忠实迁为只读模板；本类不注册，仅供 parity 对照。
 class FundingRateFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return 0.0

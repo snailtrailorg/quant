@@ -4,6 +4,13 @@ import pytest
 from src.strategy_framework.factor import list_factors, get_factor, register_factor
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _load_templates():
+    """批198：四因子已迁 DB 模板，显式加载，消除测试间顺序依赖。"""
+    from src.strategy_framework.factor import load_factors_from_db
+    load_factors_from_db()
+
+
 class TestNeedsHistory:
     def test_preset_factors_have_needs_history(self):
         """预置因子都标注了 needs_history。"""
@@ -48,10 +55,12 @@ class TestNeedsHistory:
         assert "volume_ratio" not in names
 
     def test_dynamic_factors_have_positive_needs_history(self):
-        """动态因子 needs_history > 0。"""
-        for f in list_factors():
-            if f["name"] in ("ma_dev", "rsi", "volume_ratio"):
-                assert f["needs_history"] > 0, f"{f['name']} 应是动态因子"
+        """动态因子 needs_history > 0（模板必须在册，防空跑）。"""
+        dynamic = {f["name"]: f["needs_history"] for f in list_factors()
+                   if f["name"] in ("ma_dev", "rsi", "volume_ratio")}
+        assert {"ma_dev", "rsi", "volume_ratio"} <= set(dynamic)
+        for name, nh in dynamic.items():
+            assert nh > 0, f"{name} 应是动态因子"
 
     def test_category_filter_combined_with_static_only(self):
         """category + static_only 组合过滤。"""
