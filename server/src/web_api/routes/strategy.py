@@ -9,6 +9,7 @@ import subprocess
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from src.data_platform.db import get_conn
+from src.data_platform.factor_store import factor_clone_source, factor_exists, factor_read_only
 from src.data_platform.jsonb import jsonb
 
 from ..auth import audit_log, require_perm
@@ -251,11 +252,17 @@ def list_factors_api(category: str | None = None, static_only: bool = False,
 @router.post("/api/factors")
 def create_factor_api(req: dict = Body(...),
                        payload: dict = Depends(require_perm("strategy_control"))):
-    """创建自定义因子（因子平台化）。"""
+    """创建自定义因子（因子平台化）。预装模板不可同名覆盖。"""
     from src.strategy_framework.factor import register_custom_factor
+    new_name = req.get("name", "")
+    _ro = factor_read_only(new_name)
+    if _ro:
+        raise ApiError(403, "FACTOR_READONLY", "预装因子不可修改，请复制后编辑")
+    if _ro is not None:
+        raise ApiError(409, "FACTOR_NAME_EXISTS", f"因子 {new_name} 已存在")
     try:
         result = register_custom_factor(
-            name=req.get("name", ""),
+            name=new_name,
             category=req.get("category", "custom"),
             code=req.get("code", ""),
             description=req.get("description", ""),
@@ -263,8 +270,9 @@ def create_factor_api(req: dict = Body(...),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type", "python"),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
+            upsert=False,
         )
-        audit_log(payload["username"], "create_factor", req.get("name", ""))
+        audit_log(payload["username"], "create_factor", new_name)
         return result
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -280,7 +288,7 @@ def preview_factor_api(body: dict = Body(...),
     """
     import math
 
-    from src.strategy_framework.factor import BarContext, DSLFactor, _make_factor_class, validate_dsl_expr
+    from src.strategy_framework.factor import DSLFactor, _make_factor_class, validate_dsl_expr
     code = body.get("code", "")
     symbol = body.get("symbol", "600000.XSHG")
     freq = body.get("freq", "1D")
@@ -326,17 +334,14 @@ def preview_factor_api(body: dict = Body(...),
     _entry = _gf(factor.name) if getattr(factor, "name", "") else None
     _fn = (_entry or {}).get("needs") or {}
     if any(k in _fn for k in ("bar_daily", "static_list", "fundamental_daily")):
-        return {"error": "该因子声明了跨日/静态数据面（needs 含 bar_daily/static 族）——"
-                "试算不支持（仅驱动频次窗）；请用回测链验证（run 传 daily_bars）"}
+        return {"error": "该因子声明了跨日/静态数据面或数据能力（ctx.data）——"
+                "试算不支持（仅驱动频次窗）；请用回测链验证（run 传 daily_bars/underlying_bars）"}
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows[-n:]]
     values, errors = [], 0
     for i, bar in enumerate(bars):
         hist = bars[:i]
-        ctx = BarContext(close=float(bar["close"]), high=float(bar["high"]), low=float(bar["low"]),
-                         open_=float(bar["open"]), volume=float(bar.get("volume") or 0),
-                         history=[{"close": float(h["close"]), "high": float(h["high"]),
-                                   "low": float(h["low"]), "open": float(h["open"]),
-                                   "volume": float(h.get("volume") or 0)} for h in hist])
+        from src.strategy_framework.factor import build_bar_ctx
+        ctx = build_bar_ctx(bar, hist)
         try:
             v = factor.compute(ctx)
             if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -375,8 +380,10 @@ def validate_factor_code_api(code: dict = Body(...),
 @router.post("/api/factors/{name}")
 def update_factor_api(name: str, req: dict = Body(...),
                        payload: dict = Depends(require_perm("strategy_control"))):
-    """更新自定义因子。"""
+    """更新自定义因子。预装模板只读。"""
     from src.strategy_framework.factor import register_custom_factor
+    if factor_read_only(name):
+        raise ApiError(403, "FACTOR_READONLY", "预装因子不可修改，请复制后编辑")
     try:
         result = register_custom_factor(
             name=name,
@@ -394,6 +401,34 @@ def update_factor_api(name: str, req: dict = Body(...),
         raise HTTPException(400, str(e))
 
 
+@router.post("/api/factors/{name}/clone")
+def clone_factor_api(name: str, body: dict = Body(...),
+                     payload: dict = Depends(require_perm("strategy_control"))):
+    """复制因子（预装模板只能复制后编辑）。"""
+    from src.strategy_framework.factor import register_custom_factor
+    new_name = body.get("name", "")
+    if not new_name or new_name.startswith("dsl:") or new_name == "dsl":
+        raise ApiError(400, "MISSING_FIELDS", "新因子名缺失或使用保留名")
+    src = factor_clone_source(name)
+    exists = factor_exists(new_name)
+    if not src:
+        raise ApiError(404, "FACTOR_NOT_FOUND", f"因子 {name} 不存在")
+    if exists:
+        raise ApiError(409, "FACTOR_NAME_EXISTS", f"因子 {new_name} 已存在")
+    import json as _json
+    try:
+        result = register_custom_factor(
+            name=new_name, category=src[0], description=src[1], code=src[2],
+            params=_json.loads(src[3]) if isinstance(src[3], str) else (src[3] or {}),
+            needs_history=src[4], ftype=src[5],
+            needs=_json.loads(src[6]) if isinstance(src[6], str) else (src[6] or None),
+            derived_from=src[7] or name, owner_user_id=payload["username"], upsert=False)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    audit_log(payload["username"], "clone_factor", f"{name}->{new_name}")
+    return result
+
+
 @router.delete("/api/factors/{name}")
 def delete_factor_api(name: str,
                        payload: dict = Depends(require_perm("strategy_control"))):
@@ -409,6 +444,8 @@ def delete_factor_api(name: str,
                     used_by.append(sid_)
             except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S112
                 continue
+    if factor_read_only(name):
+        raise ApiError(403, "FACTOR_READONLY", "预装因子不可删除，请复制后编辑")
     if used_by:
         raise ApiError(409, "FACTOR_IN_USE",
                        f"因子 {name} 被策略引用: {', '.join(used_by)}——先在策略中移除再删除")

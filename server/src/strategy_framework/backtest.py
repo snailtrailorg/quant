@@ -148,7 +148,8 @@ class BacktestEngine:
             shares_per_trade: int = 100,
             on_bar_callback: Callable | None = None,
             benchmark_bars: list | None = None,
-            daily_bars: list[dict] | None = None) -> BacktestResult:
+            daily_bars: list[dict] | None = None,
+            underlying_bars: list[dict] | None = None) -> BacktestResult:
         """运行回测。
 
         Args:
@@ -186,6 +187,32 @@ class BacktestEngine:
         # 预载挂实例：逐 bar 由基类 on_bar→builder→trim_daily 日界沿切片滚动
         strategy._daily_history = list(daily_bars) if daily_bars else None
         strategy._daily_n = _dn
+
+        # 批197：因子数据能力门面（ctx.data）。underlying_bars 可显式传入；未传则按
+        # needs 自动预取，as_of=回测最后一根 bar 时间（不是 now），逐 bar 由门面裁窗。
+        if _needs.get("static_list") or "bar_daily" in _needs:
+            from src.data_platform.factor_data import prefetch_factor_data
+            from datetime import datetime as _dt
+            _last_ts = bars[-1].get("ts") if bars else None
+            if isinstance(_last_ts, str):
+                try:
+                    _last_ts = _dt.fromisoformat(_last_ts)
+                except ValueError:
+                    _last_ts = None
+            if not isinstance(_last_ts, _dt):
+                _last_ts = _dt.now()
+            need197 = dict(_needs)
+            if len(bars) > int(need197.get("bar_daily", 0)):
+                need197["bar_daily"] = len(bars)
+            strategy._factor_data = prefetch_factor_data(
+                config.symbol, need197, as_of=_last_ts,
+                own_daily=daily_bars, underlying_daily=underlying_bars)
+            if underlying_bars is None and need197.get("static_list"):
+                logger.warning("回测未传 underlying_bars，已自动预取正股日线至 %s（窗 %d）；"
+                               "来源/空窗异常请用显式传参排查", _last_ts, need197["bar_daily"])
+            if strategy._factor_data.degraded:
+                strategy._supply_degraded = True
+                logger.warning("回测因子数据供给不完整，相关因子将降级跳过（不填 0）")
 
         # 回测数据完整性预检
         pc = precheck_backtest_data(config, bars)

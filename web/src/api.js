@@ -182,6 +182,7 @@ export const validateFactorCode = (code, name) => api.post('/factors/validate', 
 export const createFactor = data => api.post('/factors', data)
 export const updateFactor = (name, data) => api.post(`/factors/${name}`, data)
 export const deleteFactor = name => api.delete(`/factors/${name}`)
+export const cloneFactor = (name, data) => api.post(`/factors/${name}/clone`, data)
 
 // 实盘任务（live_task，策略与标的分离）
 export const getLiveTasks = (status) => api.get('/live-task', { params: status ? { status } : {} })

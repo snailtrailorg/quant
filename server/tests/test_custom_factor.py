@@ -52,20 +52,25 @@ class TestCustomFactor:
             _make_factor_class('test_syntax', code, {})
 
     def test_preset_factors_still_registered(self):
-        """预置因子不回归。"""
+        """预置因子不回归（double_low 已迁 DB 预装模板，需先加载）。"""
+        from src.strategy_framework.factor import load_factors_from_db
+        load_factors_from_db()
         names = [f['name'] for f in list_factors()]
         assert 'ma_dev' in names
         assert 'rsi' in names
         assert 'volume_ratio' in names
         assert 'double_low' in names
         assert 'funding_rate' in names
-        assert 'dsl' in names
+        assert 'dsl' not in names          # 批197：dsl 是引擎，不作为可选因子
+        assert get_factor('dsl') is not None
 
     def test_preset_factors_not_custom(self):
         """预置因子 is_custom=False。"""
         for f in list_factors():
-            if f['name'] in ('ma_dev', 'rsi', 'volume_ratio', 'double_low', 'funding_rate', 'dsl'):
+            if f['name'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'dsl'):
                 assert f['is_custom'] is False, f"{f['name']} should not be custom"
+        dl = next(f for f in list_factors() if f['name'] == 'double_low')
+        assert dl['read_only'] is True and dl['template_key'] == 'builtin.double_low'
 
 
 class TestPythonModeGetFactor:
@@ -151,9 +156,9 @@ class TestDslFactorRegister:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
-            ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", 0, "dsl", None),
-            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", 5, "python", None),
-            ("baddsl", "custom", "d", "oops(", "{}", 0, "dsl", None),
+            ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", 0, "dsl", None, None, False, None),
+            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", 5, "python", None, None, False, None),
+            ("baddsl", "custom", "d", "oops(", "{}", 0, "dsl", None, None, False, None),
         ]
         with patch("src.data_platform.db.get_conn", return_value=conn):
             loaded = load_factors_from_db()

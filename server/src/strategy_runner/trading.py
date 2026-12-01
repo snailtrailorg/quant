@@ -1442,8 +1442,10 @@ def recalc_hook(r, rewarm, history) -> None:
             # 原 r.delete 使第一个抢到的 worker 删键后，其余 worker 全部错过因子重算。
             _recalc_seen = val
             try:
-                from src.strategy_framework.factor import load_factors_from_db
+                from src.strategy_framework.factor import load_factors_from_db, verify_factor_templates
                 load_factors_from_db()
+                for _issue in verify_factor_templates(strict=False):
+                    logger.warning("因子模板守门: %s", _issue)
             except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
                 pass
             rewarm()

@@ -115,7 +115,7 @@ def _warmup_daily(symbol: str, n: int) -> list[dict]:
 
 def judge_supply(symbol: str, needs: dict[str, int], history_len: int,
                  list_date_fn=None, trading_days_between=None,
-                 daily_actual: int = -1) -> dict:
+                 daily_actual: int = -1, data_actual: dict[str, int] | None = None) -> dict:
     """批 118 判定语义（钉死于任务文件产出 4——**纯函数**，main/hub_worker 双消费）。
 
     批 119 扩界（118 域授权扩界，任务文件声明）：daily_actual ≥0 时对 needs 的
@@ -176,6 +176,19 @@ def judge_supply(symbol: str, needs: dict[str, int], history_len: int,
                           "改声明 bar_daily 或待专项批接入）",
                 "kind": "fundamental_daily", "declared": int(needs.get("fundamental_daily", 0)),
                 "actual": history_len}
+    # 批197：因子数据能力供给判定（static_list / 正股日线）与既有三分支同构
+    if data_actual is not None:
+        if needs.get("static_list") and int(data_actual.get("static_list", 0)) <= 0:
+            return {"action": "degraded", "kind": "static_list",
+                    "reason": "因子静态/条款供给为空（瞬态，同步层追）",
+                    "declared": int(needs.get("static_list", 0)), "actual": 0}
+        _dn = int(needs.get("bar_daily", 0))
+        if "static_list" in needs and _dn > 0:
+            _under = int(data_actual.get("underlying_bar_daily", 0))
+            if _under < _dn:
+                return {"action": "degraded", "kind": "underlying_bar_daily",
+                        "reason": f"因子正股日线实得 {_under} < 声明 {_dn}",
+                        "declared": _dn, "actual": _under}
     if minute_n <= 0 and daily_actual < 0:
         return {"action": "ok", "reason": "无 bar_minute 声明", "kind": None,
                 "declared": 0, "actual": history_len}
@@ -503,7 +516,21 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
             _static_attr = SMClient().get(symbol)   # 实例方法（盲审 B 审点 7 自补：类直调=TypeError 落 fail-open 恒 None）；SecurityAttr 12 字段 frozen
         except Exception as e:
             logger.warning("static 供给读 SM 失败（fail-open，static=None）: %s", e)
-    decision = judge_supply(symbol, needs, len(history), daily_actual=len(_daily_rows))
+    # 批197：按 needs 一次预取因子数据能力（ctx.data）；raw BarContext/StrategyContext 共用
+    from src.data_platform.factor_data import prefetch_factor_data
+    from datetime import datetime as _dt197
+    strategy._factor_data = prefetch_factor_data(
+        symbol, needs, as_of=_dt197.now(), own_daily=_daily_rows) if needs else None
+
+    _data_actual = None
+    if strategy._factor_data is not None:
+        _store = strategy._factor_data
+        _data_actual = {
+            "static_list": len(getattr(_store, "_static", []) or []),
+            "underlying_bar_daily": len(getattr(_store, "_underlying", []) or []),
+        }
+    decision = judge_supply(symbol, needs, len(history), daily_actual=len(_daily_rows),
+                            data_actual=_data_actual)
     # degraded/reject 信息挂 strategy 实例属性（批 119 BarContext 扩展的读点；
     # 本批消费面=runner 启动日志+告警）
     strategy.warmup_result = decision
@@ -677,6 +704,13 @@ def main():
     if status == "stopped":
         logger.info("实盘任务 %s 已停止，退出", tid)
         sys.exit(0)
+    # 批197：模板守门在 stopped 早退之后——停止任务不该因守门失败变成 78。
+    try:
+        from src.strategy_framework.factor import verify_factor_templates
+        verify_factor_templates(strict=True)
+    except RuntimeError as e:
+        logger.error("因子模板守门失败，拒绝启动: %s", e)
+        sys.exit(EX_CONFIG)
     # 批 86-B：纸上交易（paper trading）与实盘的唯一分叉点。
     # 取值由 0125 迁移的 CHECK 锁为 {live, paper}；未定义值理论上不可达，
     # 但按 fail-closed 处理——宁拒勿错（避免未知值被当作 live 真的下单）。

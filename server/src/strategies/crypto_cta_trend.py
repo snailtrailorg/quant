@@ -26,7 +26,7 @@ class CryptoCTATrendStrategy(Strategy):
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded)
+            supply_degraded=self._supply_degraded, data=self._factor_data)
 
         fast_n = self.config.params.get("fast_n", 10)
         slow_n = self.config.params.get("slow_n", 30)

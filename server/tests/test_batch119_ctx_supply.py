@@ -260,6 +260,6 @@ class TestProdNoop:
         from src.strategy_framework.factor import list_factors
         banned = {"bar_daily", "static_list", "fundamental_daily"}
         for e in list_factors():
-            if e.get("category") == "custom":
-                continue
+            if e.get("category") == "custom" or e.get("template_key"):
+                continue   # 用户层模板走 ctx.data 供给，不受源码预置约束
             assert not (set(e.get("needs") or {}) & banned), e["name"]

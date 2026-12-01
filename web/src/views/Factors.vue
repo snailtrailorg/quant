@@ -14,7 +14,8 @@
       </el-table-column>
       <el-table-column prop="type" :label="t('common.type')" width="90">
         <template #default="{ row }">
-          <el-tag v-if="row.type === 'dsl'" type="success">{{ t('factors.typeDsl') }}</el-tag>
+          <el-tag v-if="row.read_only" type="info">{{ t('factors.readonly') }}</el-tag>
+          <el-tag v-else-if="row.type === 'dsl'" type="success">{{ t('factors.typeDsl') }}</el-tag>
           <el-tag v-else-if="row.is_custom" type="warning">{{ t('factors.custom') }}</el-tag>
           <el-tag v-else type="info">{{ t('factors.preset') }}</el-tag>
         </template>
@@ -131,12 +132,13 @@
         <!-- 批16 操作收编：试算/删除自行内移入（编辑态才显示） -->
         <div v-if="isEditing" style="display: flex; justify-content: space-between; width: 100%">
           <div>
-            <el-button v-if="form.code" size="small" @click="previewFactorFor(editingRow)">{{ t('factors.preview') }}</el-button>
-            <el-button v-if="editingRow?.is_custom" size="small" type="danger" plain @click="onDelete(form.name)">{{ t('common.delete') }}</el-button>
+            <el-button v-if="form.code && !editingRow?.read_only" size="small" @click="previewFactorFor(editingRow)">{{ t('factors.preview') }}</el-button>
+            <el-button v-if="editingRow?.read_only" size="small" type="primary" plain @click="onClone(editingRow)">{{ t('factors.clone') }}</el-button>
+            <el-button v-else-if="editingRow?.is_custom" size="small" type="danger" plain @click="onDelete(form.name)">{{ t('common.delete') }}</el-button>
           </div>
           <div>
             <el-button @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
-            <el-button type="primary" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
+            <el-button v-if="!editingRow?.read_only" type="primary" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
           </div>
         </div>
         <template v-else>
@@ -168,7 +170,7 @@ import { ref, computed, onMounted, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getFactorList, createFactor, updateFactor, deleteFactor, validateFactorCode , apiErr } from '../api'
+import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode , apiErr } from '../api'
 import JsonInput from '../components/JsonInput.vue'
 import api from '../api'
 import PythonEditor from '../components/PythonEditor.vue'
@@ -344,6 +346,18 @@ const onDelete = async (name) => {
     dialogVisible.value = false   // 盲审A-P2-1：删完关编辑弹窗（防对已删对象再保存）
     await load()
   } catch { /* 取消 */ }
+}
+
+const onClone = async (row) => {
+  try {
+    const { value } = await ElMessageBox.prompt(t('factors.cloneHint'), t('factors.clone'), {
+      inputPattern: /^[A-Za-z_][A-Za-z0-9_]*$/, inputErrorMessage: t('factors.nameInvalid'),
+    })
+    await cloneFactor(row.name, { name: value })
+    ElMessage.success(t('common.createSuccess'))
+    dialogVisible.value = false
+    await load()
+  } catch (e) { if (e !== 'cancel' && e?.message) ElMessage.error(t('common.saveFailed') + ': ' + apiErr(e)) }
 }
 
 const strategyUsages = ref([])

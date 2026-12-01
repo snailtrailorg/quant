@@ -191,6 +191,7 @@ class Strategy:
     _static = None
     _supply_degraded = False
     _daily_n: int = 0
+    _factor_data = None      # 批197：ctx.data 门面（runner/回测注入；层不触数据层）
 
     def __init__(self, config: StrategyConfig, adapter):
         self.id = config.id
@@ -258,7 +259,7 @@ class Strategy:
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded)
+            supply_degraded=self._supply_degraded, data=self._factor_data)
         fv = self.compute_factors(ctx)
         sig = self._aggregator.aggregate(fv)
         sig.symbol = self.symbol
@@ -751,6 +752,7 @@ class StrategyContext:
         self._static = None
         self._supply_degraded = False
         self._daily_n: int = 0
+        self.data = None        # 批197：宿主注入同一 FactorDataStore
 
     def _update(self, bar: dict, history: list[dict] | None, params: dict):
         self._bar = bar
@@ -763,7 +765,7 @@ class StrategyContext:
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded)
+            supply_degraded=self._supply_degraded, data=self.data)
 
     # ——— 只读数据 ———
 
@@ -864,6 +866,7 @@ class PythonStrategy(Strategy):
         self._ctx._static = self._static
         self._ctx._supply_degraded = self._supply_degraded
         self._ctx._daily_n = self._daily_n
+        self._ctx.data = self._factor_data
         self._ctx._update(bar, history or [], self.config.params)
         # 受限 namespace：只暴露 ctx + on_bar + 安全 builtins 子集
         safe_builtins = {

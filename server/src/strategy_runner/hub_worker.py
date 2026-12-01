@@ -1049,6 +1049,19 @@ def run(ctx: dict) -> None:
             if fresh:
                 strategy._daily_history = fresh
                 strategy._daily_rolled_day = bar_day   # 成功才记，失败下步重试
+            # 批197：因子 ctx.data 的正股日线窗随日界刷新，避免跨日常驻读到启动日旧价
+            store = getattr(strategy, "_factor_data", None)
+            if store is not None and fresh:
+                try:
+                    from datetime import datetime as _dt
+                    from src.data_platform.factor_data import _fetch_daily, _underlying_symbol
+                    from src.data_platform.schema import to_vt_symbol
+                    stk = _underlying_symbol(strategy.symbol)
+                    if stk:
+                        store._underlying = _fetch_daily(to_vt_symbol(stk), need_n, _dt.now())
+                except Exception as e:  # noqa: BLE001 —— 刷新失败保留旧窗 + 降级判定
+                    logger.warning("因子正股日线日界刷新失败（保留旧窗）: %s", e)
+                    store.degraded = True
         except Exception as e:   # 滚动失败保持旧窗（降级不中断——supply_degraded 语义另走判定面）
             logger.warning("daily_history 日界滚动失败（保持旧窗，下步重试）: %s", e)
 

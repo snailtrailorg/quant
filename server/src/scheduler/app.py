@@ -93,6 +93,9 @@ def _on_worker_process_init(**_kw):
 
         from src.strategy_framework.factor import load_factors_from_db
         _loaded_f = load_factors_from_db()
+        from src.strategy_framework.factor import verify_factor_templates
+        for _issue in verify_factor_templates(strict=False):
+            logging.getLogger(__name__).warning("因子模板守门: %s", _issue)
         if _loaded_f:
             # 行为冒烟实证：print 在子进程 init 时刻 stdout 重定向尚未接管（journal 盲区），
             # logger 走 log_sink→system_log 恒可观测（批26-11）

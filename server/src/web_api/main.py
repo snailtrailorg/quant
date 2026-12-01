@@ -78,6 +78,8 @@ async def _lifespan(app: FastAPI):
             logger.info("加载自定义因子: %s", ", ".join(loaded))   # 批27-8：print→logger（log_sink 恒可观测）
     except Exception as e:
         logger.warning("startup: 加载自定义因子失败（表可能未创建）: %s", e)
+    from src.strategy_framework.factor import verify_factor_templates
+    verify_factor_templates(strict=True)   # 模板缺失/双真源并存：启动 fail-fast
     yield
     if (_s := _log_sink()) is not None:
         _s.close()   # 批25：缓冲日志冲刷（幂等，atexit 兜底）

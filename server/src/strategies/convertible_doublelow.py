@@ -26,7 +26,7 @@ class ConvertibleDoubleLowStrategy(Strategy):
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded)
+            supply_degraded=self._supply_degraded, data=self._factor_data)
         factor_values = self.compute_factors(ctx)
 
         # double_low 因子返回负价格（低价格好）。信号聚合后 BUY。

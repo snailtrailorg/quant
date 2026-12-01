@@ -11,7 +11,9 @@ class TestNeedsHistory:
             assert "needs_history" in f, f"{f['name']} 缺 needs_history 字段"
 
     def test_preset_factors_correct_needs_history(self):
-        """预置因子 needs_history 值正确。"""
+        """预置因子 needs_history 值正确（double_low 已迁 DB 模板）。"""
+        from src.strategy_framework.factor import load_factors_from_db
+        load_factors_from_db()
         expected = {
             "ma_dev": 20,
             "rsi": 14,
@@ -27,14 +29,15 @@ class TestNeedsHistory:
 
     def test_static_only_filter(self):
         """static_only=True 只返回 needs_history=0 的因子。"""
+        from src.strategy_framework.factor import load_factors_from_db
+        load_factors_from_db()          # double_low 已迁 DB 预装模板
         static = list_factors(static_only=True)
         for f in static:
             assert f["needs_history"] == 0, f"{f['name']} 不是静态因子但被 static_only 返回"
-        # 静态因子包含 double_low/funding_rate/dsl
         names = [f["name"] for f in static]
         assert "double_low" in names
         assert "funding_rate" in names
-        assert "dsl" in names
+        assert "dsl" not in names        # 批197：DSL 驱动器不可选
 
     def test_static_only_excludes_dynamic(self):
         """static_only=True 不含动态因子。"""

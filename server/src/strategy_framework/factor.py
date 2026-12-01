@@ -86,6 +86,8 @@ def run_user_code_sandboxed(code: str, namespace: dict, timeout_s: int = 5) -> N
 # ——— 因子注册表 ———
 
 _FACTOR_REGISTRY: dict[str, dict] = {}
+# 源码注册名快照（仅 @register_factor，不含 DB 加载）——启动守门判双真源用
+_SOURCE_REGISTERED: set[str] = set()
 
 # 批 118：needs 词表与 L2 占位集（词表真源＝quant_common.contract.DATA_KINDS，
 # 禁 bar_1d（表名）/static（自造词）等漂移写法）。L2 键语法合法但引擎侧无供给
@@ -153,7 +155,8 @@ def merge_needs(needs: dict | None, needs_history: int) -> dict[str, int]:
 
 
 def register_factor(name: str, *, category: str = "custom", needs_history: int = 0,
-                    needs: dict[str, int] | None = None, **kwargs):
+                    needs: dict[str, int] | None = None,
+                    selectable: bool = True, **kwargs):
     """装饰器：将因子类注册到全局注册表。
 
     needs_history: 需要的历史窗口大小。0=静态因子（只用当前 bar，可用于标的筛选+策略）；
@@ -172,6 +175,7 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
     needs_history = final_needs.get("bar_minute", 0)
 
     def wrapper(cls):
+        _SOURCE_REGISTERED.add(name)
         _FACTOR_REGISTRY[name] = {
             "cls": cls,
             "name": name,
@@ -181,9 +185,42 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
             "is_custom": False,
             "needs_history": needs_history,
             "needs": final_needs,
+            "selectable": selectable,
         }
         return cls
     return wrapper
+
+
+REQUIRED_TEMPLATES: frozenset[str] = frozenset({"double_low"})
+
+
+def verify_factor_templates(*, strict: bool = True) -> list[str]:
+    """启动守门：必需预装模板存在，且模板名与源码注册名不并存。
+
+    strict=True（runner/web 启动）失败抛 RuntimeError（上层转 EX_CONFIG）；
+    strict=False（scheduler/trading 热路径）只返回问题列表，由调用方告警。
+    """
+    issues: list[str] = []
+    try:
+        from ..data_platform.db import get_conn
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT name, template_key FROM factor_def WHERE template_key IS NOT NULL"
+            ).fetchall()
+    except Exception as e:  # noqa: BLE001 —— DB 抖动≠模板缺失，fail-open+告警（原加载语义）
+        _logger.warning("因子模板守门跳过（DB 暂不可达）: %s", e)
+        return []
+    present = {r[0] for r in rows}
+    missing = sorted(REQUIRED_TEMPLATES - present)
+    if missing:
+        issues.append(f"缺少必需预装模板: {missing}")
+    source_names = {n for n in _SOURCE_REGISTERED if n != "dsl"}
+    conflicts = sorted(present & source_names)
+    if conflicts:
+        issues.append(f"模板与源码注册并存: {conflicts}")
+    if strict and issues:
+        raise RuntimeError("因子模板守门失败：" + "；".join(issues))
+    return issues
 
 
 def list_factors(category: str | None = None, static_only: bool = False) -> list[dict]:
@@ -192,7 +229,7 @@ def list_factors(category: str | None = None, static_only: bool = False) -> list
     category: 按 category 过滤
     static_only: True 只返回静态因子（needs_history=0），用于标的筛选引擎
     """
-    items = list(_FACTOR_REGISTRY.values())
+    items = [e for e in _FACTOR_REGISTRY.values() if e.get("selectable", True)]
     if category:
         items = [i for i in items if i["category"] == category]
     if static_only:
@@ -328,12 +365,13 @@ def load_factors_from_db() -> list[str]:
         from ..data_platform.db import get_conn
         with get_conn() as conn:
             rows = conn.execute(
-                "SELECT name, category, description, code, params, needs_history, type, needs "
-                "FROM factor_def"
+                "SELECT name, category, description, code, params, needs_history, type, needs, "
+                "template_key, read_only, derived_from FROM factor_def"
             ).fetchall()
         import functools
         import json as _json
-        for name, category, description, code, params, needs_history, ftype, needs_raw in rows:
+        for name, category, description, code, params, needs_history, ftype, needs_raw, \
+                template_key, read_only, derived_from in rows:
             import json
             params_dict = json.loads(params) if isinstance(params, str) else (params or {})
             try:
@@ -366,6 +404,8 @@ def load_factors_from_db() -> list[str]:
                         # 为底、n 覆盖 bar_minute（表达式是分钟窗唯一真源）。
                         "needs": {**final_needs, "bar_minute": n},
                         "type": "dsl",
+                        "read_only": bool(read_only), "template_key": template_key,
+                        "derived_from": derived_from, "selectable": True,
                     }
                 else:
                     factor_cls = _make_factor_class(name, code, params_dict)
@@ -380,6 +420,8 @@ def load_factors_from_db() -> list[str]:
                         "needs_history": int(needs_history or 0),
                         "needs": final_needs,   # 批 118：多维声明（NULL 列=糖升格结果）
                         "type": "python",
+                        "read_only": bool(read_only), "template_key": template_key,
+                        "derived_from": derived_from, "selectable": True,
                     }
                 loaded.append(name)
             except Exception as e:
@@ -392,7 +434,11 @@ def load_factors_from_db() -> list[str]:
 def register_custom_factor(name: str, category: str, code: str,
                             description: str = "", params: dict | None = None,
                             needs_history: int = 0, ftype: str = "python",
-                            needs: dict | None = None) -> dict:
+                            needs: dict | None = None, *,
+                            template_key: str | None = None,
+                            derived_from: str | None = None,
+                            owner_user_id: str | None = None,
+                            upsert: bool = True) -> dict:
     """创建或更新自定义因子：编译代码 → 写 DB → 进注册表。
 
     ftype="dsl"（web 长尾批 2026-09-01，wd-13 #2）：code=受限表达式——静态校验
@@ -437,21 +483,28 @@ def register_custom_factor(name: str, category: str, code: str,
     params_json = json.dumps(params or {})
     needs_json = json.dumps(final_needs) if final_needs else None   # 空声明存 NULL（≡旧糖 0）
     with get_conn() as conn:
-        # UPSERT
         cur = conn.execute(
-            "SELECT id FROM factor_def WHERE name=%s", (name,)
+            "SELECT id, read_only FROM factor_def WHERE name=%s", (name,)
         )
         existing = cur.fetchone()
+        if existing and existing[1]:
+            raise ValueError("FACTOR_READONLY：预装因子不可修改，请复制后编辑")
+        if existing and not upsert:
+            raise ValueError("FACTOR_NAME_EXISTS：因子名已存在")
         if existing:
             conn.execute(
-                "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, needs_history=%s, type=%s, needs=%s, updated_at=now() WHERE name=%s",
+                "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
+                "needs_history=%s, type=%s, needs=%s, updated_at=now() WHERE name=%s",
                 (category, description, code, params_json, needs_history, ftype, needs_json, name),
             )
             fid = existing[0]
         else:
             cur = conn.execute(
-                "INSERT INTO factor_def (name, category, description, code, params, needs_history, type, needs) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                (name, category, description, code, params_json, needs_history, ftype, needs_json),
+                "INSERT INTO factor_def (name, category, description, code, params, "
+                "needs_history, type, needs, template_key, derived_from, owner_user_id) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                (name, category, description, code, params_json, needs_history, ftype,
+                 needs_json, template_key, derived_from, owner_user_id),
             )
             fid = cur.fetchone()[0]
         conn.commit()
@@ -467,6 +520,8 @@ def register_custom_factor(name: str, category: str, code: str,
             "description": description, "is_custom": True,
             "needs_history": needs_history, "type": "dsl",
             "needs": final_needs,
+            "read_only": False, "template_key": None, "derived_from": derived_from,
+            "selectable": True,
         }
     else:
         _FACTOR_REGISTRY[name] = {
@@ -476,9 +531,12 @@ def register_custom_factor(name: str, category: str, code: str,
             "description": description, "is_custom": True,
             "needs_history": needs_history, "type": "python",
             "needs": final_needs,
+            "read_only": False, "template_key": None, "derived_from": derived_from,
+            "selectable": True,
         }
     return {"id": fid, "name": name, "category": category, "is_custom": True,
-            "needs_history": needs_history, "needs": final_needs}
+            "needs_history": needs_history, "needs": final_needs,
+            "read_only": False, "derived_from": derived_from}
 
 
 def delete_custom_factor(name: str) -> bool:
@@ -487,6 +545,8 @@ def delete_custom_factor(name: str) -> bool:
     entry = _FACTOR_REGISTRY.get(name)
     if not entry or not entry.get("is_custom"):
         return False
+    if entry.get("read_only"):
+        raise ValueError("FACTOR_READONLY：预装因子不可删除，请复制后编辑")
     from ..data_platform.db import get_conn
     with get_conn() as conn:
         conn.execute("DELETE FROM factor_def WHERE name=%s", (name,))
@@ -517,7 +577,7 @@ class BarContext:
                  open_: float, volume: float, history: list[dict] | None = None,
                  symbol: str = "", bar_ts=None, *,
                  daily_history: list[dict] | None = None,
-                 static=None, supply_degraded: bool = False):
+                 static=None, supply_degraded: bool = False, data=None):
         self.close = close
         self.high = high
         self.low = low
@@ -529,6 +589,7 @@ class BarContext:
         self.daily_history = daily_history
         self.static = static
         self.supply_degraded = supply_degraded
+        self.data = data        # 批197：受限数据能力门面（None=无供给）
 
     def sma(self, n: int) -> float:
         """简单移动平均。P4-1 缓存：同 bar 多次调 sma(n) 只算一次。"""
@@ -586,7 +647,8 @@ def trim_daily(rows: list[dict] | None, bar_ts, n: int) -> list[dict]:
 def build_bar_ctx(bar, history: list[dict] | None, *,
                   daily_history: list[dict] | None = None,
                   daily_n: int = 0,
-                  static=None, supply_degraded: bool = False) -> BarContext:
+                  static=None, supply_degraded: bool = False,
+                  data=None) -> BarContext:
     """ctx 构造单源（批 119 D2：五构造点全改调此函数——窗规则/属性填充唯一真源）。
 
     daily_history：**整段供给**（回测=预载全段；实盘=滚动窗）——本函数按当前 bar_ts
@@ -602,12 +664,14 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
     dh = daily_history
     if dh and daily_n > 0:
         dh = trim_daily(dh, d.get("ts"), daily_n)
+    if data is not None and hasattr(data, "bar_ts"):
+        data.bar_ts = d.get("ts")     # 门面缺省 as_of = 当前 bar 时点
     return BarContext(
         close=float(d.get("close") or 0.0), high=float(d.get("high") or 0.0),
         low=float(d.get("low") or 0.0), open_=float(d.get("open") or 0.0),
         volume=float(d.get("volume") or 0.0), history=history,
         symbol=str(d.get("symbol") or ""), bar_ts=d.get("ts"),
-        daily_history=dh, static=static, supply_degraded=supply_degraded)
+        daily_history=dh, static=static, supply_degraded=supply_degraded, data=data)
 
 
 class Factor:
@@ -817,7 +881,8 @@ def validate_dsl_expr(expr: str) -> int:
     return _preprocess_dsl_tree(tree)
 
 
-@register_factor("dsl", category="custom", description="受限 DSL 表达式因子", needs_history=0)
+@register_factor("dsl", category="custom", description="受限 DSL 表达式因子（引擎，不作为可选因子）",
+                 needs_history=0, selectable=False)
 class DSLFactor(Factor):
     """DSL 表达式因子：Web 端写受限表达式，如 'mean(close,20) / close - 1'。"""
 
@@ -891,8 +956,8 @@ class VolumeRatioFactor(Factor):
         return ctx.volume / max(ctx.sma(self.params.get("n", 5)), 1)
 
 
-@register_factor("double_low", category="convertible", needs_history=0,
-                 description="可转债双低: price + 溢价率×100（转股价值=100×正股昨收/转股价，convertible_terms+daily_basic）")
+# 批197：double_low 已迁为 factor_def 预装只读模板（迁移 0197）。
+# 下面这个类**不注册**，只作为 parity 对照的真实源实现保留（测试直接 import）。
 class DoubleLowFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         # 链条打磨#3（2026-08-19）：真实现替代 -close 占位。

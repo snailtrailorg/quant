@@ -756,8 +756,8 @@ class TestMigration0137Shape:
             mod = importlib.import_module(f"migrations.versions.{p.stem}")
             revs[mod.revision] = str(mod.down_revision)
         heads = set(revs) - set(revs.values())
-        # 0185（批 177 收尾：迁移窗口期旧后缀行幂等清扫）
-        assert heads == {"0196"}, f"head 不是唯一 0196：{sorted(heads)}"   # 0196：order_event.detail jsonb 守卫
+        # 0197（批197 因子能力化：factor_def 模板/只读/归属列 + 预装模板 seed）
+        assert heads == {"0197"}, f"head 不是唯一 0197：{sorted(heads)}"
 
     def test_expand_only_no_ddl(self):
         """expand-only：upgrade 零 DDL（阶段 4 破坏性门不拦；回滚只回代码）。"""

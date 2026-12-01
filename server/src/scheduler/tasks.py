@@ -1855,8 +1855,10 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     # R-S4：任务级因子 lazy 重载——celery 启动早于 PG 时 import 期加载静默失败，
     # 且 Web 改因子只更新 web 进程注册表；每次回测任务头重读 DB（幂等，代价一次 SELECT）
     try:
-        from src.strategy_framework.factor import load_factors_from_db
+        from src.strategy_framework.factor import load_factors_from_db, verify_factor_templates
         load_factors_from_db()
+        for _issue in verify_factor_templates(strict=False):
+            logger.warning("因子模板守门: %s", _issue)
     except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
         pass
 
