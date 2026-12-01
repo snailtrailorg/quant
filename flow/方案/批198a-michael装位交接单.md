@@ -22,7 +22,8 @@ printf '{"bootstrap_deploy_pubkey": "%s"}\n' "$(cat /home/bernard/.ssh/quant_dep
 ```bash
 cd /home/bernard/Projects/quant/deploy
 .venv/bin/ansible-playbook -i inventory/quant-prod.yml playbooks/bootstrap.yml \
-  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json --ask-become-pass
+  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json \
+  -e ansible_ssh_private_key_file=/home/bernard/.ssh/quant_deploy_ed25519 --ask-become-pass
 ```
 
 ## 通用前置（两机都要满足）
