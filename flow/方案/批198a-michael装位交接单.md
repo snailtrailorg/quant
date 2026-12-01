@@ -81,3 +81,28 @@ stat -c '%A %U:%G' /usr/local/sbin/quant-alembic-wrapper    # -rwxr-xr-x root:ro
 - 三方 md5 任一不一致 → 彩排无意义，先对齐装位。
 - prod 处于 08:55–11:35 / 12:40–15:05 禁区 → 等窗口，不 force。
 - 服务器上出现手工 `sudo install` 单件覆盖 → 违反机制，回退重跑 bootstrap。
+
+## ③ 改用 /tmp 装位包（用户指令 2026-12-01：不走 Ansible）
+
+控制机已生成两个包（均可读，已核 md5 `275e4ce8f08265a2de246c215a039b0c`）：
+
+| 包 | 内容 | 用途 |
+|---|---|---|
+| `/tmp/b198a_repo/` | `deploy/scripts/bootstrap_{staging,server}.sh`、全套 wrappers、sudoers 模板、run-current、systemd 单元、公钥 | staging：直接从包里跑脚本（脚本自动推导 REPO=/tmp/b198a_repo） |
+| `/tmp/b198a_src/` | 扁平 SRC：全套 wrappers、sudoers 模板、run-current、公钥、bootstrap_server.sh | prod：michael 传到服务器后当 `SRC` 用 |
+
+**staging（控制机，michael root shell）**：
+```bash
+sudo env PUB=/tmp/b198a_repo/quant_deploy_ed25519.pub bash /tmp/b198a_repo/deploy/scripts/bootstrap_staging.sh
+```
+
+**prod**：michael 自行把 `/tmp/b198a_src` 传到服务器 `/tmp/b198a_src`（scp 通道由 michael 执行），在服务器上：
+```bash
+sudo SRC=/tmp/b198a_src bash /tmp/b198a_src/bootstrap_server.sh
+```
+
+**两机验收**：
+```bash
+md5sum /usr/local/sbin/quant-alembic-wrapper     # 期望 275e4ce8f08265a2de246c215a039b0c
+/usr/local/sbin/quant-alembic-wrapper 2>&1 | head -2   # usage 含 downgrade <revision>
+```
