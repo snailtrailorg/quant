@@ -1,0 +1,61 @@
+# 批198a · michael 装位交接单（staging + prod）
+
+> 用途：bernard 无 sudo，wrapper 内容变更**必须 michael 两机重跑 bootstrap 装位**才生效。本文只写「做什么/怎么验/什么时候不能做」，裁定理由见 `flow/方案/批198a-回滚通道改造-方案.md` §2。
+> 变更物：`deploy/wrappers/quant-alembic-wrapper`（批198a：新增 `downgrade <rev>` 受控形态，白名单仅 0197）。commit `ef4d5bb` 已 push。
+> 当前时间基准：2026-12-01 18:00 CST（ prod 盘后窗内，15:05 之后）。
+
+## 通用前置（两机都要满足）
+
+1. **文件真源**：控制机 `~/Projects/quant/deploy/wrappers/quant-alembic-wrapper`，mode 755；上游 md5 在控制机取：`md5sum deploy/wrappers/quant-alembic-wrapper`。
+2. **中转**：A06 §3.2 明确「michael 进不去 bernard 私密路径（700）」——bernard 把新 wrapper 放到 michael 可读的中转位置（如 `/tmp/quant-alembic-wrapper-198a`，权限 644），**bernard 不直接 ssh/scp 生产服务器**；michael 自行取用。
+3. **不走单件手工 install**：按 `deploy/DEPLOY.md` 纪律，wrapper 变更须重跑 bootstrap（幂等纯加法），禁止 `sudo install` 单件直装覆盖。
+4. **禁部署窗**：prod 装位/发布避开 08:55–11:35、12:40–15:05；staging 彩排 `enforce:false` 随时。当前 18:00 在 prod 可用窗内。
+
+## 触点一：staging（本地保真彩排）
+
+| 五要素 | 值 |
+|---|---|
+| 机器 | staging.local = `127.0.0.1:22`（控制机本机，走真 ssh，不远程） |
+| 账号 | michael（本地 sudo）；脚本内公钥来源需显式指 bernard 家 |
+| 凭据指针 | `server-info.md`；公钥实际路径 `/home/bernard/.ssh/quant_deploy_ed25519.pub`（**必须显式 PUB=**，否则 michael 的 SUDO_USER 会找错家） |
+| 前置 | 仓库已拉到 `ef4d5bb`；`deploy/scripts/bootstrap_staging.sh` 与 `deploy/wrappers/` 全套在位；本地 PG/Valkey 已由 dev-init 启动 |
+| 命令形态 | `sudo env PUB=/home/bernard/.ssh/quant_deploy_ed25519.pub bash deploy/scripts/bootstrap_staging.sh`（在控制机仓库根执行；按 A06 §3.5 既有路径，不新创路径） |
+
+**验收（staging）**：
+```bash
+sudo md5sum /usr/local/sbin/quant-alembic-wrapper          # 与控制机 md5 一致
+sudo /usr/local/sbin/quant-alembic-wrapper 2>&1 | head -2   # usage 必须含 downgrade <revision>
+```
+
+## 触点二：prod（quant.snailtrail.cc）
+
+| 五要素 | 值 |
+|---|---|
+| 机器 | `quant.snailtrail.cc`（120.24.235.98，见 `server-info.md`） |
+| 账号 | michael（ssh + sudo 全权，break-glass 装位通道） |
+| 凭据指针 | `server-info.md`（密码/密钥不落对话与文档） |
+| 前置 | michael 已把新 wrapper 放到服务器 `SRC=/home/michael/3b2`（与 A06 §3.5 既有装位源一致）；`bootstrap_server.sh` 与全套 wrappers/sudoers 模板/单元在该源树内；当前在盘后窗（15:05 后） |
+| 命令形态 | 在服务器上按 A06 §3.5 既有方式执行 `sudo SRC=/home/michael/3b2 bash <bootstrap_server.sh 所在路径>`（脚本路径以 michael 机上既有 checkout 为准；不得新创路径或单件手工 install） |
+
+**验收（prod）**：
+```bash
+sudo md5sum /usr/local/sbin/quant-alembic-wrapper          # 三方一致：仓库 = staging = prod
+sudo /usr/local/sbin/quant-alembic-wrapper 2>&1 | head -2   # usage 含 downgrade <revision>
+stat -c '%A %U:%G' /usr/local/sbin/quant-alembic-wrapper    # -rwxr-xr-x root:root
+```
+
+## 装位后由 bernard 接续（不需 michael）
+
+1. **三方 md5 不一致 / usage 不含 downgrade / 属主不是 root:root 755** → 立即停，不发布。
+2. staging 彩排：`deploy/.venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/release.yml`；绿后做**回滚演练**：
+   `deploy/.venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/rollback.yml -e confirm=true -e rollback_downgrade_to=0197`
+   → 断言 `alembic_version=0197`、四因子来源为源码、`double_low` 仍为 DB 模板、readyz ok → 重跑 release 恢复 staging。
+3. prod 上产：`deploy/.venv/bin/ansible-playbook -i inventory/quant-prod.yml playbooks/release.yml`，三证 + readyz 按 `deploy/DEPLOY.md` 速查卡。
+4. 198a 上产完成后才解封 198b（剩余四预置因子迁移）。
+
+## 阻塞判据（出现任一即停）
+
+- michael 不在场 / 无 sudo → 装位不可做，198a 不上产，198b 继续阻塞。
+- 三方 md5 任一不一致 → 彩排无意义，先对齐装位。
+- prod 处于 08:55–11:35 / 12:40–15:05 禁区 → 等窗口，不 force。
+- 服务器上出现手工 `sudo install` 单件覆盖 → 违反机制，回退重跑 bootstrap。
