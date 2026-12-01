@@ -694,12 +694,32 @@ class Strategy:
         """
         if config.params.get("mode") == "python":
             return PythonStrategy(config, adapter)
+        _ensure_builtin_strategies()
         strategy_cls = _STRATEGY_REGISTRY.get(config.type, cls)
         return strategy_cls(config, adapter)
 
 
 # 策略类型注册表 + 装饰器（P1-1）
 _STRATEGY_REGISTRY: dict[str, type] = {}
+_BUILTIN_STRATEGIES_LOADED = False
+
+
+def _ensure_builtin_strategies() -> None:
+    """首次 from_config 时加载内置策略包（import 即注册）。
+
+    2026-12-01 修：src/strategies 此前无任何运行期 import，注册表恒空、所有 type 都落
+    回基类（注册装饰器等于死代码）。改由 factory 单点懒加载——任何入口（runner/回测/
+    Web）都不必各自记得接线。同层依赖（strategy_framework→strategies 均层 2），不违反分层。
+    加载失败只告警一次并回落基类：不让一个坏模块阻断所有策略创建。
+    """
+    global _BUILTIN_STRATEGIES_LOADED
+    if _BUILTIN_STRATEGIES_LOADED:
+        return
+    _BUILTIN_STRATEGIES_LOADED = True
+    try:
+        import src.strategies  # noqa: F401  —— 触发 @register_strategy
+    except Exception as e:  # noqa: BLE001 —— 失败不阻断，回落基类
+        logger.warning("内置策略注册失败（回落基类 Strategy）: %s", e)
 
 
 def register_strategy(type_name: str):

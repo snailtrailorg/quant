@@ -125,6 +125,21 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
     return out
 
 
+# 当前引擎侧真正有供给管道的数据类型（runner main._warmup_* / static 注入）。
+# 其余 DataKind（fundamental_daily / funding_rate / adj_factor 等）能通过词表校验但
+# 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸（2026-12-01）。
+SUPPLIED_NEEDS: frozenset[str] = frozenset({"bar_minute", "bar_daily", "static_list"})
+
+
+def validate_supplied_needs(needs: dict | None) -> None:
+    """写侧校验：needs 的键必须落在 SUPPLIED_NEEDS 内。抛 ValueError（路由 400 化）。"""
+    bad = sorted(k for k in (needs or {}) if k not in SUPPLIED_NEEDS)
+    if bad:
+        raise ValueError(
+            f"needs 含暂不供给的数据类型: {bad}（当前只供给 "
+            f"{sorted(SUPPLIED_NEEDS)}；其余类型声明了也不会被填充）")
+
+
 def merge_needs(needs: dict | None, needs_history: int) -> dict[str, int]:
     """装饰器/DB load 双侧统一的糖映射：needs_history: int 糖＝needs={"bar_minute": N}。
 
@@ -264,13 +279,38 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
         raise ValueError("因子代码必须定义 compute(ctx, ...) 函数")
 
     # 动态创建 Factor 子类
+    # 参数透传（2026-12-01）：实例 params（注册默认值 + 策略覆盖）按用户函数签名过滤后
+    # 以关键字传入——此前 compute 是 staticmethod 只收 ctx，Web/策略上改参数永不生效
+    # （实测 params={'n':99} 仍按默认 20）。函数不接受的键静默忽略，避免策略侧少改一行
+    # 就 TypeError 整个因子变 0.0。
+    user_compute = ns["compute"]
+    import inspect
+    try:
+        sig = inspect.signature(user_compute)
+    except (TypeError, ValueError):   # 沙箱内建/异常签名：退回零参调用（旧行为）
+        sig = None
+    accepted: set[str] = set()
+    accepts_kwargs = False
+    if sig is not None:
+        for pname, p in sig.parameters.items():
+            if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+                accepted.add(pname)
+            elif p.kind is inspect.Parameter.VAR_KEYWORD:
+                accepts_kwargs = True
+    accepted.discard("ctx")
+
+    def compute(self, ctx: BarContext) -> float:
+        params = self.params if isinstance(self.params, dict) else {}
+        kwargs = {k: v for k, v in params.items() if accepts_kwargs or k in accepted}
+        return user_compute(ctx, **kwargs)
+
     factor_cls = type(
         f"CustomFactor_{name}",
         (Factor,),
         {
             "name": name,
             "params": dict(default_params),
-            "compute": staticmethod(ns["compute"]),
+            "compute": compute,
         },
     )
     return factor_cls
@@ -387,6 +427,7 @@ def register_custom_factor(name: str, category: str, code: str,
 
     # 批 118：糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
     final_needs = merge_needs(needs, int(needs_history or 0))
+    validate_supplied_needs(final_needs)
     needs_history = final_needs.get("bar_minute", 0)
 
     # 2. 写 DB
@@ -903,12 +944,14 @@ class FundingRateFactor(Factor):
 
 # 市场品类 -> 可用因子 category 映射
 CATEGORY_COMPAT = {
-    "astock":     ["trend", "fundamental", "meanrev"],
-    "convertible": ["trend", "convertible", "meanrev"],
-    "etf":        ["trend", "meanrev"],
-    "crypto":     ["trend", "crypto", "meanrev"],
-    "unknown":    ["trend", "meanrev"],
+    "astock":     ["trend", "fundamental", "meanrev", "custom"],
+    "convertible": ["trend", "convertible", "meanrev", "custom"],
+    "etf":        ["trend", "meanrev", "custom"],
+    "crypto":     ["trend", "crypto", "meanrev", "custom"],
+    "unknown":    ["trend", "meanrev", "custom"],
 }
+# custom = 通用自定义因子（Web 新建默认品类）——全市场可用；不在此表=保存策略 400
+# （2026-12-01 修：此前表内无 custom，Web 默认品类建出的因子配任何标的都被判不兼容）。
 
 # 因子 -> 品类专用（只限该品类可用）
 FACTOR_EXCLUSIVE = {

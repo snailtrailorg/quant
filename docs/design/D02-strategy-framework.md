@@ -60,6 +60,7 @@ class Strategy:
     def from_config(cls, config, adapter):
         if config.params.get("mode") == "python":
             return PythonStrategy(config, adapter)   # 双模式：Python 代码框
+        _ensure_builtin_strategies()   # 首次调用懒加载 src/strategies（import 即注册）
         return _STRATEGY_REGISTRY.get(config.type, cls)(config, adapter)
 
 class PythonStrategy(Strategy):
@@ -74,7 +75,9 @@ class PythonStrategy(Strategy):
             self.place_order(sig)
 ```
 
-**StrategyContext**（Python 模式用户唯一可用 API）：`get_bar()` / `get_history(n)` / `get_full_history(n)` / `get_param(key)` / `get_factor(name, **kw)` / `buy()` / `sell()` / `hold()` / `set_state()` / `get_state()`。
+**StrategyContext**（Python 模式用户唯一可用 API）：`get_bar()` / `get_history(n)` / `get_param(key)` / `get_factor(name, **kw)` / `buy()` / `sell()` / `hold()` / `set_state()` / `get_state()`。
+
+**策略类注册与分发**：`@register_strategy(type)` 写内存表；`from_config()` 首次调用时懒加载 `src/strategies` 包（`__init__.py` 逐模块 import），任何入口无需各自接线；未注册 type 回落基类（因子组合模式）。
 
 ### 5.2 Factor 接口 + 注册制（预置 + 自定义 DB 因子）
 ```python
@@ -87,7 +90,7 @@ class MADevFactor(Factor):
 class DoubleLowFactor(Factor): ...
 ```
 - **预置因子**：`@register_factor` 装饰器注册到 `_FACTOR_REGISTRY`
-- **自定义因子**：用户 Web 写 Python 代码（`compute(ctx, **params)` 函数），存 `factor_def` 表，`_make_factor_class()` 编译为 Factor 子类，`load_factors_from_db()` 启动加载
+- **自定义因子**：用户 Web 写 Python 代码（`compute(ctx, **params)` 函数），存 `factor_def` 表，`_make_factor_class()` 编译为 Factor 子类，`load_factors_from_db()` 启动加载；实例 `params`（注册默认值 + 策略覆盖）按函数签名过滤后以关键字传入 compute（签名外的键忽略）
 - **静态/动态**：`needs_history` 字段，0=静态（可选股+策略），>0=动态（只能策略）。`list_factors(static_only=True)` 供选股引擎过滤
 - **安全**：自定义因子代码走 `_check_ast_blacklist`（禁 import/exec/eval/open）+ 受限 `__builtins__` namespace
 

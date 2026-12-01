@@ -31,6 +31,23 @@ def _validate_strategy_category(stype: str, symbol: str, factors: list) -> dict:
     return validate_strategy_factors(sym, factors)
 
 
+def _validate_needs_supported(factors: list) -> None:
+    """写侧 needs 供给校验（2026-12-01）：不支持的声明在保存时 400，别等启动才 EX_CONFIG。"""
+    from src.strategy_framework.factor import get_factor, merge_needs, validate_supplied_needs
+    for fc in factors or []:
+        name = (fc or {}).get("name", "")
+        if not name or name.startswith("dsl:"):
+            continue
+        entry = get_factor(name)
+        if not entry:
+            continue   # 未知因子由启动期/其它校验兜底
+        needs = entry.get("needs") or merge_needs(None, entry.get("needs_history", 0))
+        try:
+            validate_supplied_needs(needs)
+        except ValueError as e:
+            raise ApiError(400, "NEEDS_UNSUPPORTED", str(e))
+
+
 # --- 策略管理（DB 驱动） ---
 
 
@@ -78,6 +95,7 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
     _v = _validate_strategy_category(req.type, req.symbol, req.factors)
     if not _v["valid"]:
         raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
+    _validate_needs_supported(req.factors)
     # P0-1 修复（双盲审计 F1.2 + 复审修正）：键名实为 python_code、判据用 params.mode
     # （原 type=="python" 恒假 + 读 "code" 键 → 校验整体 no-op）
     if (req.params or {}).get("mode") == "python":
@@ -135,6 +153,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         _v = _validate_strategy_category(req.type, _sym, req.factors)
         if not _v["valid"]:
             raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
+        _validate_needs_supported(req.factors)
     else:
         # P0-1 修复（双盲审计 F1.2 + 复审修正）：读 python_code 键（原 "code" 恒空 → no-op）
         from src.strategy_framework.strategy import _check_ast_blacklist

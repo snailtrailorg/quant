@@ -225,3 +225,121 @@ class TestDslPreview:
         with patch("src.data_platform.db.get_bars", return_value=self._bars_df(100)):
             out = preview_factor_api({"type": "dsl", "code": "mean(close,120) / close - 1"}, {})
         assert "error" in out and "120" in out["error"]
+
+
+class TestCustomFactorParamsAndCategory:
+    """2026-12-01：Web 自定义因子两处缺陷的回归钉（参数透传 / custom 品类兼容）。"""
+
+    @staticmethod
+    def _ctx():
+        from src.strategy_framework.factor import BarContext
+        return BarContext(close=1.0, high=1.0, low=1.0, open_=1.0, volume=1)
+
+    def test_instance_params_reach_compute(self):
+        cls = _make_factor_class('p_n', 'def compute(ctx, n=20):\n    return float(n)', {'n': 20})
+        f = cls()
+        f.params = {'n': 99}
+        assert f.compute(self._ctx()) == 99.0
+
+    def test_unknown_param_keys_ignored(self):
+        """策略侧多写一个键不得 TypeError 把整个因子打成 0.0。"""
+        cls = _make_factor_class('p_n2', 'def compute(ctx, n=20):\n    return float(n)', {'n': 5})
+        f = cls()
+        f.params = {'n': 7, 'not_in_signature': 1}
+        assert f.compute(self._ctx()) == 7.0
+
+    def test_kwargs_signature_receives_all_params(self):
+        code = 'def compute(ctx, **kw):\n    return float(kw.get("n", 0))'
+        cls = _make_factor_class('p_kw', code, {'n': 3})
+        f = cls()
+        f.params = {'n': 11}
+        assert f.compute(self._ctx()) == 11.0
+
+    def test_compute_without_params_still_runs(self):
+        cls = _make_factor_class('p_zero', 'def compute(ctx):\n    return ctx.close', {})
+        f = cls()
+        assert f.compute(self._ctx()) == 1.0
+
+    def test_custom_category_compatible_all_markets(self):
+        """Web 新建默认品类 custom——全市场可用（此前被判不兼容，策略保存 400）。"""
+        from src.strategy_framework.factor import filter_factors_by_category
+        _FACTOR_REGISTRY['zz_custom_cat'] = {
+            'cls': None, 'name': 'zz_custom_cat', 'category': 'custom', 'params': {},
+            'description': '', 'is_custom': True, 'needs_history': 0, 'needs': {},
+        }
+        try:
+            for mkt in ('astock', 'convertible', 'etf', 'crypto'):
+                ok, bad = filter_factors_by_category([{'name': 'zz_custom_cat'}], mkt)
+                assert [f['name'] for f in ok] == ['zz_custom_cat'], mkt
+                assert not bad, mkt
+        finally:
+            _FACTOR_REGISTRY.pop('zz_custom_cat', None)
+
+
+class TestBuiltinStrategyDispatch:
+    """2026-12-01：from_config 懒加载 src.strategies（此前注册表恒空，装饰器是死代码）。"""
+
+    def test_from_config_returns_registered_subclass(self):
+        cfg = StrategyConfig(id='t', name='t', type='convertible_t0',
+                             symbol='113001.XSHG', adapter='xtp', factors=[], aggregator={})
+        assert type(Strategy.from_config(cfg, None)).__name__ == 'ConvertibleDoubleLowStrategy'
+
+    def test_fresh_process_lazy_registration(self):
+        """干净进程里 from_config 必须自行加载内置策略（此前注册表恒空=死代码）。
+
+        用子进程而不是清全局表：同进程清理会污染后续测试（模块已 import，装饰器不再跑）。
+        """
+        import subprocess
+        import sys
+        from pathlib import Path
+        code = (
+            "from src.strategy_framework.strategy import Strategy, StrategyConfig, _STRATEGY_REGISTRY;"
+            "assert not _STRATEGY_REGISTRY, 'fresh process registry should be empty';"
+            "cfg=StrategyConfig(id='x',name='x',type='crypto_perp',symbol='BTCUSDT.BINANCE',"
+            "adapter='binance_perp',factors=[],aggregator={});"
+            "s=Strategy.from_config(cfg,None);"
+            "print(type(s).__name__)"
+        )
+        out = subprocess.check_output([sys.executable, '-c', code], text=True,
+                                      cwd=str(Path(__file__).resolve().parents[1]))
+        assert 'CryptoCTATrendStrategy' in out
+
+    def test_unknown_type_falls_back_to_base(self):
+        cfg = StrategyConfig(id='t2', name='t2', type='no_such_type',
+                             symbol='600000.XSHG', adapter='xtp', factors=[], aggregator={})
+        assert type(Strategy.from_config(cfg, None)) is Strategy
+
+
+class TestNeedsSupplyValidation:
+    """2026-12-01：needs 写侧校验——声明了但不供给的类型保存即 400，不等到启动 EX_CONFIG。"""
+
+    def test_register_custom_factor_rejects_unsupplied_kind(self):
+        from src.strategy_framework.factor import register_custom_factor
+        with pytest.raises(ValueError, match="暂不供给"):
+            register_custom_factor('n_bad', 'custom',
+                                   'def compute(ctx):\n    return ctx.close',
+                                   needs={'fundamental_daily': 5})
+
+    def test_validate_supplied_needs_accepts_supplied_kind(self):
+        from src.strategy_framework.factor import validate_supplied_needs
+        validate_supplied_needs({'bar_minute': 20, 'bar_daily': 3, 'static_list': 1})
+
+    def test_strategy_save_helper_rejects_unsupplied_needs(self):
+        from src.web_api.errors import ApiError
+        from src.web_api.routes.strategy import _validate_needs_supported
+        _FACTOR_REGISTRY['zz_fund'] = {
+            'cls': None, 'name': 'zz_fund', 'category': 'fundamental',
+            'params': {}, 'description': '', 'is_custom': True,
+            'needs_history': 0, 'needs': {'fundamental_daily': 1},
+        }
+        try:
+            with pytest.raises(ApiError) as ei:
+                _validate_needs_supported([{'name': 'zz_fund', 'weight': 1}])
+            assert ei.value.code == 'NEEDS_UNSUPPORTED'
+        finally:
+            _FACTOR_REGISTRY.pop('zz_fund', None)
+
+    def test_strategy_save_helper_allows_dsl_and_unknown(self):
+        from src.web_api.routes.strategy import _validate_needs_supported
+        _validate_needs_supported([{'name': 'dsl:mean(close,20)', 'weight': 1}])
+        _validate_needs_supported([{'name': 'not_registered_yet', 'weight': 1}])

@@ -108,10 +108,6 @@
             <el-input-number v-model="editForm.aggregator.threshold_sell" :step="0.1" :precision="2" />
           </el-form-item>
 
-          <el-divider content-position="left">{{ t('strategy.dslExprTitle') }}</el-divider>
-          <el-form-item :label="t('strategy.expression')">
-            <CodeEditor v-model="editForm.dslExpr" language="plaintext" :height="120" />
-          </el-form-item>
         </template>
 
         <!-- Python 模式 -->
@@ -255,7 +251,7 @@ const editForm = ref({
   id: '', name: '', enabled: true,
   mode: 'dsl',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
-  dslExpr: '', pythonCode: DEFAULT_PYTHON_TEMPLATE,
+  pythonCode: DEFAULT_PYTHON_TEMPLATE,
   volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
   parameterDefs: [],
 })
@@ -311,7 +307,7 @@ const openCreate = () => {
     id: '', name: '', enabled: true,
     mode: 'dsl',
     factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
-    dslExpr: '', pythonCode: DEFAULT_PYTHON_TEMPLATE,
+    pythonCode: DEFAULT_PYTHON_TEMPLATE,
     volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
     parameterDefs: [],
     isNew: true,
@@ -330,7 +326,6 @@ const openEdit = (row) => {
     mode: row.params?.mode || 'dsl',
     factors: (row.factors || []).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
     aggregator: { ...row.aggregator } || { threshold_buy: 0.3, threshold_sell: -0.3 },
-    dslExpr: row.params?.dsl_expr || '',
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
     volumeType: row.params?.volume_type || 'SHARES',
     priceType: row.params?.price_type || 'LIMIT',
@@ -403,9 +398,7 @@ const saveEdit = async () => {
       needs_daily: editForm.value.needs_daily,      // wd-16 数据需求声明（后端前瞻消费）
       needs_minute: editForm.value.needs_minute,
     }
-    if (editForm.value.mode === 'dsl') {
-      if (editForm.value.dslExpr) params.dsl_expr = editForm.value.dslExpr
-    } else {
+    if (editForm.value.mode === 'python') {
       params.python_code = editForm.value.pythonCode
     }
     const payload = {

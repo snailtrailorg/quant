@@ -17,7 +17,7 @@
 - `docs/` — 内容层（项目"做出什么"），五层（2026-09-24 文档体系重构）：
   - `docs/architecture/` — **架构级真相**：总体方案（`A01-总体设计` ～ `A05-多账号源架构设计`）+ **部署管道（`A06-部署管道架构`）** + 跨模块契约（`接口契约.md` + `模块契约/` 19 份）
   - `docs/design/` — **模块设计 + 横切规范（纯知识，D 系列编号）**（`D01-llm-gateway` ～ `D26-市场接入架构`）——任务规格已迁 `flow/任务/`（2026-09-25 规则变更）
-  - `docs/manual/` — **操作手册**（面向使用者，索引+因子/策略/回测/实盘/数据源切换五册，`server/docs` 镜像随 rsync 部署 + Web 内置 `/help`）
+  - `docs/manual/` — **操作手册**（面向使用者，索引+因子/策略/回测/实盘/数据源切换/编程手册六册，`server/docs` 镜像随 rsync 部署 + Web 内置 `/help`）
   - `docs/reference/` — **外部参考资料**（第三方 SDK/协议/客户竞品，非原创——`README.md` 有索引）
   - `docs/obsolete/` — **过时归档**（已废弃/已吸收文档 + 已完成任务文件，保留历史不删除——`README.md` 有归档清单与替代对照）
 - `server/` - 后端（`src/` Python 3.11 代码 + `scripts/init-seed.sql` + `scripts/systemd/`（单元与 polkit 规则）+ `requirements.txt` + `.env` + `venv/`）。本地开发 + 部署源，整体 rsync（P3 回写 2026-08-20：systemd 实际在 `scripts/systemd/`，根下无该目录）
@@ -109,7 +109,7 @@
 - **市场接入架构（D26 v6 接口级修订 + D32 定稿）**：`docs/design/D26-市场接入架构.md`（接口级 hub/exec 拓扑 / M5 退役 / 迁移清单）+ `docs/design/D32-接入插件架构.md`（**接入面目标架构**：端口契约/声明式规格 MarketSpec·InstrumentSpec/注册表/插件 manifest/能力协商；**vnpy 收进插件内部 + 规则声明式数据**；含非结构化研究子域规划）；实施=下次接入面动工触发，按 D32 P1–P5 分批（研究域 P6 另立项）
 - 实盘稳定性：`docs/design/D12-实盘稳定性设计.md`（风险清单/监控/守则）；稳定性检查台账 `flow/稳定性检查矩阵.md`（F-1~F-59）
 - 服务监控（S6 修订）：`docs/design/D15-服务监控设计.md`（断流不自杀/下单时刻判定/health_monitor 内层+Zabbix@NAS 外层//healthz /readyz /metrics=Prometheus）
-- 操作指导书（面向使用者）：`docs/manual/`（索引+因子/策略/回测/实盘四册，server/docs 镜像随 rsync 部署）+ Web 内置 `/help`（`/api/help/{topic}`）
+- 操作指导书（面向使用者）：`docs/manual/`（索引+因子/策略/回测/实盘/编程手册六册，server/docs 镜像）+ Web 内置 `/help`（`/api/help/{topic}`）
 - 多频率数据（D16 v2.1 定稿，影子门禁后实施）：`docs/design/D16-多频率数据设计.md`（慢路径日线直读+日界沿/快路径分钟；复权逐行因子链；NULL 因子=1.0 降级；盘口 Phase 2）
 - 三档数据与详情页（D17，U 审 21 项）：`docs/design/D17-三档数据与详情页.md`（2026-08-20 三档 6 项+项 5 选股全上线；剩项 18 监控/项 11 质量/项 4 时点实测；含 U 审裁定与坑）
 - 数据库操作规范（D18，2026-08-21 定稿）：`docs/design/D18-数据库操作规范.md`（全仓写路径盘点/写路径五规范：executemany+事务禁跨网络+DDL CONCURRENTLY/超时分层 web 10s·同步 60s·idle_tx 5min/长事务告警 R7/pg_stat_activity 诊断钥匙——锁链事件根治）

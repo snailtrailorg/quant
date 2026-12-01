@@ -59,6 +59,9 @@ cp "$HERE/../../server/src/data_platform/migration_policy.py" "$STAGE/src/data_p
 # 补占位道具（vendor 内容随场景无关——同步通道存在性即所验）
 mkdir -p "$STAGE/vendor"
 echo ".sbx vendor 占位（make_sandbox_root 生成）" > "$STAGE/vendor/README"
+# 2026-12-01：docs 进同步白名单（/api/help 手册镜像）——沙箱发布源需占位，否则 rsync src 缺失中止
+mkdir -p "$STAGE/docs/manual"
+echo "# 沙箱手册占位" > "$STAGE/docs/manual/索引.md"
 # 批 191：requirements-dev.txt 已退役（不再进白名单/切片）。
 # deps 复制真 vnpy wheel（quant-pip-wrapper 硬断言 releases/<id>/deps/vnpy-*.whl 在场——lock 的 file: URL 指它，dry-run 解析也需真文件）。
 mkdir -p "$STAGE/deps"

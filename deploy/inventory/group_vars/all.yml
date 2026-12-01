@@ -37,6 +37,9 @@ deploy_sync_whitelist:
   # 批 63 Phase B：EMQ 编译依赖（vendor/emt 头文件 + SDK .so）。synchronize 从控制机文件系统
   # rsync，不区分 git tracked/ignored——SDK .so（git 忽略）一并同步到 releases/<id>/vendor/。
   - {path: vendor, dir: true}
+  # 2026-12-01：操作手册（/api/help 读 releases/<id>/docs/manual）。**只入白名单、不入
+  # deploy_slices**——静态文档不影响代码与进程，改它不该触发重启波次（§11 双写规则例外）。
+  - {path: docs, dir: true}
 
 # 批 63 Phase B：EMQ 绑定 .so 编译开关（生产/彩排开；沙箱关——无 gcc-toolset/vendor/emt 编译环境，
 # 沙箱只测编排逻辑不测真实编译）

@@ -52,7 +52,8 @@ router = APIRouter(tags=["system"])
 
 _GUIDE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "..", "docs", "manual")  # server/docs/manual（随 rsync 部署；根 docs/ 不上传）
 _GUIDES = {"index": "索引.md", "factors": "01-因子.md", "strategy": "02-策略.md",
-           "backtest": "03-回测.md", "live": "04-实盘.md"}
+           "backtest": "03-回测.md", "live": "04-实盘.md",
+           "programming": "06-因子与策略编程手册.md"}
 
 
 @router.get("/api/help/{topic}")
