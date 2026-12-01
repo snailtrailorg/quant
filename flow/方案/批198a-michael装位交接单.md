@@ -13,7 +13,8 @@ cd /home/bernard/Projects/quant/deploy
 # 公钥以 extra-vars 文件传入，避免 bootstrap.yml 默认的 REPLACE_ME_3B 写坏 deploy authorized_keys
 printf '{"bootstrap_deploy_pubkey": "%s"}\n' "$(cat /home/bernard/.ssh/quant_deploy_ed25519.pub)" > /tmp/b198a_vars.json
 .venv/bin/ansible-playbook -i inventory/quant-staging.yml playbooks/bootstrap.yml \
-  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json --ask-become-pass
+  -e bootstrap_enabled=true -e @/tmp/b198a_vars.json \
+  -e ansible_ssh_private_key_file=/home/bernard/.ssh/quant_deploy_ed25519 --ask-become-pass
 ```
 
 ## ② prod 装位（控制机执行，michael 输 root become 密码；须在盘后窗 15:05 后）
