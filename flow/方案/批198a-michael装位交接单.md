@@ -96,7 +96,13 @@ stat -c '%A %U:%G' /usr/local/sbin/quant-alembic-wrapper    # -rwxr-xr-x root:ro
 sudo env PUB=/tmp/b198a_repo/quant_deploy_ed25519.pub bash /tmp/b198a_repo/deploy/scripts/bootstrap_staging.sh
 ```
 
-**prod**：michael 自行把 `/tmp/b198a_src` 传到服务器 `/tmp/b198a_src`（scp 通道由 michael 执行），在服务器上：
+**prod**：`/tmp/b198a_src` **只在控制机存在**，prod 上不会凭空出现。先在**控制机**用 michael 账号执行（凭据指针 `server-info.md`）：
+```bash
+su - michael -c 'scp -r /tmp/b198a_src michael@quant.snailtrail.cc:/tmp/b198a_src'
+# 或在控制机 root shell 用 michael 的 key：
+scp -i /home/michael/.ssh/id_ed25519 -r /tmp/b198a_src michael@quant.snailtrail.cc:/tmp/b198a_src
+```
+然后在 **prod 服务器**上执行：
 ```bash
 sudo SRC=/tmp/b198a_src bash /tmp/b198a_src/bootstrap_server.sh
 ```
