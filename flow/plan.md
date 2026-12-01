@@ -29,7 +29,7 @@
 
 > **批 198a · 回滚通道改造（2026-12-01 立项，198b 硬前置）**：quant-alembic-wrapper 增受控 `downgrade <revision>`（目标白名单仅 0197）+ rollback.yml 可选 `-e rollback_downgrade_to` 在 flip 前回退 DB；A06 §9/§11 复核、michael 两机重装位。事实 `flow/任务/批198a-事实附录.md`，方案 `flow/方案/批198a-回滚通道改造-方案.md`，michael 装位交接 `flow/方案/批198a-michael装位交接单.md`。**当前状态：已上产 prod（release `202612011842-972bd82`，ok=100 failed=0）；staging 彩排+回滚演练完成、三证/readyz/装位 md5 全验；198b 解封**。
 
-> **批 198 · 剩余预置因子迁移（2026-12-01 立项）**：把 ma_dev/rsi/volume_ratio/funding_rate 从源码 `@register_factor` 迁为 factor_def 只读模板（迁移 0198），保留名字与参数/needs；`funding_rate` 忠实保留 0.0 占位。事实附录 `flow/任务/批198-事实附录.md`，方案 `flow/方案/批198-剩余预置因子迁移-方案.md`。**当前状态：198a 已上产（prod `202612011842-972bd82`），198b 方案审 + 代码审均过门、编码完成、全量 3623 passed / 107 skipped、0198 scratch roundtrip 通过；待用户确认部署窗上产**。
+> **批 198 · 剩余预置因子迁移（2026-12-01 立项）**：把 ma_dev/rsi/volume_ratio/funding_rate 从源码 `@register_factor` 迁为 factor_def 只读模板（迁移 0198），保留名字与参数/needs；`funding_rate` 忠实保留 0.0 占位。事实附录 `flow/任务/批198-事实附录.md`，方案 `flow/方案/批198-剩余预置因子迁移-方案.md`。**当前状态：198a/198b 均已上产 prod（198b `202612012038-e32a275` ok=100），staging 真回滚演练与三证/API 实证通过；步8 观察一交易日后收官**。
 
 ## 完美系统·挂账全清战役（2026-09-01 用户裁定；2026-09-01 当日全弧完成）
 
