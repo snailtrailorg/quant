@@ -1869,8 +1869,9 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
 
     from src.data_platform.databus import DataBus
     from src.quant_common.contract import BAR_COLUMNS, DataRequest
-    # 批200：回测驱动频率按策略配置选 kind/freq（不再硬钉 bar_daily）
-    _drive_freq = (sc[3] if sc and len(sc) > 3 else None) or "bar_minute"
+    # 批200：回测驱动频率与 cfg 同源——逐标的覆盖优先于策略级配置（数据层与 ctx 不错位）
+    _drive_freq = (per_symbol.get("drive_freq") if isinstance(per_symbol, dict) else None) \
+        or (sc[3] if sc and len(sc) > 3 else None) or "bar_minute"
     _kind = "bar_daily" if _drive_freq == "bar_daily" else "bar_minute"
     _freq = "1D" if _drive_freq == "bar_daily" else "1min"
     req = DataRequest(kind=_kind, symbols=(symbol,), temporality="historical",

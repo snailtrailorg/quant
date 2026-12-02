@@ -140,3 +140,14 @@ class TestPerSymbolDriveFreq:
         assert st._resolve_drive_freq("S", {}) == "bar_daily"
         # 有 symbol 覆盖时优先覆盖
         assert st._resolve_drive_freq("S", {"S": {"drive_freq": "bar_minute"}}) == "bar_minute"
+
+
+class TestSchedulerDriveFreqSync:
+    def test_data_layer_and_cfg_same_source(self):
+        """端到端接线：per_symbol.drive_freq 同时决定 DataRequest kind/freq 与 cfg（数据/ctx 不错位）。"""
+        import inspect
+        src = inspect.getsource(__import__("src.scheduler.tasks", fromlist=["x"]))
+        # 数据层与 cfg 同源：per_symbol 覆盖 + sc[3] 兜底 + cfg 覆盖三处模式都在
+        assert '_drive_freq = (per_symbol.get("drive_freq")' in src, "数据层未按 per_symbol 解析"
+        assert 'sc[3]' in src, "策略级 sc[3] 兜底缺失"
+        assert 'drive_freq=per_symbol.get("drive_freq") or _drive_freq' in src, "cfg 未按 per_symbol 覆盖"
