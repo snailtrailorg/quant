@@ -110,3 +110,37 @@ class TestEnsureTableVerify:
             db.ensure_table("60min")  # 表缺失不缓存，第二次仍查（迁移跑完能捡到）
         assert conn.execute.call_count == 2
         db._verified_tables.clear()
+
+
+def test_snapshot_expected_subset_of_db():
+    """compat 快照 expected⊆actual：退役表（如 0194 accounts）滞留会让 rollback compat
+    误报 SCHEMA_CODE_SPLIT。与 quant-hbcheck compat 同口径守门，抓任意过时表。"""
+    from pathlib import Path
+
+    import pytest
+
+    from src.data_platform.db import get_conn
+
+    p = Path(__file__).resolve().parents[1] / "src/data_platform/schema_expectations.txt"
+    exp = p.read_text(encoding="utf-8")
+    try:
+        with get_conn() as c:
+            actual = {
+                f"{r[0]}.{r[1]}"
+                for r in c.execute(
+                    "SELECT table_name,column_name FROM information_schema.columns "
+                    "WHERE table_schema='public'"
+                ).fetchall()
+            }
+    except Exception as e:
+        pytest.skip(f"DB 不可达，跳过集成守门: {e}")
+
+    miss = [
+        f"{tbl}.{col}"
+        for line in exp.splitlines()
+        if " :: " in line
+        for tbl, cols in [line.split(" :: ", 1)]
+        for col in (x.strip() for x in cols.split(",") if x.strip())
+        if f"{tbl}.{col}" not in actual
+    ]
+    assert not miss, f"快照含 DB 已不存在的列（compat 会误报 SCHEMA_CODE_SPLIT）: {miss}"

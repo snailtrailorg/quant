@@ -1,6 +1,5 @@
 account_permission :: login_key,allowed_categories,allowed_exchanges,allowed_boards,is_st_allowed,convertible_allowed,created_at,updated_at
 account_snapshot :: id,ts,total_value,daily_pnl,initial_capital,available_cash,margin_used,equity,account_code
-accounts :: id,name,exchange,api_key_hint,enabled,created_at,api_key_enc,api_secret_enc
 alembic_version :: version_num
 alert_channel_sub :: id,channel,target,categories,min_level,enabled,updated_at
 alert_user_sub :: id,user_id,categories,min_level,enabled,created_at,updated_at,channels
