@@ -1,8 +1,9 @@
-"""策略框架 · 因子注册制 + DSL 表达式引擎 + 自定义因子（DB 化）。
+"""策略框架 · DSL 表达式引擎 + 因子（DB 化）。
 
-因子统一接口，`@register_factor` 装饰器自注册预置因子。
-用户可在 Web 写 Python 代码创建自定义因子，保存在 `factor_def` 表。
-预置因子和自定义因子统一注册到 `_FACTOR_REGISTRY`，DSL/Python 模式无差别调用。
+业务因子不写源码：Web 因子与预装模板都存在 `factor_def`，启动时加载进 `_FACTOR_REGISTRY`。
+`@register_factor` 现在只用来注册 DSL 引擎本身（selectable=False，不是可选因子），
+不是给用户扩展因子的入口；缺能力由平台补 ctx.data / ctx.calc，见编程手册。
+DSL/Python 两种模式在注册表里无差别调用。
 """
 
 from __future__ import annotations
@@ -166,8 +167,9 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
            非法键/L2 占位键抛 NeedsError（fail-fast——启动期响亮失败，不静默不供给）。
 
     Usage:
-        @register_factor("ma_dev", category="trend", params={"n": 20}, needs_history=20)
-        class MADevFactor(Factor):
+        仅平台注册 DSL 引擎时使用；业务因子请走因子页（存 factor_def）：
+        @register_factor("dsl", category="custom", description="...", selectable=False)
+        class DSLFactor(Factor):
             ...
     """
     final_needs = merge_needs(needs, needs_history)
