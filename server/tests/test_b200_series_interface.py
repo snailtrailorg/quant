@@ -143,11 +143,13 @@ class TestPerSymbolDriveFreq:
 
 
 class TestSchedulerDriveFreqSync:
-    def test_data_layer_and_cfg_same_source(self):
-        """端到端接线：per_symbol.drive_freq 同时决定 DataRequest kind/freq 与 cfg（数据/ctx 不错位）。"""
-        import inspect
-        src = inspect.getsource(__import__("src.scheduler.tasks", fromlist=["x"]))
-        # 数据层与 cfg 同源：per_symbol 覆盖 + sc[3] 兜底 + cfg 覆盖三处模式都在
-        assert '_drive_freq = (per_symbol.get("drive_freq")' in src, "数据层未按 per_symbol 解析"
-        assert 'sc[3]' in src, "策略级 sc[3] 兜底缺失"
-        assert 'drive_freq=per_symbol.get("drive_freq") or _drive_freq' in src, "cfg 未按 per_symbol 覆盖"
+    def test_resolver_per_symbol_overrides_config(self):
+        """行为断言：逐标的覆盖优先于策略级，且数据层与 cfg 共用同一解析结果。"""
+        from src.scheduler.tasks import _resolve_backtest_drive_freq
+        assert _resolve_backtest_drive_freq("bar_daily", {"drive_freq": "bar_minute"}) == "bar_minute"
+        assert _resolve_backtest_drive_freq("bar_daily", {}) == "bar_daily"
+        assert _resolve_backtest_drive_freq(None, {}) == "bar_minute"
+
+    def test_resolver_bad_value_falls_back(self):
+        from src.scheduler.tasks import _resolve_backtest_drive_freq
+        assert _resolve_backtest_drive_freq("bad", {"drive_freq": "bad"}) == "bar_minute"

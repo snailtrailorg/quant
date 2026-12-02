@@ -16,6 +16,16 @@ from src.quant_common.redis_client import business_redis
 logger = logging.getLogger("scheduler")
 
 
+def _resolve_backtest_drive_freq(sc_drive_freq, per_symbol):
+    """回测驱动频率解析（纯函数）：逐标的覆盖优先，策略级配置兜底，缺省 bar_minute。
+    数据层 kind/freq 与 StrategyConfig.drive_freq 共用本函数，保证数据/ctx 不错位。"""
+    if isinstance(per_symbol, dict) and per_symbol.get("drive_freq") in ("bar_minute", "bar_daily"):
+        return per_symbol["drive_freq"]
+    if sc_drive_freq in ("bar_minute", "bar_daily"):
+        return sc_drive_freq
+    return "bar_minute"
+
+
 def _is_trading_day() -> bool:
     """从数据中台判断是否交易日；日历缺失时保守按工作日。"""
     try:
@@ -1870,8 +1880,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     from src.data_platform.databus import DataBus
     from src.quant_common.contract import BAR_COLUMNS, DataRequest
     # 批200：回测驱动频率与 cfg 同源——逐标的覆盖优先于策略级配置（数据层与 ctx 不错位）
-    _drive_freq = (per_symbol.get("drive_freq") if isinstance(per_symbol, dict) else None) \
-        or (sc[3] if sc and len(sc) > 3 else None) or "bar_minute"
+    _drive_freq = _resolve_backtest_drive_freq(
+        sc[3] if sc and len(sc) > 3 else None, per_symbol)
     _kind = "bar_daily" if _drive_freq == "bar_daily" else "bar_minute"
     _freq = "1D" if _drive_freq == "bar_daily" else "1min"
     req = DataRequest(kind=_kind, symbols=(symbol,), temporality="historical",
@@ -1902,7 +1912,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         factors=json.loads(sc[0]) if sc[0] else [],
         aggregator=json.loads(sc[1]) if sc[1] else {},
         params=merged_params,
-        drive_freq=per_symbol.get("drive_freq") or _drive_freq)
+        drive_freq=_drive_freq)
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),
