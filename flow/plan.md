@@ -25,6 +25,8 @@
 
 > **批 175 · 标的主标识归一（2026-11-13 用户「L0-L3 都要做」）**：外部异构后缀只活在 adapter 边界、入平台归一 canonical vt、持久层只存 canonical + `mic_code`。**已收官**（175a/b/c/d 四次上产，prod `alembic_version=0182`、持仓 0 行 `.SSE`）。方案 `flow/方案/标的主标识体系-讨论-20261113.md`（实施后终态）；任务归档 `docs/obsolete/任务归档/批175-标的主标识归一.md`。
 
+> **批 200 · ctx.series 统一序列接口（2026-12-02 立项）**：把「驱动频次窗」与「日线窗」两个特例字段统一为 `ctx.series(freq, n)`，频率作参数；PIT 收口到严格日界沿，写侧 AST 绑 needs，`ctx.history`/`ctx.daily_history` 保留为兼容窗。事实 `flow/任务/批200-事实附录.md`，方案 `flow/方案/批200-ctx-series统一序列接口-方案.md`。**当前状态：方案已起草，待双盲审，未过门不得编码**。
+
 > **批 197 · 因子能力化与预装模板（2026-12-01 用户裁定）**：终态取消源码级业务内置因子，平台只提供数据查询能力 + 只读预装模板；模板不可改删，用户可 clone 改名后编辑。事实附录 `docs/obsolete/任务归档/批197-因子能力化-事实附录.md`，方案 `flow/方案/批197-因子能力化与预装模板-方案.md`。**当前状态：已上产 prod（release `202612011636-3332943`，ok=100 failed=0），三证/readyz/API 实证通过；步8 观察一交易日无事故，2026-12-02 15:09 收官（三轮全绿）**。
 
 > **批 198a · 回滚通道改造（2026-12-01 立项，198b 硬前置）**：quant-alembic-wrapper 增受控 `downgrade <revision>`（目标白名单仅 0197）+ rollback.yml 可选 `-e rollback_downgrade_to` 在 flip 前回退 DB；A06 §9/§11 复核、michael 两机重装位。事实 `docs/obsolete/任务归档/批198a-事实附录.md`，方案 `flow/方案/批198a-回滚通道改造-方案.md`，michael 装位交接 `flow/方案/批198a-michael装位交接单.md`。**当前状态：已上产 prod（release `202612011842-972bd82`，ok=100 failed=0）；staging 彩排+回滚演练完成、三证/readyz/装位 md5 全验；198b 解封**。
