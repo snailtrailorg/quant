@@ -41,7 +41,7 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 - **驱动数据（天然存在，无额外 needs）**：`ctx.series(ctx.drive_freq, n)` 读策略配置的驱动频率窗，替代 `ctx.history`，逐值保持原行为。
 
-**配置落点（钉死，单一真源）**：`strategy_config` 新增列 `drive_freq varchar(16) NOT NULL DEFAULT 'bar_minute'`，token 仅 `bar_minute` / `bar_daily`；按标的差异化用 `symbol_params.drive_freq` 覆盖（无覆盖取策略列）。0200 迁移 `ADD COLUMN ... NOT NULL DEFAULT 'bar_minute'` 回填存量（存量回测行为变化须在验收中单列，显式配置 `bar_daily` 即等价）。
+**配置落点（钉死，单一真源）**：`strategy_config` 新增列 `drive_freq varchar(16) NOT NULL DEFAULT 'bar_minute'`，token 仅 `bar_minute` / `bar_daily`；按标的差异化用 `symbol_params.drive_freq` 覆盖（无覆盖取策略列）。0200 迁移 `ADD COLUMN ... NOT NULL DEFAULT 'bar_minute'` 回填存量（存量回测行为变化须在验收中单列，显式配置 `bar_daily` 即等价）。**逐标的解析点**：每次构造 ctx 取 `symbol_params.get(symbol, {}).get("drive_freq") ?? config.drive_freq` 传 `build_bar_ctx(drive_freq=...)`；`Strategy._drive_freq` 仅作缺省，多标的循环必须逐标的覆盖，§6 加多标的覆盖断言。
 **配置链（缺一不可，清单逐项覆盖）**：`web_api/models.py` 请求体增字段 → `web_api/routes/strategy.py` 三处 SQL（SELECT/INSERT/UPDATE）→ `strategy_framework/strategy.py` 的 `StrategyConfig` / `Strategy`（构造读 config 写 `self._drive_freq`）→ `StrategyContext._update`（`strategy.py:774`）与基类 `on_bar`（`:258`）**两处** `build_bar_ctx` 均注入 → `PythonStrategy.on_bar`（`:875`）透传 → `strategy_runner/main.py:472` 实盘快照读写 → `trading.py` 快照字段 → `scheduler/tasks.py` 回测 SELECT 与 DataRequest kind/freq 选择（不再硬钉 bar_daily）→ `web/src/views/Strategy.vue` 频率选择器。
 **回测/实盘/试算同配置**：三路径都读同一 `drive_freq`，从根上消除语义漂移；试算按请求频率映射（1D→bar_daily、1min→bar_minute、5min→拒），并显式标注「按请求频率预览」，UI 提示与配置频率可能不同。n 受驱动窗上限 `WARMUP_CAP=5000` 约束。
 - **跨频率数据（须声明 needs）**：`needs={"bar_daily":N}` → 预取 N 根日线 → `series("bar_daily", k<=N)` 可用；`needs={"bar_minute":N}` → 暖机 N 根分钟 → `series("bar_minute", k<=N)` 可用。这替代 `ctx.daily_history`。
@@ -112,7 +112,8 @@ from src.strategy_framework.factor import build_bar_ctx
 rows = [{"ts": datetime(2024,1,1), "close": 100.0},
         {"ts": datetime(2024,1,2,0,0), "close": 999.0}]
 store = FactorDataStore(own_daily=rows, bar_ts=datetime(2024,1,2,10,30))
-ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 10:30"}, [], data=store)
+ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 10:30"}, [],
+                    drive_freq="bar_daily", data=store)
 out = ctx.series("bar_daily", 2)
 assert out == [{"ts": datetime(2024,1,1), "close": 100.0}]   # 精确断言
 PY
@@ -138,7 +139,8 @@ from src.strategy_framework.factor import build_bar_ctx
 rows = [{"ts": datetime(2024,1,1), "close": 100.0},
         {"ts": datetime(2024,1,2,0,0), "close": 999.0}]
 store = FactorDataStore(own_daily=rows, bar_ts=datetime(2024,1,2,10,30))
-ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 10:30"}, [], data=store)
+ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 10:30"}, [],
+                    drive_freq="bar_daily", data=store)
 assert ctx.series("bar_daily", 2)[0]["close"] == 100.0
 PY
 
@@ -152,7 +154,7 @@ bt = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
                    drive_freq="bar_daily", history=rows_day)
 live = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
                      drive_freq="bar_daily", history=rows_day)
-assert bt.drive_freq == live.drive_freq == "bar_daily"
+assert bt.drive_freq.value == live.drive_freq.value == "bar_daily"   # 专用 token 的 .value
 assert bt.series(bt.drive_freq, 2) == live.series(live.drive_freq, 2)  # 零语义漂移
 # 双槽隔离：同 freq 字符串、同 n，两路各读各槽
 cross = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
