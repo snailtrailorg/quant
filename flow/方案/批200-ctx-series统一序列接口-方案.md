@@ -213,6 +213,10 @@ curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Be
   -d '{"freq":"1D","n":20,"code":"def compute(ctx):\n return ctx.series(\"bar_daily\",100)[-1].get(\"close\",0)"}' \
   | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert d["values"] and d["values"][-1]["value"] is not None'
 curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"freq":"1min","n":20,"code":"def compute(ctx):\n return ctx.series(\"bar_minute\",100)[-1].get(\"close\",0)"}' \
+  | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert d["values"] and d["values"][-1]["value"] is not None; assert d.get("selected_freq")=="bar_minute"'
+curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"freq":"5min","n":20,"code":"def compute(ctx): return 1"}' \
   | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert "SERIES_NEEDS_MISMATCH" in json.dumps(d,ensure_ascii=False) or d.get("detail",{}).get("code")=="SERIES_FREQ_UNSUPPORTED"'
 PY
