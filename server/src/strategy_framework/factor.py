@@ -87,7 +87,7 @@ _FACTOR_REGISTRY: dict[str, dict] = {}
 # 源码注册名快照（仅 @register_factor，不含 DB 加载）——启动守门判双真源用
 _SOURCE_REGISTERED: set[str] = set()
 
-# 批 118：needs 词表与 L2 占位集（词表真源＝quant_common.contract.DATA_KINDS，
+# needs 词表与 L2 占位集（词表真源＝quant_common.contract.DATA_KINDS，
 # 禁 bar_1d（表名）/static（自造词）等漂移写法）。L2 键语法合法但引擎侧无供给
 # 管道——运行时占位拒启（EX_CONFIG），不留「声明了却静默不供给」的口子。
 L2_PLACEHOLDER_KINDS = frozenset({"depth", "stream_tick"})
@@ -118,7 +118,7 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
         if k not in DATA_KINDS:
             raise NeedsError(f"needs 未知数据类型: {k!r}（词表=DATA_KINDS，如 bar_minute/bar_daily——注意不是表名 bar_1d）")
         if k in L2_PLACEHOLDER_KINDS:
-            raise NeedsError(f"needs 含 L2 占位键: {k!r}（depth/stream_tick 引擎侧暂无供给管道，批 118 拒启）")
+            raise NeedsError(f"needs 含 L2 占位键: {k!r}（depth/stream_tick 引擎侧暂无供给管道，启动期拒绝）")
         if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
             raise NeedsError(f"needs[{k!r}] 必须为正整数（got {v!r}）")
         out[k] = v
@@ -159,8 +159,8 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
 
     needs_history: 需要的历史窗口大小。0=静态因子（只用当前 bar，可用于标的筛选+策略）；
                    >0=动态因子（需要历史窗口，只能用于策略，不能用于标的筛选）。
-                   等价糖：needs={"bar_minute": N}（批 118 多维声明，显式 needs 优先）。
-    needs: 多维数据依赖声明（批 118）。键 ∈ DATA_KINDS（contract.py 唯一词表），
+                   等价糖：needs={"bar_minute": N}（显式 needs 优先）。
+    needs: 多维数据依赖声明。键 ∈ DATA_KINDS（contract.py 唯一词表），
            非法键/L2 占位键抛 NeedsError（fail-fast——启动期响亮失败，不静默不供给）。
 
     Usage:
@@ -243,14 +243,14 @@ def get_factor(name: str) -> dict | None:
 
 
 def aggregate_needs(strategy) -> dict[str, int]:
-    """策略装载时聚合全部因子的 needs（批 118 接口契约）：逐 kind 取 max。
+    """策略装载时聚合全部因子的 needs：逐 kind 取 max。
 
     入参=Strategy 实例（含 config.factors / _factors）。三条取 needs 通道按序回退：
       ① 因子注册表 entry["needs"]（装饰器注册/load 闭环写入——含 DSL）；
       ② DSLFactor 实例自身（内联 dsl: 因子不进注册表，validate_dsl_expr 现算）；
-      ③ needs_history 糖升格（旧 entry 无 needs 键=批 118 前注册的兜底）。
+      ③ needs_history 糖升格（旧 entry 无 needs 键的兜底）。
     策略 Python 代码模式（PythonStrategy 不走因子注册表）⇒ 空声明（暖机落基线窗，
-    其窗口需求由用户代码 get_history(n) 自理——批 119 ctx 扩展再接）。
+    其窗口需求由用户代码 get_history(n) 自理）。
     """
     agg: dict[str, int] = {}
     for fc in getattr(getattr(strategy, "config", None), "factors", None) or []:
@@ -356,7 +356,7 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
 def load_factors_from_db() -> list[str]:
     """从 factor_def 表加载自定义因子到注册表。返回加载的因子名列表。
 
-    批 118：needs JSONB 列（迁移 0144）读侧——NULL≡旧 int 糖自动升格
+    needs JSONB 列读侧——NULL≡旧 int 糖自动升格
     {"bar_minute": int(needs_history)}；非 NULL 走 merge_needs 规整（非法键
     warning 跳过该因子不炸进程——与坏代码因子同档处理，写侧已拦）。
     """
@@ -375,7 +375,7 @@ def load_factors_from_db() -> list[str]:
             import json
             params_dict = json.loads(params) if isinstance(params, str) else (params or {})
             try:
-                # 批 118 糖映射 load 侧：NULL needs 列 ≡ {"bar_minute": int 列值}
+                # 糖映射 load 侧：NULL needs 列 ≡ {"bar_minute": int 列值}
                 if needs_raw is None:
                     final_needs = merge_needs(None, int(needs_history or 0))
                 elif isinstance(needs_raw, str):
@@ -400,7 +400,7 @@ def load_factors_from_db() -> list[str]:
                         "description": description or "",
                         "is_custom": True,
                         "needs_history": n,
-                        # 步 4 复审 P1-1 修：DSL 窗口=表达式静态校验（bar_minute 真源），
+                        # DSL 窗口=表达式静态校验（bar_minute 真源），
                         # 但 DB needs 列的其余键（bar_daily 等）不得丢——以 final_needs
                         # 为底、n 覆盖 bar_minute（表达式是分钟窗唯一真源）。
                         "needs": {**final_needs, "bar_minute": n},
@@ -419,7 +419,7 @@ def load_factors_from_db() -> list[str]:
                         "description": description or "",
                         "is_custom": True,
                         "needs_history": int(needs_history or 0),
-                        "needs": final_needs,   # 批 118：多维声明（NULL 列=糖升格结果）
+                        "needs": final_needs,   # 多维声明（NULL 列=糖升格结果）
                         "type": "python",
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from, "selectable": True,
@@ -506,9 +506,9 @@ def register_custom_factor(name: str, category: str, code: str,
 
     ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr）+needs_history=最大窗口 n；
     不走 python 编译。
-    needs（批 118）：多维数据依赖声明，键 ∈ DATA_KINDS——非法键/L2 占位键抛
+    needs：多维数据依赖声明，键 ∈ DATA_KINDS——非法键/L2 占位键抛
     NeedsError（ValueError 子类，路由 400 链零改动收编）。与 needs_history 糖
-    合并（显式 needs 优先）后写 needs JSONB 列（迁移 0144）——重启 load 不丢。
+    合并（显式 needs 优先）后写 needs JSONB 列——重启 load 不丢。
     Returns: {"id": int, "name": str, ...}
     """
     if name.startswith("dsl:") or name == "dsl":
@@ -533,7 +533,7 @@ def register_custom_factor(name: str, category: str, code: str,
     else:
         factor_cls = _make_factor_class(name, code, params or {})
 
-    # 批 118：糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
+    # 糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
     final_needs = merge_needs(needs, int(needs_history or 0))
     validate_supplied_needs(final_needs)
     if ftype == "python":
@@ -626,14 +626,14 @@ class BarContext:
 
     symbol：当前标的（double_low 等跨表因子需要）。默认空串。
 
-    批 119 数据面三属性（后置 kwarg 零破坏既有构造点）：
+    数据面三属性：
     - daily_history：**跨日日线窗**（list[dict]，日界沿裁剪——只含 bar_ts 严格昨日往前）。
       ⚠ 禁跨频次：history=驱动频次窗（实盘 30 天滚动 1min/回测=驱动窗），跨日一律
       daily_history——因子作者拿错窗=拿错数据形态。
     - static：标的静态属性（SecurityAttr frozen，真源=SMClient.get 单点；只收无时序行
-      ——fundamental_daily 类时变数据不进此容器，批 119 砍映射另裁）。
-    - supply_degraded：≡warmup_result.action=="degraded" 快照（随 rewarm 更新；改名消歧
-      118 撞词）。消费立法：True 时因子**照算**+策略层可选 gating，**禁 raise**（compute_factors
+      ——fundamental_daily 类时变数据不进此容器）。
+    - supply_degraded：≡warmup_result.action=="degraded" 快照（随 rewarm 更新）。
+      消费立法：True 时因子**照算**+策略层可选 gating，**禁 raise**（compute_factors
       异常会被吞成 0.0 进聚合——"降级=下单"雷；单独通道记 None 跳过聚合）。
     """
     def __init__(self, close: float, high: float, low: float,
@@ -691,9 +691,9 @@ def _daily_ts_key(row: dict):
 
 
 def trim_daily(rows: list[dict] | None, bar_ts, n: int) -> list[dict]:
-    """跨日窗裁剪单源（批 119：回测/实盘/预览三侧共用——一致性由单源保证，不由测试保证）。
+    """跨日窗裁剪单源（回测/实盘/预览三侧共用）。
 
-    规则（v2 复审钉死）：**日界沿**——只保留 ts.date() **严格早于** bar_ts.date() 的行
+    规则：**日界沿**——只保留 ts.date() **严格早于** bar_ts.date() 的行
     （当日日线行剔除：盘中 bar_ts=10:30 时当日 00:00 行若放行=当日全天 OHLC 前视；
     D16 日界沿先例）；ts 三态归一（date/datetime/ISO 串）；返回末 n 根完整日（升序）。
     """
@@ -713,7 +713,7 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
                   daily_n: int = 0,
                   static=None, supply_degraded: bool = False,
                   data=None, calc=None) -> BarContext:
-    """ctx 构造单源（批 119 D2：五构造点全改调此函数——窗规则/属性填充唯一真源）。
+    """ctx 构造单源（窗规则/属性填充唯一真源）。
 
     daily_history：**整段供给**（回测=预载全段；实盘=滚动窗）——本函数按当前 bar_ts
     经 trim_daily **日界沿切片**（回测逐 bar 滚动由此实现：同一段全量数据，每 bar 裁
@@ -959,7 +959,7 @@ class DSLFactor(Factor):
         self.name = name
         self.expr = expr
         self.params = {"expr": expr}
-        # 构造期共享预处理（web 长尾批单源根修）：坏表达式在构造即 ValueError
+        # 构造期共享预处理：坏表达式在构造即 ValueError
         # （register/load/内联三路全部构造期拦截）；compute 不重复 parse。
         try:
             tree = ast.parse(expr, mode="eval")
