@@ -341,6 +341,7 @@ const openEdit = (row) => {
     parameterDefs: row.params?.parameter_defs || [],
     needs_daily: row.params?.needs_daily ?? true,
     needs_minute: row.params?.needs_minute ?? false,
+    drive_freq: row.drive_freq || 'bar_minute',
     isNew: false,
   }
   codeValid.value = null

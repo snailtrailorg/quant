@@ -1901,7 +1901,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         factors=json.loads(sc[0]) if sc[0] else [],
         aggregator=json.loads(sc[1]) if sc[1] else {},
         params=merged_params,
-        drive_freq=_drive_freq)
+        drive_freq=per_symbol.get("drive_freq") or _drive_freq)
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),

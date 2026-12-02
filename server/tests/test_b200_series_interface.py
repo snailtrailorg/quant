@@ -120,3 +120,23 @@ class TestInternalConsumers:
         a[0]["close"] = -1.0                       # 调用方原地改
         b = ctx.series("bar_daily", 2)
         assert b[0]["close"] == 100.0              # 缓存返回副本，不串值
+
+
+class TestPerSymbolDriveFreq:
+    def test_config_drive_freq_default(self):
+        from src.strategy_framework.strategy import StrategyConfig
+        cfg = StrategyConfig(id="x", name="x", type="astock_analysis", symbol="S",
+                             adapter="xtp", drive_freq="bar_daily")
+        assert cfg.drive_freq == "bar_daily"
+
+    def test_resolve_uses_config_not_hardcoded(self):
+        from unittest.mock import MagicMock
+        from src.strategy_framework.strategy import Strategy, StrategyConfig
+        from src.strategy_framework.adapters import XTPAdapter
+        cfg = StrategyConfig(id="x", name="x", type="astock_analysis", symbol="S",
+                             adapter="xtp", drive_freq="bar_daily")
+        st = Strategy.from_config(cfg, MagicMock(spec=XTPAdapter))
+        # 无 symbol 覆盖时回退策略配置（bar_daily），非硬编码 bar_minute
+        assert st._resolve_drive_freq("S", {}) == "bar_daily"
+        # 有 symbol 覆盖时优先覆盖
+        assert st._resolve_drive_freq("S", {"S": {"drive_freq": "bar_minute"}}) == "bar_minute"
