@@ -1,8 +1,8 @@
 """策略框架 · DSL 表达式引擎 + 因子（DB 化）。
 
-业务因子不写源码：Web 因子与预装模板都存在 `factor_def`，启动时加载进 `_FACTOR_REGISTRY`。
-`@register_factor` 现在只用来注册 DSL 引擎本身（selectable=False，不是可选因子），
-不是给用户扩展因子的入口；缺能力由平台补 ctx.data / ctx.calc，见编程手册。
+Web 因子与预装模板都存在 `factor_def`，启动时加载进 `_FACTOR_REGISTRY`。
+`@register_factor` 用于注册 DSL 引擎（selectable=False，不作为可选因子）。
+缺能力由平台补 ctx.data / ctx.calc，见编程手册。
 DSL/Python 两种模式在注册表里无差别调用。
 """
 
@@ -167,7 +167,7 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
            非法键/L2 占位键抛 NeedsError（fail-fast——启动期响亮失败，不静默不供给）。
 
     Usage:
-        仅平台注册 DSL 引擎时使用；业务因子请走因子页（存 factor_def）：
+        注册 DSL 引擎（业务因子写在因子页，存 factor_def）：
         @register_factor("dsl", category="custom", description="...", selectable=False)
         class DSLFactor(Factor):
             ...
