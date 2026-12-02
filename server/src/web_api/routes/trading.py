@@ -134,12 +134,12 @@ def create_live_task(body: dict = Body(...),
     # 读策略配置
     with get_conn() as conn:
         cur = conn.execute(
-            "SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, backtest_verified "
-            "FROM strategy_config WHERE id=%s", (strategy_id,))
+            "SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, "
+            "drive_freq, backtest_verified FROM strategy_config WHERE id=%s", (strategy_id,))
         row = cur.fetchone()
     if not row:
         raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
-    if not row[10]:
+    if not row[11]:
         raise ApiError(403, "STRATEGY_NOT_VERIFIED", "策略未通过回测验证，禁止实盘")
 
     sc_params = json.loads(row[9]) if isinstance(row[9], str) else (row[9] or {})
@@ -163,6 +163,7 @@ def create_live_task(body: dict = Body(...),
         "aggregator": row[7] if isinstance(row[7], dict) else json.loads(row[7] or "{}"),
         "risk": row[8] if isinstance(row[8], dict) else json.loads(row[8] or "{}"),
         "params": sc_params,  # 含 mode/python_code/parameter_defs
+        "drive_freq": row[10] or "bar_minute",   # 批200：快照固化驱动频率
     }
 
     with get_conn() as conn:

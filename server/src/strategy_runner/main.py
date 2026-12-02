@@ -334,7 +334,7 @@ _TD_BUILDERS = TD_BUILDERS
 
 
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
-                  account_id=None, owner_username=None, is_paper=False):
+                  account_id=None, owner_username=None, is_paper=False, drive_freq=None):
     """ST7 hub 模式 worker（设计 14 v2 §3）：TD-only 接入 + 流消费，SA/SB/SC 机制全复用。
 
     owner_username（批15）：live_task 归属人 → strategy.operator 实例属性 → order["operator"]
@@ -762,7 +762,8 @@ def main():
     _run_hub_mode(sid=sid, tid=tid, name=name, s_type=s_type, symbol=symbol,
                   factors=factors, aggregator=aggregator, params=params,
                   initial_capital=initial_capital, account_id=account_id,
-                  owner_username=owner_username, is_paper=is_paper)
+                  owner_username=owner_username, is_paper=is_paper,
+                  drive_freq=drive_freq)
     return
 
 

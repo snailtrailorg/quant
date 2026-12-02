@@ -318,6 +318,7 @@ def preview_factor_api(body: dict = Body(...),
         else:
             _sn = _series_needs(code)             # 批200：系列 needs 绑定
             _need_n = max(_sn.values(), default=0)
+            max_n = max(max_n, _need_n)           # 数据守卫统一看 max_n
             n = max(n, _need_n)
             if _need_n > 500:
                 return {"error": f"series 窗口 {_need_n} 超预览上限 500 根——改小窗口或用回测链验证"}
@@ -336,18 +337,24 @@ def preview_factor_api(body: dict = Body(...),
     frame, _wm = DataBus().get_bars(req)
     if not frame.rows:
         return {"error": f"无数据: {symbol} {freq}"}
-    if max_n and len(frame.rows) < n:
+    if n and len(frame.rows) < n:
         return {"error": f"数据不足以拉满窗口 {n}（现 {len(frame.rows)} 根 {freq}）——窗口改小或用回测链"}
-    # 批200：跨频 series（bar_daily 字面量）试算无跨频数据供给——显式报错，不静默 None
-    if ftype == "python" and any(k in _series_needs(code) for k in ("bar_daily", "static_list")):
-        return {"error": "该因子声明了跨频 series（bar_daily）/static——"
-                "试算不支持；请用回测链验证（run 传 daily_bars/underlying_bars）"}
+    # 批200：freq=1D 且因子用跨频 series("bar_daily",n) 时，把日线 frame 注入 store._own，
+    # 使 cross 槽可取；freq=1min 的 bar_daily 跨频仍不支持（无日线供给），显式报错。
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows[-n:]]
+    need_cross_daily = ftype == "python" and "bar_daily" in _series_needs(code)
+    if need_cross_daily and preview_drive_freq != "bar_daily":
+        return {"error": "该因子声明了跨频 series(bar_daily)——"
+                "试算须选 freq=1D（日线驱动）；分钟驱动无日线跨频供给"}
+    cross_store = None
+    if need_cross_daily:
+        from src.data_platform.factor_data import FactorDataStore
+        cross_store = FactorDataStore(own_daily=bars, bar_ts=bars[-1].get("ts"))
     values, errors = [], 0
     for i, bar in enumerate(bars):
         hist = bars[:i]
         from src.strategy_framework.factor import build_bar_ctx
-        ctx = build_bar_ctx(bar, hist, drive_freq=preview_drive_freq)
+        ctx = build_bar_ctx(bar, hist, drive_freq=preview_drive_freq, data=cross_store)
         try:
             v = factor.compute(ctx)
             if v is None or (isinstance(v, float) and math.isnan(v)):

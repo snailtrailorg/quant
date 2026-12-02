@@ -71,6 +71,12 @@
           <el-checkbox v-model="editForm.needs_daily" :label="t('strategy.needsDaily')" />
           <el-checkbox v-model="editForm.needs_minute" :label="t('strategy.needsMinute')" style="margin-left: var(--sp-3)" />
         </el-form-item>
+        <el-form-item :label="t('strategy.driveFreq')">
+          <el-select v-model="editForm.drive_freq" style="width: 160px">
+            <el-option label="bar_minute（分钟）" value="bar_minute" />
+            <el-option label="bar_daily（日线）" value="bar_daily" />
+          </el-select>
+        </el-form-item>
 <el-divider content-position="left">{{ t('strategy.mode') }}</el-divider>
         <el-form-item :label="t('strategy.mode')">
           <el-radio-group v-model="editForm.mode">
@@ -251,6 +257,7 @@ const editForm = ref({
   id: '', name: '', enabled: true,
   mode: 'dsl',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
+  drive_freq: 'bar_minute',
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
   parameterDefs: [],
@@ -307,6 +314,7 @@ const openCreate = () => {
     id: '', name: '', enabled: true,
     mode: 'dsl',
     factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
+  drive_freq: 'bar_minute',
     pythonCode: DEFAULT_PYTHON_TEMPLATE,
     volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
     parameterDefs: [],
@@ -408,6 +416,7 @@ const saveEdit = async () => {
       factors: editForm.value.mode === 'dsl' ? editForm.value.factors.filter(f => f.name) : [],
       aggregator: editForm.value.aggregator,
       params,
+      drive_freq: editForm.value.drive_freq || 'bar_minute',
     }
     if (editForm.value.isNew) {
       await createStrategy({ ...payload, id: editForm.value.id, type: 'astock_analysis', adapter: 'xtp', risk: {} })

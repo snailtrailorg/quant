@@ -253,11 +253,11 @@ class Strategy:
 
     # ——— 批200：驱动频率按标的解析 ———
 
-    @staticmethod
-    def _resolve_drive_freq(symbol: str, symbol_params: dict | None = None) -> str:
-        """逐标的解析 drive_freq：symbol_params[symbol].drive_freq 优先于策略级缺省。"""
+    def _resolve_drive_freq(self, symbol: str, symbol_params: dict | None = None) -> str:
+        """逐标的解析 drive_freq：symbol_params[symbol].drive_freq 优先于策略级配置。"""
         sp = (symbol_params or {}).get(symbol) or {}
-        return sp.get("drive_freq") or "bar_minute"
+        base = getattr(getattr(self, "config", None), "drive_freq", None) or "bar_minute"
+        return sp.get("drive_freq") or base
 
     def on_bar_for_symbol(self, symbol: str, bar: dict,
                           symbol_params: dict | None = None,

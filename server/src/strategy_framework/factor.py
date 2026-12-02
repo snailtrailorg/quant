@@ -883,6 +883,12 @@ def _history_series(ctx, freq, n: int, *, field: str | None,
     if not rows:
         raise SeriesUnavailable(f"series 无供给（freq={fv} slot={'drive' if is_drive else 'cross'} scope={scope}）")
 
+    # 审计（批200 §4.6）：与 ctx.calc 共用 consumer tag，记录 freq/slot/window
+    import logging as _logging
+    _logging.getLogger("factor_calc").info(
+        "factor series freq=%s slot=%s scope=%s window=%s field=%s tag=%s",
+        fv, "drive" if is_drive else "cross", scope, n, field or "*",
+        f"factor:{getattr(getattr(ctx, 'calc', None), '_consumer', 'unknown')}")
     picked = rows[-n:]                       # 不足窗返回可用行，不抛错
     if field is None:
         return [dict(r) for r in picked]     # 每次新 dict，杜绝缓存污染

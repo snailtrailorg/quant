@@ -16,8 +16,10 @@ Revises: 0198
 """
 from __future__ import annotations
 
+import io
 import json
 import re
+import tokenize
 
 from alembic import op
 from sqlalchemy import text
@@ -47,11 +49,29 @@ def _n_from_needs(needs, needs_history) -> int:
 
 def _rewrite(code: str, n: int) -> str:
     """按字段语义映射：history → 驱动槽，daily_history → 跨频日线。
-    先替换 daily_history（更长），再 history；只改标识符边界，不动字符串形态误伤。"""
+    用 tokenize 定位 NAME 节点（排除字符串/注释），只改代码里的属性访问。"""
     if not code:
         return code
-    out = _DAILY_RE.sub("ctx.series('bar_daily', %d)" % n, code)
-    out = _HISTORY_RE.sub("ctx.series(ctx.drive_freq, %d)" % n, out)
+    lines = code.splitlines(keepends=True)
+    # 记录需要替换的 (行, 列起, 列止, 文本) —— 从后往前替换避免位移
+    repls = []
+    for tok in tokenize.generate_tokens(io.StringIO(code).readline):
+        if tok.type != tokenize.NAME or tok.string not in ("history", "daily_history"):
+            continue
+        # 确认前一个有效 token 是 '.'（属性访问 ctx.history），排除普通标识符/字符串
+        row, col = tok.start
+        prefix = lines[row - 1][:col]
+        if not re.search(r"\.\s*$", prefix):
+            continue
+        # 前面的 ctx. 已在原文，这里只替换属性名 history/daily_history 本身
+        repl = ("series('bar_daily', %d)" % n) if tok.string == "daily_history" \
+            else ("series(ctx.drive_freq, %d)" % n)
+        repls.append((row, col, tok.end[1], repl))
+    out = code
+    for row, c0, c1, repl in sorted(repls, key=lambda x: (x[0], x[1]), reverse=True):
+        line = out.splitlines(keepends=True)[row - 1]
+        out = "".join(out.splitlines(keepends=True)[:row - 1]) + line[:c0] + repl + line[c1:] + \
+            "".join(out.splitlines(keepends=True)[row:])
     return out
 
 
