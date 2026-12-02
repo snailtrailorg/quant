@@ -84,6 +84,7 @@ class StrategyConfig:
     aggregator: dict = field(default_factory=lambda: {"method":"weighted_sum","threshold_buy":0.3,"threshold_sell":-0.3})
     risk: dict = field(default_factory=dict)
     params: dict = field(default_factory=dict)
+    drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率（按标的可由 symbol_params 覆盖）
 
 
 # ——— Strategy 基类 ———
@@ -193,11 +194,13 @@ class Strategy:
     _daily_n: int = 0
     _factor_data = None      # 批197：ctx.data 门面（runner/回测注入；层不触数据层）
     calc = None              # 批199：ctx.calc 门面（默认无；build_bar_ctx 从 data 派生）
+    _drive_freq = "bar_minute"  # 批200：缺省驱动频率（逐标的由 _resolve_drive_freq 覆盖）
 
     def __init__(self, config: StrategyConfig, adapter):
         self.id = config.id
         self.symbol = config.symbol
         self.config = config
+        self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
         self.adapter = adapter
         self.account_id = None   # D2：account 身份（runner 注入；None=读方 fail-closed 不混仓）
         self._factors: list[Factor] = []
@@ -248,6 +251,21 @@ class Strategy:
                 factor.params = {**entry["params"], **fc.get("params", {})}
             self._factors.append(factor)
 
+    # ——— 批200：驱动频率按标的解析 ———
+
+    @staticmethod
+    def _resolve_drive_freq(symbol: str, symbol_params: dict | None = None) -> str:
+        """逐标的解析 drive_freq：symbol_params[symbol].drive_freq 优先于策略级缺省。"""
+        sp = (symbol_params or {}).get(symbol) or {}
+        return sp.get("drive_freq") or "bar_minute"
+
+    def on_bar_for_symbol(self, symbol: str, bar: dict,
+                          symbol_params: dict | None = None,
+                          history: list[dict] | None = None) -> Signal | None:
+        """多标的循环入口：按标的解析 drive_freq 后构造 ctx（避免复用策略级单值）。"""
+        self._drive_freq = self._resolve_drive_freq(symbol, symbol_params)
+        return self.on_bar(bar, history)
+
     # ——— 核心回调 ———
 
     def on_bar(self, bar: dict, history: list[dict] | None = None) -> Signal | None:
@@ -261,7 +279,7 @@ class Strategy:
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
             supply_degraded=self._supply_degraded, data=self._factor_data,
-            calc=self.calc)
+            calc=self.calc, drive_freq=self._drive_freq)
         fv = self.compute_factors(ctx)
         sig = self._aggregator.aggregate(fv)
         sig.symbol = self.symbol
@@ -760,6 +778,7 @@ class StrategyContext:
         self._static = None
         self._supply_degraded = False
         self._daily_n: int = 0
+        self._drive_freq = "bar_minute"   # 批200：宿主注入
         self.data = None        # 批197：宿主注入同一 FactorDataStore
         self.calc = None        # 批199：宿主注入同一 FactorCalcFacade
 
@@ -776,7 +795,8 @@ class StrategyContext:
             daily_history=self._daily_history,
             daily_n=getattr(self, "_daily_n", 0) or 0,
             static=self._static,
-            supply_degraded=self._supply_degraded, data=self.data)
+            supply_degraded=self._supply_degraded, data=self.data,
+            drive_freq=getattr(self, "_drive_freq", None) or "bar_minute")
 
     # ——— 只读数据 ———
 
@@ -877,6 +897,7 @@ class PythonStrategy(Strategy):
         self._ctx._static = self._static
         self._ctx._supply_degraded = self._supply_degraded
         self._ctx._daily_n = self._daily_n
+        self._ctx._drive_freq = getattr(self, "_drive_freq", "bar_minute")
         self._ctx.data = self._factor_data
         self._ctx._update(bar, history or [], self.config.params)
         # 受限 namespace：只暴露 ctx + on_bar + 安全 builtins 子集

@@ -30,10 +30,12 @@ class FactorDataStore:
     def __init__(self, *, symbol: str = "", static_rows: list[dict] | None = None,
                  own_daily: list[dict] | None = None,
                  underlying_daily: list[dict] | None = None,
-                 bar_ts: datetime | None = None, degraded: bool = False):
+                 bar_ts: datetime | None = None, degraded: bool = False,
+                 own_minute: list[dict] | None = None):
         self.symbol = symbol
         self._static = list(static_rows or [])
         self._own = list(own_daily or [])
+        self._own_minute = list(own_minute or [])   # 批200：分钟槽（on_bar 分钟窗）
         self._underlying = list(underlying_daily or [])
         self.bar_ts = bar_ts
         self.degraded = bool(degraded)

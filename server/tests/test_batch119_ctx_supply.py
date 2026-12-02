@@ -60,15 +60,21 @@ class TestBuilder:
         bar2 = {"close": 1, "high": 1, "low": 1, "open": 1, "volume": 1, "ts": "2026-10-20T10:00:00+00:00"}
         ctx1 = build_bar_ctx(bar1, [], daily_history=daily_rows, daily_n=2)
         ctx2 = build_bar_ctx(bar2, [], daily_history=daily_rows, daily_n=2)
-        assert [r["ts"][:10] for r in ctx1.daily_history] == ["2026-10-15", "2026-10-16"]
-        assert [r["ts"][:10] for r in ctx2.daily_history] == ["2026-10-17", "2026-10-19"]
+        assert [r["ts"][:10] for r in ctx1.series("bar_daily", 2)] == ["2026-10-15", "2026-10-16"]
+        assert [r["ts"][:10] for r in ctx2.series("bar_daily", 2)] == ["2026-10-17", "2026-10-19"]
 
     def test_attrs_pass_through(self):
         bar = {"close": 1, "high": 1, "low": 1, "open": 1, "volume": 1, "ts": "t"}
         ctx = build_bar_ctx(bar, [], static="SA", supply_degraded=True)
         assert ctx.static == "SA" and ctx.supply_degraded is True
         ctx0 = build_bar_ctx(bar, [])
-        assert ctx0.daily_history is None and ctx0.static is None and ctx0.supply_degraded is False
+        from src.strategy_framework.factor import SeriesUnavailable
+        try:
+            ctx0.series("bar_daily", 2)
+            raise AssertionError("无供给应抛 SeriesUnavailable")
+        except SeriesUnavailable:
+            pass
+        assert ctx0.static is None and ctx0.supply_degraded is False
 
 
 class TestJudgeSupplyDaily:
@@ -150,7 +156,7 @@ class TestConsistencyPin:
                "volume": 100, "ts": "2026-10-20T10:00:00+00:00", "symbol": "X"}
 
         def _ma5(ctx):
-            closes = [r["close"] for r in (ctx.daily_history or [])] + [ctx.close]
+            closes = [r["close"] for r in ctx.series("bar_daily", 5)] + [ctx.close]
             return sum(closes) / len(closes)
 
         # A：暖机态——runner 侧已裁好（模拟 _warmup_daily 产物：5 根，到 10-19）
@@ -158,7 +164,7 @@ class TestConsistencyPin:
         ctx_a = build_bar_ctx(bar, [], daily_history=warm, daily_n=0)
         # B：回测态——全段预载，builder 内裁
         ctx_b = build_bar_ctx(bar, [], daily_history=full, daily_n=5)
-        assert ctx_a.daily_history == ctx_b.daily_history, (ctx_a.daily_history, ctx_b.daily_history)
+        assert ctx_a.series("bar_daily", 5) == ctx_b.series("bar_daily", 5)
         assert _ma5(ctx_a) == _ma5(ctx_b)
         # 判别力：窗长不同必不同（证明断言非恒真）
         ctx_c = build_bar_ctx(bar, [], daily_history=full, daily_n=3)
@@ -181,8 +187,8 @@ class TestIndependentReviewFixes:
         st.on_bar({"close": 1, "high": 1, "low": 1, "open": 1, "volume": 1,
                    "ts": "2026-10-20T10:00:00+00:00"}, [])
         # _update 后 ctx._bar_ctx 由 build_bar_ctx 构造——首根就必须带供给态
-        assert len(st._ctx._bar_ctx.daily_history or []) == 1, \
-            f"首根 bar daily 窗为空（四态写入晚于 _update）：{st._ctx._bar_ctx.daily_history}"
+        assert len(st._ctx._bar_ctx.series("bar_daily", 2)) == 1, \
+            "首根 bar daily 窗为空（四态写入晚于 _update）"
         assert st._ctx._bar_ctx.supply_degraded is True
 
     def test_daily_roll_dedup_same_day(self):

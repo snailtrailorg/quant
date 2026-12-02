@@ -24,6 +24,7 @@ class StrategyConfig(BaseModel):
     aggregator: dict = {}
     risk: dict = {}
     params: dict = {}
+    drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率
 
 class InviteReq(BaseModel):
     email: str

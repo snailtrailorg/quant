@@ -150,10 +150,10 @@ from src.strategy_framework.factor import build_bar_ctx
 rows_day = [{"ts": "2024-01-02", "close": 100.0}]
 rows_min = [{"ts": "2024-01-02 09:31", "close": 100.0}]
 # 同一策略配置 drive_freq=bar_daily，回测与实盘读同一配置
-bt = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
-                   drive_freq="bar_daily", history=rows_day)
-live = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
-                     drive_freq="bar_daily", history=rows_day)
+bt = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, rows_day,
+                   drive_freq="bar_daily")
+live = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, rows_day,
+                     drive_freq="bar_daily")
 assert bt.drive_freq.value == live.drive_freq.value == "bar_daily"   # 专用 token 的 .value
 assert bt.series(bt.drive_freq, 2) == live.series(live.drive_freq, 2)  # 零语义漂移
 # 双槽隔离：同 freq 字符串、同 n，两路各读各槽
@@ -164,8 +164,8 @@ cross = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
 assert bt.series(bt.drive_freq, 2)[0]["close"] == 100.0   # 驱动槽
 assert cross.series("bar_daily", 2)[0]["close"] == 888.0  # 跨频槽，不串值
 # 分钟驱动盘中分钟行可见（日界沿只用于日线）
-min_ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 09:32"}, [],
-                        drive_freq="bar_minute", history=rows_min)
+min_ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 09:32"}, rows_min,
+                        drive_freq="bar_minute")
 assert min_ctx.series("bar_minute", 2)[0]["close"] == 100.0
 
 # 真实调用链：StrategyConfig → Strategy.on_bar → ctx.drive_freq（非手搭 ctx）
@@ -208,15 +208,15 @@ assert needs["bar_daily"] >= 100     # N=100 写入 needs，试算请求 n=20 �
 # 试算端点 freq 映射 + N>n 非 None
 TOKEN=$(curl -s -X POST http://127.0.0.1:8001/api/auth/login -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"admin123"}' | python3 -c 'import sys,json; print(json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))["token"])')
-curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+curl -s -X POST http://127.0.0.1:8001/api/factors/preview -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"freq":"1D","n":20,"code":"def compute(ctx):\n return ctx.series(\"bar_daily\",100)[-1].get(\"close\",0)"}' \
   | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert d["values"] and d["values"][-1]["value"] is not None'
-curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+curl -s -X POST http://127.0.0.1:8001/api/factors/preview -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"freq":"1min","n":20,"code":"def compute(ctx):\n return ctx.series(\"bar_minute\",100)[-1].get(\"close\",0)"}' \
   | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert d["values"] and d["values"][-1]["value"] is not None; assert d.get("selected_freq")=="bar_minute"'
-curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+curl -s -X POST http://127.0.0.1:8001/api/factors/preview -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"freq":"5min","n":20,"code":"def compute(ctx): return 1"}' \
   | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert "SERIES_NEEDS_MISMATCH" in json.dumps(d,ensure_ascii=False) or d.get("detail",{}).get("code")=="SERIES_FREQ_UNSUPPORTED"'
 PY

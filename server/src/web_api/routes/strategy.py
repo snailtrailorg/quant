@@ -68,10 +68,10 @@ def _int_or(v, default: int, lo: int = None, hi: int = None) -> int:
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, backtest_verified FROM strategy_config ORDER BY id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, backtest_verified FROM strategy_config ORDER BY id")
         rows = cur.fetchall()
     return [{"id": r[0], "name": r[1], "type": r[2], "symbol": r[3], "adapter": r[4],
-             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "backtest_verified": r[10]} for r in rows]
+             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "drive_freq": r[10], "backtest_verified": r[11]} for r in rows]
 
 
 @router.delete("/api/strategy/{sid}")
@@ -106,10 +106,11 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
             raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO strategy_config (id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "INSERT INTO strategy_config (id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (req.id, req.name, req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params)))
+             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
+             req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute"))
         conn.commit()
     audit_log(payload["username"], "create_strategy", req.id, json.dumps({"name": req.name}))
     return {"id": req.id, "status": "created"}
@@ -166,9 +167,10 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         old = cur.fetchone()
         conn.execute(
             "UPDATE strategy_config SET name=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
-            "factors=%s, aggregator=%s, risk=%s, params=%s, updated_at=now() WHERE id=%s",
+            "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, updated_at=now() WHERE id=%s",
             (req.name, req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params), sid))
+             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
+             req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute", sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
               old_value=json.dumps({"factors": old[0], "aggregator": old[1]}) if old else "",
@@ -288,7 +290,7 @@ def preview_factor_api(body: dict = Body(...),
     """
     import math
 
-    from src.strategy_framework.factor import DSLFactor, _make_factor_class, validate_dsl_expr
+    from src.strategy_framework.factor import DSLFactor, _make_factor_class, validate_dsl_expr, _series_needs
     code = body.get("code", "")
     symbol = body.get("symbol", "600000.XSHG")
     freq = body.get("freq", "1D")
@@ -299,6 +301,10 @@ def preview_factor_api(body: dict = Body(...),
         raise ApiError(400, "FACTOR_PREVIEW_TYPE", "type 仅支持 python/dsl")
     if freq not in ("1D", "1min", "5min"):
         raise ApiError(400, "FACTOR_PREVIEW_FREQ", "freq 仅支持 1D/1min/5min")
+    # 批200：试算 freq 映射（5min 无供给 token，显式拒）
+    if freq == "5min":
+        raise ApiError(400, "SERIES_FREQ_UNSUPPORTED", "试算 freq=5min 无供给 token（仅 1D/1min）")
+    preview_drive_freq = "bar_daily" if freq == "1D" else "bar_minute"
     max_n = 0
     try:
         if ftype == "dsl":
@@ -310,6 +316,11 @@ def preview_factor_api(body: dict = Body(...),
             n = max(n, max_n)
             factor = DSLFactor("preview", code)
         else:
+            _sn = _series_needs(code)             # 批200：系列 needs 绑定
+            _need_n = max(_sn.values(), default=0)
+            n = max(n, _need_n)
+            if _need_n > 500:
+                return {"error": f"series 窗口 {_need_n} 超预览上限 500 根——改小窗口或用回测链验证"}
             factor_cls = _make_factor_class("preview", code, params)
             factor = factor_cls()
     except Exception as e:
@@ -327,21 +338,16 @@ def preview_factor_api(body: dict = Body(...),
         return {"error": f"无数据: {symbol} {freq}"}
     if max_n and len(frame.rows) < n:
         return {"error": f"数据不足以拉满窗口 {n}（现 {len(frame.rows)} 根 {freq}）——窗口改小或用回测链"}
-    # 批 119 D2 校验拒绝：跨窗/静态声明的因子不支持试算（试算仅驱动频次窗——
-    # daily_history/static 恒缺省，静默 None 值=错值红线 wd-13 先例；走回测链验证）。
-    # needs 真源=因子注册表 entry（aggregate_needs 同通道，Factor 实例不持 needs）
-    from src.strategy_framework.factor import get_factor as _gf
-    _entry = _gf(factor.name) if getattr(factor, "name", "") else None
-    _fn = (_entry or {}).get("needs") or {}
-    if any(k in _fn for k in ("bar_daily", "static_list", "fundamental_daily")):
-        return {"error": "该因子声明了跨日/静态数据面或数据能力（ctx.data）——"
-                "试算不支持（仅驱动频次窗）；请用回测链验证（run 传 daily_bars/underlying_bars）"}
+    # 批200：跨频 series（bar_daily 字面量）试算无跨频数据供给——显式报错，不静默 None
+    if ftype == "python" and any(k in _series_needs(code) for k in ("bar_daily", "static_list")):
+        return {"error": "该因子声明了跨频 series（bar_daily）/static——"
+                "试算不支持；请用回测链验证（run 传 daily_bars/underlying_bars）"}
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows[-n:]]
     values, errors = [], 0
     for i, bar in enumerate(bars):
         hist = bars[:i]
         from src.strategy_framework.factor import build_bar_ctx
-        ctx = build_bar_ctx(bar, hist)
+        ctx = build_bar_ctx(bar, hist, drive_freq=preview_drive_freq)
         try:
             v = factor.compute(ctx)
             if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -356,7 +362,7 @@ def preview_factor_api(body: dict = Body(...),
              "max": round(max(nums), 6) if nums else None,
              "mean": round(sum(nums) / len(nums), 6) if nums else None,
              "last": nums[-1] if nums else None}
-    return {"values": values, "stats": stats}
+    return {"values": values, "stats": stats, "selected_freq": preview_drive_freq}
 
 
 @router.post("/api/factors/validate")

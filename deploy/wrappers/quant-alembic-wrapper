@@ -27,7 +27,7 @@
 set -euo pipefail
 
 ROOT=${QUANT_DEPLOY_ROOT:-/data/websites/snailtrail.cc/quant}
-DOWNGRADE_ALLOWLIST="0197"     # 批198a：仅允许从 0198 回退到 0197（用于 198b 因子模板回滚）
+DOWNGRADE_ALLOWLIST="0197 0198"  # 批198a：0197（198b 回滚）；批200：0198（0200 统一序列接口回滚）；空格分隔
 
 usage() {
   echo "用法: quant-alembic-wrapper <release_id> | quant-alembic-wrapper <release_id> downgrade <revision>" >&2

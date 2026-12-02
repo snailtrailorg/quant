@@ -11,6 +11,7 @@ from __future__ import annotations
 import ast
 import operator as op
 from dataclasses import field
+from typing import Literal
 
 # ——— AST 安全校验（#15 Python 代码框 + 自定义因子） ———
 
@@ -296,7 +297,7 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
 
     用户代码定义 compute(ctx, **params) 函数：
         def compute(ctx, n=20):
-            closes = [h.get("close", 0) for h in ctx.history[-n:]] + [ctx.close]
+            closes = [h.get("close", 0) for h in ctx._drive_rows[-n:]] + [ctx.close]
             return ctx.close / sum(closes) * n - 1
     """
     # 安全校验
@@ -387,6 +388,7 @@ def load_factors_from_db() -> list[str]:
                 needs_history = final_needs.get("bar_minute", 0)
                 if ftype == "python":
                     _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
+                    _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
                 if ftype == "dsl":
                     # DSL 因子：静态校验（坏表达式启动期跳过并 warning，不炸进程）
                     # + partial 注册（entry["cls"]() 保持零参调用语义）
@@ -430,6 +432,38 @@ def load_factors_from_db() -> list[str]:
     except Exception as e:
         _logger.warning("从 DB 加载因子失败（表可能未创建）: %s", e)
     return loaded
+
+
+# ——— 批200：统一序列接口 ———
+SERIES_FREQS = frozenset({"bar_minute", "bar_daily"})
+SERIES_FIELDS = frozenset({"close", "high", "low", "open", "volume"})
+SERIES_SCOPES = frozenset({"self", "underlying"})
+SERIES_MAX_N = 5000
+
+
+class SeriesUnavailable(ValueError):
+    """序列完全没有供给 / bar_ts 缺失 / 参数非法——不可用，不填 0。"""
+
+
+class DriveFreqToken:
+    """驱动频率专用 token（与字符串字面量可区分，据此选驱动槽）。
+    由 build_bar_ctx(drive_freq=...) 注入；.value 是真实频率 token。"""
+    __slots__ = ("value",)
+
+    def __init__(self, value: str):
+        if value not in SERIES_FREQS:
+            raise SeriesUnavailable(f"drive_freq 非法: {value!r}（可选 {sorted(SERIES_FREQS)}）")
+        self.value = value
+
+    def __eq__(self, other):
+        return isinstance(other, (DriveFreqToken, str)) and (
+            self.value == (other.value if isinstance(other, DriveFreqToken) else other))
+
+    def __hash__(self):
+        return hash(("drive_freq", self.value))
+
+    def __repr__(self):
+        return f"DriveFreqToken({self.value!r})"
 
 
 _CALC_FUNCS = frozenset({"zscore", "rolling_corr", "rank_pct", "pct_change"})
@@ -494,6 +528,88 @@ def _enforce_calc_needs(code: str, needs: dict) -> None:
         raise ValueError("CALC_NEEDS_MISMATCH: ctx.calc scope=underlying 需声明 needs.static_list")
 
 
+def _series_needs(code: str) -> dict[str, int]:
+    """扫描 ctx.series(...) 调用 ⇒ 需并入的 needs 字典。
+
+    - freq=ctx.drive_freq（DriveFreqToken）→ 驱动槽，不绑额外 needs，只校验窗口上限；
+    - freq=字面量 bar_minute/bar_daily → 跨频槽，绑对应 needs；
+    - scope=underlying → 需 static_list 且 bar_daily >= n+1；
+    - freq/n 支持位置或关键字字面量；field/scope 仅关键字；别名/间接引用拒写。
+    """
+    if not code:
+        return {}
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return {}
+    unparsed = ast.unparse(tree)
+
+    calls = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "series"):
+            continue
+        if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "ctx"):
+            continue
+        calls.append(node)
+    if unparsed.count("ctx.series") != len(calls):
+        raise ValueError("SERIES_NEEDS_MISMATCH: ctx.series 仅允许直接调用（禁别名/间接引用）")
+
+    needs: dict[str, int] = {}
+    for node in calls:
+        # freq: 位置 idx0 或关键字
+        freq_node = node.args[0] if len(node.args) >= 1 else None
+        n_node = node.args[1] if len(node.args) >= 2 else None
+        scope = "self"
+        for kw in node.keywords:
+            if kw.arg == "freq":
+                freq_node = kw.value
+            elif kw.arg == "n":
+                n_node = kw.value
+            elif kw.arg == "scope":
+                if not (isinstance(kw.value, ast.Constant) and kw.value.value in SERIES_SCOPES):
+                    raise ValueError("SERIES_NEEDS_MISMATCH: scope 必须是字面量 self/underlying")
+                scope = kw.value.value
+            elif kw.arg in ("field",):
+                if not isinstance(kw.value, ast.Constant):
+                    raise ValueError("SERIES_NEEDS_MISMATCH: field 必须是字面量")
+            else:
+                raise ValueError(f"SERIES_NEEDS_MISMATCH: 未知关键字 {kw.arg!r}")
+        # 位置形式超过 2 个参数 → field/scope 必须关键字，拒写
+        if len(node.args) > 2:
+            raise ValueError("SERIES_NEEDS_MISMATCH: field/scope 仅允许关键字传参")
+        if n_node is None or not isinstance(n_node, ast.Constant) \
+                or isinstance(n_node.value, bool) or not isinstance(n_node.value, int):
+            raise ValueError("SERIES_NEEDS_MISMATCH: series n 必须是整数字面量")
+        n = n_node.value
+        if not 2 <= n <= SERIES_MAX_N:
+            raise ValueError(f"SERIES_NEEDS_MISMATCH: series n 越界 {n}")
+
+        is_drive = (isinstance(freq_node, ast.Attribute)
+                    and isinstance(freq_node.value, ast.Name)
+                    and freq_node.value.id == "ctx"
+                    and freq_node.attr == "drive_freq")
+        if is_drive:
+            continue                      # 驱动槽不绑额外 needs
+        if not (isinstance(freq_node, ast.Constant) and freq_node.value in SERIES_FREQS):
+            raise ValueError("SERIES_NEEDS_MISMATCH: series freq 必须是 ctx.drive_freq 或字面量 bar_minute/bar_daily")
+        freq = freq_node.value
+        bind_n = n + 1 if scope == "underlying" else n
+        needs[freq] = max(needs.get(freq, 0), bind_n)
+        if scope == "underlying":
+            needs["static_list"] = max(needs.get("static_list", 0), 1)
+    return needs
+
+
+def _enforce_series_needs(code: str, needs: dict) -> None:
+    """ctx.series 的窗口/scope 必须已被 needs 声明覆盖。"""
+    required = _series_needs(code)
+    for kind, n in required.items():
+        if int(needs.get(kind, 0)) < n:
+            raise ValueError(
+                f"SERIES_NEEDS_MISMATCH: ctx.series 需 needs.{kind}={n}，实际 {needs.get(kind, 0)}")
+
+
 def register_custom_factor(name: str, category: str, code: str,
                             description: str = "", params: dict | None = None,
                             needs_history: int = 0, ftype: str = "python",
@@ -538,6 +654,7 @@ def register_custom_factor(name: str, category: str, code: str,
     validate_supplied_needs(final_needs)
     if ftype == "python":
         _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
+        _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)
 
     # 2. 写 DB
@@ -640,7 +757,8 @@ class BarContext:
                  open_: float, volume: float, history: list[dict] | None = None,
                  symbol: str = "", bar_ts=None, *,
                  daily_history: list[dict] | None = None,
-                 static=None, supply_degraded: bool = False, data=None, calc=None):
+                 static=None, supply_degraded: bool = False, data=None, calc=None,
+                 drive_freq: DriveFreqToken | None = None, drive_rows: list[dict] | None = None):
         self.close = close
         self.high = high
         self.low = low
@@ -648,8 +766,11 @@ class BarContext:
         self.volume = volume
         self.symbol = symbol
         self.bar_ts = bar_ts   # P2：时点约束（double_low 防前视）
-        self._history = history or []
-        self.daily_history = daily_history
+        # 批200：双槽——驱动槽=on_bar 的 history（drive_rows），跨频槽=data store 的预取日线。
+        # history/daily_history 旧属性退役，统一经 ctx.series 读取。
+        self._drive_rows = list(drive_rows if drive_rows is not None else (history or []))
+        self._cross_daily = daily_history  # 调用方显式传入的日线（未注入 store 时用）
+        self.drive_freq = drive_freq or DriveFreqToken("bar_minute")
         self.static = static
         self.supply_degraded = supply_degraded
         self.data = data        # 受限数据能力门面（None=无供给）
@@ -662,7 +783,7 @@ class BarContext:
             self._sma_cache = {}
         if cache_key in self._sma_cache:
             return self._sma_cache[cache_key]
-        closes = [h.get("close", 0) for h in self._history[-(n-1):]] if self._history else []
+        closes = [h.get("close", 0) for h in self._drive_rows[-(n-1):]] if self._drive_rows else []
         closes.append(self.close)
         if len(closes) < n:
             result = sum(closes) / len(closes) if closes else self.close
@@ -671,9 +792,18 @@ class BarContext:
         self._sma_cache[cache_key] = result
         return result
 
-    @property
-    def history(self) -> list[dict]:
-        return self._history
+    def series(self, freq, n: int, *, field: str | None = None,
+               scope: str = "self") -> list[dict]:
+        """批200 统一序列接口：返回纯历史窗 list[dict]（不含当前 bar）。
+
+        freq 为 DriveFreqToken → 驱动槽（on_bar 的 history）；
+        freq 为字符串字面量 → 跨频槽（data store 预取数据）。
+        不足窗返回可用行；完全无供给 / bar_ts 缺失 / 参数非法 → SeriesUnavailable。
+        """
+        return _history_series(
+            self, freq, n, field=field, scope=scope,
+            store=self.data, cross_daily=self._cross_daily,
+        )
 
 
 def _daily_ts_key(row: dict):
@@ -708,11 +838,63 @@ def trim_daily(rows: list[dict] | None, bar_ts, n: int) -> list[dict]:
     return kept[-n:]
 
 
+def _history_series(ctx, freq, n: int, *, field: str | None,
+                    scope: str, store, cross_daily: list[dict] | None) -> list[dict]:
+    """series 的裁剪内核：按 token 选槽，返回 list[dict]（纯历史，不含当前 bar）。"""
+    from src.data_platform.factor_calc import _date_of
+    if isinstance(freq, bool) or not isinstance(n, int) or isinstance(n, bool) or not 2 <= n <= SERIES_MAX_N:
+        raise SeriesUnavailable(f"series n 非法: {n!r}（整数 2..{SERIES_MAX_N}）")
+    if field is not None and field not in SERIES_FIELDS:
+        raise SeriesUnavailable(f"series field 非法: {field!r}")
+    if scope not in SERIES_SCOPES:
+        raise SeriesUnavailable(f"series scope 非法: {scope!r}")
+
+    is_drive = isinstance(freq, DriveFreqToken)
+    fv = freq.value if is_drive else freq
+    if not is_drive and fv not in SERIES_FREQS:
+        raise SeriesUnavailable(f"series freq 非法: {fv!r}（可选 {sorted(SERIES_FREQS)}）")
+
+    if is_drive:
+        # 驱动槽：on_bar 的 history（已暖机裁剪，不含当前 bar）；分钟/日线均按频次原样取
+        rows = list(ctx._drive_rows)
+    else:
+        # 跨频槽：store 预取；underlying 取正股，self 取本标的
+        if store is not None:
+            if scope == "underlying":
+                rows = list(store._underlying)
+            elif fv == "bar_minute":
+                rows = list(store._own_minute)
+            else:
+                rows = list(store._own)
+        else:
+            rows = list(cross_daily or [])
+        # bar_daily 严格日界沿：当日行不可见（日线未收盘前视防护）
+        if fv == "bar_daily":
+            bar_ts = getattr(store, "bar_ts", None) if store is not None else None
+            bar_ts = bar_ts or ctx.bar_ts
+            if bar_ts is None:
+                raise SeriesUnavailable("series bar_daily 缺 bar_ts（无法做日界沿裁剪）")
+            try:
+                bar_day = bar_ts[:10] if isinstance(bar_ts, str) else bar_ts.strftime("%Y-%m-%d")
+            except AttributeError:
+                bar_day = str(bar_ts)[:10]
+            rows = [r for r in rows if (k := _daily_ts_key(r)) is not None and k < bar_day]
+
+    if not rows:
+        raise SeriesUnavailable(f"series 无供给（freq={fv} slot={'drive' if is_drive else 'cross'} scope={scope}）")
+
+    picked = rows[-n:]                       # 不足窗返回可用行，不抛错
+    if field is None:
+        return [dict(r) for r in picked]     # 每次新 dict，杜绝缓存污染
+    key = "open" if field == "open" else field
+    return [{field: float(r.get(key) or 0)} for r in picked]
+
+
 def build_bar_ctx(bar, history: list[dict] | None, *,
                   daily_history: list[dict] | None = None,
                   daily_n: int = 0,
                   static=None, supply_degraded: bool = False,
-                  data=None, calc=None) -> BarContext:
+                  data=None, calc=None, drive_freq=None) -> BarContext:
     """ctx 构造单源（窗规则/属性填充唯一真源）。
 
     daily_history：**整段供给**（回测=预载全段；实盘=滚动窗）——本函数按当前 bar_ts
@@ -728,8 +910,16 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
     dh = daily_history
     if dh and daily_n > 0:
         dh = trim_daily(dh, d.get("ts"), daily_n)
-    if data is not None and hasattr(data, "bar_ts"):
+    if data is None:
+        from src.data_platform.factor_data import FactorDataStore
+        data = FactorDataStore(bar_ts=d.get("ts"), own_daily=dh)   # 批200：跨频槽承接 daily_history
+    if hasattr(data, "bar_ts"):
         data.bar_ts = d.get("ts")     # 门面缺省 as_of = 当前 bar 时点
+    # 批200：分钟窗写入 store 分钟槽（字面量 series('bar_minute',n) 跨频槽可读）
+    drive_token = drive_freq if isinstance(drive_freq, DriveFreqToken) \
+        else DriveFreqToken(drive_freq or "bar_minute")
+    if drive_token.value == "bar_minute" and history:
+        data._own_minute = list(history)
     if calc is None and data is not None:
         calc = getattr(data, "calc", None)
     if calc is not None and hasattr(calc, "_set_current_bar"):
@@ -740,7 +930,8 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         volume=float(d.get("volume") or 0.0), history=history,
         symbol=str(d.get("symbol") or ""), bar_ts=d.get("ts"),
         daily_history=dh, static=static, supply_degraded=supply_degraded,
-        data=data, calc=calc)
+        data=data, calc=calc,
+        drive_freq=drive_token, drive_rows=history)
 
 
 class Factor:
@@ -775,7 +966,7 @@ _DT_FUNCS = {
 def _series(ctx: BarContext, name: str) -> list[float]:
     """从 ctx 提取命名序列（含当前 bar）。name: close/high/low/open/volume。"""
     key = "open" if name in ("open", "open_") else name
-    hist = [h.get(key, 0) for h in (ctx._history or [])]
+    hist = [h.get(key, 0) for h in (getattr(ctx, "_drive_rows", None) or [])]
     cur = getattr(ctx, key if key != "open" else "open_", 0) or 0
     return hist + [cur]
 
@@ -1004,7 +1195,7 @@ class MADevFactor(Factor):
 class RSIFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         n = self.params.get("n", 14)
-        closes = [h.get("close", 0) for h in ctx.history[-n:]] + [ctx.close]
+        closes = [h.get("close", 0) for h in ctx._drive_rows[-n:]] + [ctx.close]
         if len(closes) < 2:
             return 50.0
         gains, losses = [], []

@@ -60,7 +60,6 @@ def test_downgrade_argv_exact(fake_root):
 
 @pytest.mark.parametrize("args", [(), (_RELEASE, "upgrade", "0197"),
                                   (_RELEASE, "downgrade", "0197", "extra"),
-                                  (_RELEASE, "downgrade", "0198"),
                                   (_RELEASE, "downgrade", "bad")])
 def test_bad_args_rejected_without_calling_alembic(fake_root, args):
     _root, env, _log = fake_root
@@ -139,3 +138,11 @@ class TestRollbackWiring:
         assert "rollback_downgrade_to is defined" in block
         assert "(rollback_downgrade_to | length) > 0" in block
         assert "quant_alembic_cmd" in block
+
+
+def test_downgrade_0198_allowed(fake_root):
+    """批200：0200 的 down_revision=0198 回退点已加入白名单。"""
+    _root, env, _log = fake_root
+    out = _run(env, _RELEASE, "downgrade", "0198")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.splitlines() == ["-m", "alembic", "downgrade", "0198"]

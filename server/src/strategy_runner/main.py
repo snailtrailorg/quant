@@ -470,7 +470,8 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
 
     adapter.account_id = account_id   # D2：成交/委托日志 per-account 落库（write_trade_log 读此）
     cfg = StrategyConfig(id=sid, name=name, type=s_type, symbol=symbol, adapter=cfg_adapter,
-                         enabled=True, factors=factors or [], aggregator=aggregator or {}, params=params or {})
+                         enabled=True, factors=factors or [], aggregator=aggregator or {},
+                         params=params or {}, drive_freq=drive_freq)
     strategy = Strategy.from_config(cfg, adapter)
     # 批15：owner 经实例属性注入（不动构造签名——from_config 调用点含 backtest.py，
     # 改签名会炸回测）；place_order 读 getattr(self, "operator", "")
@@ -725,6 +726,9 @@ def main():
     sid = snapshot.get("id", strategy_id)
     name = snapshot.get("name", task_name)
     s_type = snapshot.get("type", "astock_analysis")
+    drive_freq = snapshot.get("drive_freq", "bar_minute")   # 批200
+    if drive_freq not in ("bar_minute", "bar_daily"):
+        drive_freq = "bar_minute"
     factors = snapshot.get("factors", [])
     aggregator = snapshot.get("aggregator", {})
     # params：策略快照的 params（含 mode/python_code）+ 任务级参数覆盖

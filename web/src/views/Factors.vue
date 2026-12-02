@@ -194,10 +194,10 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
 
     ctx 可用属性/方法：
       ctx.close, ctx.high, ctx.low, ctx.open_, ctx.volume  — 当前 bar 值
-      ctx.history — 历史 bar 列表（每项是 dict，有 close/high/low/open_/volume）
+      ctx.series(freq, n) — 历史 bar 列表（纯历史窗，freq 用 ctx.drive_freq）
       ctx.sma(n)  — 简单移动平均
     """
-    closes = [h.get("close", 0) for h in ctx.history[-(n-1):]] + [ctx.close]
+    closes = [h.get("close", 0) for h in ctx.series(ctx.drive_freq, n)[-(n-1):]] + [ctx.close]
     sma = sum(closes) / len(closes)
     return ctx.close / sma - 1
 `

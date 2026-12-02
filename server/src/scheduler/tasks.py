@@ -1842,7 +1842,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         cur = conn.execute("SELECT strategy_config_id, params, symbol_params FROM backtest_runs WHERE id=%s", (run_id,))
         rr = cur.fetchone()
         if rr:
-            cur = conn.execute("SELECT factors, aggregator, params FROM strategy_config WHERE id=%s", (rr[0],))
+            cur = conn.execute("SELECT factors, aggregator, params, drive_freq FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
         r.set(pub_key + ":error", "策略/run 不存在")
@@ -1869,8 +1869,12 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
 
     from src.data_platform.databus import DataBus
     from src.quant_common.contract import BAR_COLUMNS, DataRequest
-    req = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
-                      freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
+    # 批200：回测驱动频率按策略配置选 kind/freq（不再硬钉 bar_daily）
+    _drive_freq = (sc[3] if sc and len(sc) > 3 else None) or "bar_minute"
+    _kind = "bar_daily" if _drive_freq == "bar_daily" else "bar_minute"
+    _freq = "1D" if _drive_freq == "bar_daily" else "1min"
+    req = DataRequest(kind=_kind, symbols=(symbol,), temporality="historical",
+                      freq=_freq, range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
     frame, _wm = DataBus().get_bars(req)
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows]
     _merge_run_lineage(run_id, frame)   # 批 62a：血缘合并（never-raise）
@@ -1896,7 +1900,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         id=rr[0], name=str(rr[0]), type="astock_analysis", symbol=symbol, adapter="xtp",
         factors=json.loads(sc[0]) if sc[0] else [],
         aggregator=json.loads(sc[1]) if sc[1] else {},
-        params=merged_params)
+        params=merged_params,
+        drive_freq=_drive_freq)
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),

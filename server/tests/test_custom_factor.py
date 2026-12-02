@@ -35,7 +35,7 @@ class TestCustomFactor:
 
     def test_make_factor_class_compute_works(self):
         """编译后的因子 compute 能正确执行。"""
-        code = 'def compute(ctx, n=20):\n    closes = [h.get("close", 0) for h in ctx.history[-n:]] + [ctx.close]\n    sma = sum(closes) / len(closes)\n    return ctx.close / sma - 1'
+        code = 'def compute(ctx, n=20):\n    closes = [h.get("close", 0) for h in ctx.series(ctx.drive_freq, n)[-n:]] + [ctx.close]\n    sma = sum(closes) / len(closes)\n    return ctx.close / sma - 1'
         cls = _make_factor_class('test_compute', code, {'n': 20})
         factor = cls()
         from src.strategy_framework.factor import BarContext
