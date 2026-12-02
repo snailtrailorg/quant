@@ -27,14 +27,12 @@ class _AstBlacklistChecker(ast.NodeVisitor):
         raise ValueError("禁止 import")
     def visit_ImportFrom(self, node):
         raise ValueError("禁止 from ... import")
-    # P0-1 修复（2026-08-20 双盲审计 F1 实测复现）：属性链逃逸——
-    # `ctx.__init__.__globals__` / `(1).__class__.__base__.__subclasses__()` 拿 __import__/os。
-    # 黑名单式只拦 Import+裸 Name 拦不住字面量属性穿越。禁一切双下划线属性访问
-    # +禁 getattr/eval/exec 族 Name 调用（_FORBIDDEN_BUILTINS 已含）。
+    # 属性链逃逸（`ctx.__init__.__globals__` / `(1).__class__.__base__.__subclasses__()`）
+    # 可绕过 import/Name 黑名单拿到 __import__/os。禁一切下划线属性访问，
+    # getattr/eval/exec 族由 _FORBIDDEN_BUILTINS 拦截。
     def visit_Attribute(self, node):
-        # P0-1 修复（2026-08-20 双盲审计 F1 实测复现）：属性链逃逸——
-        # `ctx.__init__.__globals__` / `(1).__class__.__base__.__subclasses__()` 拿 __import__/os。
-        # 用户因子/策略代码无任何合法下划线属性需求——一并拦（白名单语义从严）。
+        # 下划线属性是逃逸面（__class__/__globals__ 可穿越到 __import__/os）。
+        # 用户代码无合法下划线属性需求，一律拦。
         if node.attr.startswith("_"):
             raise ValueError(f"禁止访问下划线属性: {node.attr}（沙箱逃逸面）")
         self.generic_visit(node)
@@ -43,8 +41,8 @@ class _AstBlacklistChecker(ast.NodeVisitor):
 def _check_ast_blacklist(code: str) -> str | None:
     """检查 Python 代码的 AST 安全。返回违规描述，None 表示安全。
 
-    P0-1（2026-08-20）：新增 Attribute 拦截（dunder/私有）——堵属性链逃逸；
-    执行侧再加 signal 超时（_run_user_code）防 while True 挂死。
+    拦截 Attribute（下划线属性）堵属性链逃逸；执行侧 signal 超时
+    （run_user_code_sandboxed）防 while True 挂死。
     """
     try:
         tree = ast.parse(code, "<factor>", "exec")
@@ -61,12 +59,11 @@ def _check_ast_blacklist(code: str) -> str | None:
 
 
 def run_user_code_sandboxed(code: str, namespace: dict, timeout_s: int = 5) -> None:
-    """带超时执行用户代码（P0-1 配套：while True/重循环挂死防线）。
+    """带超时执行用户代码，防死循环挂死。
 
-    P0 复审修正（2026-08-20）：signal.alarm 仅主线程可用——web 因子端点是 sync def
-    跑线程池，装 alarm 必抛 ValueError 致四个因子 API 全坏。改为：主线程用 alarm，
-    线程池内跳过超时（定义期 exec 只跑 def 语句毫秒级，死循环风险在 compute 调用期，
-    由调用方试算循环量界兜底；AST 属性拦截已堵 RCE 主面）。
+    signal.alarm 仅主线程可用；web 因子端点跑线程池，装 alarm 会抛 ValueError。
+    主线程用 alarm，工作线程跳过——定义期 exec 只跑 def 语句（毫秒级），
+    死循环风险在 compute 调用期，由调用方试算循环量界兜底。
     """
     import signal as _signal
     import threading as _threading
@@ -130,7 +127,7 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
 
 # 当前引擎侧真正有供给管道的数据类型（runner main._warmup_* / static 注入）。
 # 其余 DataKind（fundamental_daily / funding_rate / adj_factor 等）能通过词表校验但
-# 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸（2026-12-01）。
+# 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸。
 SUPPLIED_NEEDS: frozenset[str] = frozenset({"bar_minute", "bar_daily", "static_list"})
 
 
@@ -310,7 +307,7 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
     # 编译 + exec 在受限 namespace
     ns = {"__builtins__": _FACTOR_SAFE_BUILTINS}
     try:
-        run_user_code_sandboxed(code, ns, timeout_s=5)   # P0-1：超时防 while True 挂死
+        run_user_code_sandboxed(code, ns, timeout_s=5)   # 超时防死循环挂死
     except TimeoutError as e:
         raise ValueError(f"因子代码执行超时: {e}")
     except Exception as e:
@@ -320,15 +317,14 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
         raise ValueError("因子代码必须定义 compute(ctx, ...) 函数")
 
     # 动态创建 Factor 子类
-    # 参数透传（2026-12-01）：实例 params（注册默认值 + 策略覆盖）按用户函数签名过滤后
-    # 以关键字传入——此前 compute 是 staticmethod 只收 ctx，Web/策略上改参数永不生效
-    # （实测 params={'n':99} 仍按默认 20）。函数不接受的键静默忽略，避免策略侧少改一行
-    # 就 TypeError 整个因子变 0.0。
+    # 实例 params（注册默认值 + 策略覆盖）按用户函数签名过滤后以关键字传入，
+    # 使 Web/策略侧改参数生效。函数不接受的键静默忽略，避免策略少改一行就
+    # TypeError 导致整个因子变 0.0。
     user_compute = ns["compute"]
     import inspect
     try:
         sig = inspect.signature(user_compute)
-    except (TypeError, ValueError):   # 沙箱内建/异常签名：退回零参调用（旧行为）
+    except (TypeError, ValueError):   # 沙箱内建/异常签名不可 introspect：按零参调用
         sig = None
     accepted: set[str] = set()
     accepts_kwargs = False
@@ -390,18 +386,17 @@ def load_factors_from_db() -> list[str]:
                     raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
                 needs_history = final_needs.get("bar_minute", 0)
                 if ftype == "python":
-                    _enforce_calc_needs(code, final_needs)   # 批199：坏行启动期跳过
+                    _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
                 if ftype == "dsl":
-                    # web 长尾批（wd-13 #2）：DSL 因子——静态校验（坏表达式启动期
-                    # 跳过并 warning，不炸进程）+ partial 注册（entry["cls"]() 零参
-                    # 调用语义不变，strategy.py 消费面零改，盲审 A 实核）
+                    # DSL 因子：静态校验（坏表达式启动期跳过并 warning，不炸进程）
+                    # + partial 注册（entry["cls"]() 保持零参调用语义）
                     n = validate_dsl_expr(code)
                     _FACTOR_REGISTRY[name] = {
                         "cls": functools.partial(DSLFactor, name, code),
                         "name": name,
                         "category": category or "custom",
                         "params": {"expr": code},
-                        "code": code,   # W1（盲审 B-P1-2）：行内试算消费——entry 原无 code 全类型恒报错
+                        "code": code,   # 行内试算读取原始 code
                         "description": description or "",
                         "is_custom": True,
                         "needs_history": n,
@@ -420,7 +415,7 @@ def load_factors_from_db() -> list[str]:
                         "name": name,
                         "category": category or "custom",
                         "params": params_dict,
-                        "code": code,   # W1（盲审 B-P1-2）：同上
+                        "code": code,   # 行内试算读取原始 code
                         "description": description or "",
                         "is_custom": True,
                         "needs_history": int(needs_history or 0),
@@ -509,8 +504,8 @@ def register_custom_factor(name: str, category: str, code: str,
                             upsert: bool = True) -> dict:
     """创建或更新自定义因子：编译代码 → 写 DB → 进注册表。
 
-    ftype="dsl"（web 长尾批 2026-09-01，wd-13 #2）：code=受限表达式——静态校验
-    （validate_dsl_expr）+needs_history=最大窗口 n；不做 python 编译。
+    ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr）+needs_history=最大窗口 n；
+    不走 python 编译。
     needs（批 118）：多维数据依赖声明，键 ∈ DATA_KINDS——非法键/L2 占位键抛
     NeedsError（ValueError 子类，路由 400 链零改动收编）。与 needs_history 糖
     合并（显式 needs 优先）后写 needs JSONB 列（迁移 0144）——重启 load 不丢。
@@ -521,8 +516,7 @@ def register_custom_factor(name: str, category: str, code: str,
     if ftype not in ("python", "dsl", None):
         raise ValueError(f"未知因子类型: {ftype}（python|dsl）")
     if ftype is None:
-        # update 兼容（盲审 B-P2）：调用方不带 type 时读存量行——旧客户端/脚本编辑
-        # DSL 因子不致误降级 python（dsl 表达式过 python 编译链必炸）
+        # 调用方不带 type 时读存量行，避免 DSL 因子被误当 python 编译
         try:
             from ..data_platform.db import get_conn as _gc
             with _gc() as _conn:
@@ -543,7 +537,7 @@ def register_custom_factor(name: str, category: str, code: str,
     final_needs = merge_needs(needs, int(needs_history or 0))
     validate_supplied_needs(final_needs)
     if ftype == "python":
-        _enforce_calc_needs(code, final_needs)      # 批199：写侧绑定 calc 窗口与 needs
+        _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)
 
     # 2. 写 DB
@@ -551,7 +545,7 @@ def register_custom_factor(name: str, category: str, code: str,
 
     from ..data_platform.db import get_conn
     params_json = json.dumps(params or {})
-    needs_json = json.dumps(final_needs) if final_needs else None   # 空声明存 NULL（≡旧糖 0）
+    needs_json = json.dumps(final_needs) if final_needs else None   # 空声明存 NULL
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, read_only FROM factor_def WHERE name=%s", (name,)
@@ -580,13 +574,13 @@ def register_custom_factor(name: str, category: str, code: str,
         conn.commit()
 
     # 3. 更新注册表（dsl=partial 零参调用，与 load_factors_from_db 同形——POST 后
-    # 同进程立即可用，不等重启；盲审验收 ④ 实测抓出原版 cls=None 不可调）
+    # 同进程立即可用，不等重启）
     if ftype == "dsl":
         import functools
         _FACTOR_REGISTRY[name] = {
             "cls": functools.partial(DSLFactor, name, code),
             "name": name, "category": category, "params": {"expr": code},
-            "code": code,   # W1（盲审 B-P1-2）：行内试算消费
+            "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
             "needs_history": needs_history, "type": "dsl",
             "needs": final_needs,
@@ -597,7 +591,7 @@ def register_custom_factor(name: str, category: str, code: str,
         _FACTOR_REGISTRY[name] = {
             "cls": factor_cls,
             "name": name, "category": category, "params": params or {},
-            "code": code,   # W1（盲审 B-P1-2）：同上
+            "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
             "needs_history": needs_history, "type": "python",
             "needs": final_needs,
@@ -630,8 +624,7 @@ def delete_custom_factor(name: str) -> bool:
 class BarContext:
     """因子计算上下文（从 K 线数据构建）。
 
-    symbol：当前标的（double_low 等跨表因子需要；P2-2026-08-20 接通——原 getattr 永空，
-    "双低"实为"最低价"占位）。默认空串向后兼容。
+    symbol：当前标的（double_low 等跨表因子需要）。默认空串。
 
     批 119 数据面三属性（后置 kwarg 零破坏既有构造点）：
     - daily_history：**跨日日线窗**（list[dict]，日界沿裁剪——只含 bar_ts 严格昨日往前）。
@@ -659,8 +652,8 @@ class BarContext:
         self.daily_history = daily_history
         self.static = static
         self.supply_degraded = supply_degraded
-        self.data = data        # 批197：受限数据能力门面（None=无供给）
-        self.calc = calc        # 批199：受控计算能力门面（与 data 同源）
+        self.data = data        # 受限数据能力门面（None=无供给）
+        self.calc = calc        # 受控计算能力门面（与 data 同源）
 
     def sma(self, n: int) -> float:
         """简单移动平均。P4-1 缓存：同 bar 多次调 sma(n) 只算一次。"""
@@ -776,7 +769,7 @@ _DT_FUNCS = {
 }
 
 
-# 链条打磨#8（2026-08-19）：DSL 历史窗口函数——表达式可引用序列（如 ma20 = mean(close,20)）。
+# DSL 历史窗口函数——表达式可引用序列（如 ma20 = mean(close,20)）。
 # 语义：xxx 为当前值（float），xxx_n（下标访问不存在）——用函数形式 mean(close,20) 取
 # 最近 20 根（含当前）close 的均值；序列源 = ctx.history + 当前 bar。
 def _series(ctx: BarContext, name: str) -> list[float]:
@@ -882,7 +875,7 @@ def _safe_eval(expr: str, ctx: dict[str, float]) -> float:
             func = _eval(node.func)
             args = [_eval(a) for a in node.args]
             if node.keywords:
-                # R-F2：kwargs 不再静默丢弃——白名单内转关键字参（mean(close,n=3)）
+                # kwargs 白名单内转关键字参（mean(close,n=3)），不静默丢弃
                 kwnames = [kw.arg for kw in node.keywords]
                 if any(k is None for k in kwnames) or len(set(kwnames)) != len(kwnames):
                     raise TypeError("DSL 不支持 **kwargs")
@@ -894,8 +887,7 @@ def _safe_eval(expr: str, ctx: dict[str, float]) -> float:
     return float(_eval(tree.body))
 
 
-# DSL 字段白名单（open 与 open_ 互为别名——历史字典键是 open，ctx 标量是 open_，
-# 双侧打通消"校验过/运行爆"漂移，盲审 A/B-P0）
+# DSL 字段白名单（open 与 open_ 互为别名——数据字典键 open、ctx 标量 open_，两侧等价）
 _DSL_FIELDS = {"close", "high", "low", "open", "open_", "volume"}
 
 
@@ -925,8 +917,8 @@ def _preprocess_dsl_tree(tree) -> int:
                 if a0.value not in _DSL_FIELDS:
                     raise ValueError(f"{node.func.id}() 未知字段: {a0.value}（{sorted(_DSL_FIELDS)}）")
             else:
-                raise ValueError(f"{node.func.id}() 首参须为字段名（表达式/数字不可——盲审 A-P1）")
-            # 窗口长度须常量（盲审 B-P2：mean(close,10+10) 静默算短窗=静默错值红线）
+                raise ValueError(f"{node.func.id}() 首参须为字段名（表达式/数字不可）")
+            # 窗口长度须常量（如 mean(close,10+10) 会静默算短窗，必须拒绝）
             for a in node.args[1:]:
                 if isinstance(a, ast.Constant) and isinstance(a.value, (int, float)):
                     max_n = max(max_n, int(a.value))
@@ -944,7 +936,7 @@ def _preprocess_dsl_tree(tree) -> int:
 
 
 def validate_dsl_expr(expr: str) -> int:
-    """DSL 表达式静态校验（web 长尾批 2026-09-01，盲审 A/B-P0 根修）。
+    """DSL 表达式静态校验。
 
     坏表达式须在 register/load 期 ValueError（route 400 化），不得静默入库实盘才爆。
     与 DSLFactor 构造共享 _preprocess_dsl_tree 单源。返回最大窗口 n
@@ -968,7 +960,7 @@ class DSLFactor(Factor):
         self.expr = expr
         self.params = {"expr": expr}
         # 构造期共享预处理（web 长尾批单源根修）：坏表达式在构造即 ValueError
-        # （register/load/内联三路全部构造期拦截）；compute 不再每根 bar 重复 parse。
+        # （register/load/内联三路全部构造期拦截）；compute 不重复 parse。
         try:
             tree = ast.parse(expr, mode="eval")
         except SyntaxError as e:
@@ -986,7 +978,7 @@ class DSLFactor(Factor):
         for fname, fn in _DSL_WINDOW_FUNCS.items():
             def _mk(fname_=fname, f=fn):
                 def _call(name_or_val, n=None):
-                    # R-F2：静默错值比崩溃更危险——非序列名/未知名一律抛
+                    # 静默错值比崩溃更危险——非序列名/未知名一律抛
                     if not isinstance(name_or_val, str):
                         raise TypeError(
                             f"{fname_}() 第一参必须是字段名（close/high/low/open/volume），"
@@ -1002,13 +994,13 @@ class DSLFactor(Factor):
 
 # ——— 预置因子 ———
 
-# 批198：已迁为 factor_def 预装只读模板（迁移 0198）；本类不注册，仅供 parity 对照。
+# 预装只读模板的参考实现（真源在 factor_def）；本类不注册，供 parity 对照。
 class MADevFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return ctx.close / ctx.sma(self.params.get("n", 20)) - 1
 
 
-# 批198：同上，模板真源在迁移 0198；本类不注册，仅供 parity 对照。
+# 参考实现（同上）；本类不注册，供 parity 对照。
 class RSIFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         n = self.params.get("n", 14)
@@ -1025,17 +1017,17 @@ class RSIFactor(Factor):
         return round(100 - 100 / (1 + avg_gain / avg_loss), 2)
 
 
-# 批198：同上，模板真源在迁移 0198；本类不注册，仅供 parity 对照。
+# 参考实现（同上）；本类不注册，供 parity 对照。
 class VolumeRatioFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return ctx.volume / max(ctx.sma(self.params.get("n", 5)), 1)
 
 
-# 批197：double_low 已迁为 factor_def 预装只读模板（迁移 0197）。
-# 下面这个类**不注册**，只作为 parity 对照的真实源实现保留（测试直接 import）。
+# double_low 预装只读模板的参考实现（真源在 factor_def）。
+# 本类不注册，供 parity 对照（测试直接 import）。
 class DoubleLowFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
-        # 链条打磨#3（2026-08-19）：真实现替代 -close 占位。
+        # 双低真实现（非 -close 占位）。
         # 双低 = 转债价格 + (转债价格/转股价值 − 1)×100；转股价值 = 100 × 正股昨收 / 转股价。
         # 数据：convertible_terms.terms JSON {conv_price, stk_code} + bar_1d 正股最近 close。
         # 查不到条款/正股价 → 返回价格本身（溢价项记 0——低价格债券仍排前，弱化但可用，告警一次）。
@@ -1046,8 +1038,7 @@ class DoubleLowFactor(Factor):
         sym = getattr(ctx, "symbol", None) or ""
         if not sym:
             return ctx.close
-        # P2（双盲审计 F4 前视修复）：正股价必须 <= 当前 bar 时点——原 ORDER BY ts DESC LIMIT 1
-        # 取查询时刻最新（回测 2024 年用 2026 年正股价）。ctx.bar_ts 由 Strategy 传入。
+        # 正股价必须 <= 当前 bar 时点，否则回测用到未来数据。ctx.bar_ts 由 Strategy 传入。
         bar_ts = getattr(ctx, "bar_ts", None)
         try:
             with get_conn() as conn:
@@ -1074,7 +1065,7 @@ class DoubleLowFactor(Factor):
             return ctx.close
 
 
-# 批198：占位因子忠实迁为只读模板；本类不注册，仅供 parity 对照。
+# 占位因子的参考实现（真源在 factor_def）；本类不注册，供 parity 对照。
 class FundingRateFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return 0.0
@@ -1089,8 +1080,7 @@ CATEGORY_COMPAT = {
     "crypto":     ["trend", "crypto", "meanrev", "custom"],
     "unknown":    ["trend", "meanrev", "custom"],
 }
-# custom = 通用自定义因子（Web 新建默认品类）——全市场可用；不在此表=保存策略 400
-# （2026-12-01 修：此前表内无 custom，Web 默认品类建出的因子配任何标的都被判不兼容）。
+# custom = 通用自定义因子（Web 新建默认品类）——全市场可用；不在此表=保存策略 400。
 
 # 因子 -> 品类专用（只限该品类可用）
 FACTOR_EXCLUSIVE = {
@@ -1099,10 +1089,10 @@ FACTOR_EXCLUSIVE = {
 }
 
 
-# 品类 → 因子兼容类（退役 detect_category 前缀判断——单源：security_master.category）
+# 品类 → 因子兼容类（真源：security_master.category）
 CATEGORY_TO_FACTOR_CLASS = {
     "stock": "astock",
-    "listed_fund": "etf", "fund": "etf", "reits": "etf",   # 批 127：正名键（因子类标识 etf 为内部词形，非市场键）
+    "listed_fund": "etf", "fund": "etf", "reits": "etf",   # 正名键：etf 是内部因子类标识
     "convertible": "convertible",
     "perp": "crypto",
 }
