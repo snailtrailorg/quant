@@ -51,7 +51,7 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 ### 4.3 单一数据源与 PIT
 
-- `strategy_config` 增 `drive_freq` 字段（token `bar_minute` / `bar_daily`，按标的可不同）；`Strategy._drive_freq` 由配置初始化。`build_bar_ctx` 新增显式参数 `drive_freq: str`，调用方一律传 `strategy._drive_freq`（试算传请求频率映射后的 token）。该值写入 `ctx.drive_freq`，是驱动数据频率的唯一真源。
+- `strategy_config` 增 `drive_freq` 字段（token `bar_minute` / `bar_daily`，按标的可不同）；`Strategy._drive_freq` 由配置初始化。`build_bar_ctx` 新增显式参数 `drive_freq: str`，调用方按 §4.2 解析点逐标的传 `symbol_params.drive_freq ?? config.drive_freq`（试算传请求频率映射后的 token）；`strategy._drive_freq` 仅作缺省，禁止在循环里复用策略级单值。该值写入 `ctx.drive_freq`，是驱动数据频率的唯一真源。
 - `FactorDataStore` 增分钟槽；`build_bar_ctx` 把分钟窗、日线窗全部写入 store，注入 `bar_ts` / 当前 bar；`data=None` 时新建 store；`data` 已带 own_daily 且又传 `daily_history` 时以显式 `daily_history` 为准。
 - **双槽隔离（运行时可判别）**：`ctx.drive_freq` 是专用 token 类型（与字符串字面量可区分，如 `DriveFreqToken`），`series()` 据此选槽；字面量永远选跨频槽。`_history_series(store, freq, n, field, scope, *, slot)` 增 `slot` 形参（`drive` / `cross`），驱动槽读 on_bar 传入的 history，跨频槽读 needs 预取数据。即使 freq 字符串同为 `bar_daily`，同 bar 同 n 两路各读各槽，不串值，验收以精确断言钉住。
 - **日界沿裁剪仅用于 `bar_daily`**（当日行不可见）；`bar_minute` 取已暖机裁剪的过去窗，盘中分钟行可见。不含当前合成行；calc 内部的 `_series`（含当前行）仅供 `ctx.calc` 使用，两者不混用。
@@ -180,6 +180,23 @@ st.on_bar({"close": 101.0, "ts": "2024-01-02 15:00"}, [])
 assert st._bar_ctx.drive_freq.value == "bar_daily"
 # 多标的覆盖：symbol_params.drive_freq 优先于策略级
 assert st._resolve_drive_freq("600000.XSHG", {"600000.XSHG": {"drive_freq": "bar_minute"}}) == "bar_minute"
+# 多标的循环后实际 ctx.drive_freq 覆盖（非仅 helper 返回值）
+st.on_bar_for_symbol("600000.XSHG", {"close": 101.0, "ts": "2024-01-02 15:00"},
+                     {"600000.XSHG": {"drive_freq": "bar_minute"}})
+assert st._bar_ctx.drive_freq.value == "bar_minute"
+PY
+
+# ④c 实盘快照 / 回测 SELECT 探针（真实路径，非手搭 ctx）
+cd server && ./venv/bin/python - <<'PY'
+from src.strategy_runner.main import _build_live_snapshot   # 快照写入点
+snap = _build_live_snapshot(config, drive_freq="bar_minute")
+assert snap["drive_freq"] == "bar_minute"                  # 写
+restored = _restore_drive_freq(snap)                       # 读
+assert restored == "bar_minute"
+# scheduler 回测：按 drive_freq 选 DataRequest kind/freq，不硬钉 bar_daily
+from src.scheduler.tasks import _resolve_backtest_request
+req = _resolve_backtest_request(config, "600000.XSHG", {"drive_freq": "bar_minute"})
+assert req.kind == "bar_minute" and req.freq == "1min"
 PY
 
 # ④b 试算映射与 n=max：N>n 不得因请求窗小而无数据
@@ -188,6 +205,16 @@ from src.strategy_framework.factor import _series_needs
 code = "def compute(ctx):\n    return ctx.series('bar_daily', 100)[-1].get('close',0)\n"
 needs = _series_needs(code)
 assert needs["bar_daily"] >= 100     # N=100 写入 needs，试算请求 n=20 时取 max→100
+# 试算端点 freq 映射 + N>n 非 None
+TOKEN=$(curl -s -X POST http://127.0.0.1:8001/api/auth/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"admin123"}' | python3 -c 'import sys,json; print(json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))["token"])')
+curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"freq":"1D","n":20,"code":"def compute(ctx):\n return ctx.series(\"bar_daily\",100)[-1].get(\"close\",0)"}' \
+  | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert d["values"] and d["values"][-1]["value"] is not None'
+curl -s -X POST http://127.0.0.1:8001/api/strategy/preview -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"freq":"5min","n":20,"code":"def compute(ctx): return 1"}' \
+  | python3 -c 'import sys,json; d=json.loads(sys.stdin.buffer.read().decode("utf-8-sig")); assert "SERIES_NEEDS_MISMATCH" in json.dumps(d,ensure_ascii=False) or d.get("detail",{}).get("code")=="SERIES_FREQ_UNSUPPORTED"'
 PY
 
 # ⑤ 迁移 roundtrip：scratch schema 真跑 upgrade→downgrade→upgrade，code 逐字相等且输出等价
