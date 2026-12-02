@@ -167,6 +167,27 @@ assert cross.series("bar_daily", 2)[0]["close"] == 888.0  # 跨频槽，不串�
 min_ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 09:32"}, [],
                         drive_freq="bar_minute", history=rows_min)
 assert min_ctx.series("bar_minute", 2)[0]["close"] == 100.0
+
+# 真实调用链：StrategyConfig → Strategy.on_bar → ctx.drive_freq（非手搭 ctx）
+from unittest.mock import MagicMock
+from src.strategy_framework.strategy import Strategy, StrategyConfig
+from src.strategy_framework.adapters import XTPAdapter
+cfg = StrategyConfig(id="b200", name="drive chain", type="astock_analysis",
+                     symbol="600000.XSHG", adapter="xtp", enabled=True,
+                     factors=[], aggregator={}, params={"drive_freq": "bar_daily"})
+st = Strategy.from_config(cfg, MagicMock(spec=XTPAdapter))
+st.on_bar({"close": 101.0, "ts": "2024-01-02 15:00"}, [])
+assert st._bar_ctx.drive_freq.value == "bar_daily"
+# 多标的覆盖：symbol_params.drive_freq 优先于策略级
+assert st._resolve_drive_freq("600000.XSHG", {"600000.XSHG": {"drive_freq": "bar_minute"}}) == "bar_minute"
+PY
+
+# ④b 试算映射与 n=max：N>n 不得因请求窗小而无数据
+cd server && ./venv/bin/python - <<'PY'
+from src.strategy_framework.factor import _series_needs
+code = "def compute(ctx):\n    return ctx.series('bar_daily', 100)[-1].get('close',0)\n"
+needs = _series_needs(code)
+assert needs["bar_daily"] >= 100     # N=100 写入 needs，试算请求 n=20 时取 max→100
 PY
 
 # ⑤ 迁移 roundtrip：scratch schema 真跑 upgrade→downgrade→upgrade，code 逐字相等且输出等价
