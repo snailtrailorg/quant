@@ -35,11 +35,15 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 **返回 `list[dict]`**（与存量 `ctx.history` 同形态），保证 `[h.get("close",0) for h in ctx.series(...)[-n:]]` 这类存量消费形态迁移后不变。纯历史窗（不含当前 bar）；当前值走 `ctx.close` 等标量。`ctx.calc` 含当前合成行是滚动统计的数学语义，手册用对照表说清。
 
-数据不足 / `bar_ts` 缺失 / 参数非法 → `SeriesUnavailable`（`CalcUnavailable` 子类），不返回空列表充数、不填 0。
+不足窗返回**可用行**（与 `ctx.sma` 降级、`RSI len<2→50`、`crypto HOLD` 一致，不抛错）；完全没有供给（store 无该槽数据、`bar_ts` 缺失）、参数非法 → `SeriesUnavailable`（`CalcUnavailable` 子类），不填 0。
 
 ### 4.2 needs ↔ series 一一对应
 
-- **驱动数据（天然存在，无额外 needs）**：`ctx.series(ctx.drive_freq, n)` 读策略配置的驱动频率窗。**`drive_freq` 是 `strategy_config.drive_freq` 配置项**，按策略/标的/市场分别设置；回测与实盘读同一配置，从根上消除语义漂移。`strategy._drive_freq` 由配置初始化，经 `on_bar` → `build_bar_ctx` 注入 `ctx.drive_freq`。n 受驱动窗上限约束（`WARMUP_CAP=5000`）。这替代 `ctx.history`，逐值保持原行为。
+- **驱动数据（天然存在，无额外 needs）**：`ctx.series(ctx.drive_freq, n)` 读策略配置的驱动频率窗，替代 `ctx.history`，逐值保持原行为。
+
+**配置落点（钉死，单一真源）**：`strategy_config` 新增列 `drive_freq varchar(16) NOT NULL DEFAULT 'bar_minute'`，token 仅 `bar_minute` / `bar_daily`；按标的差异化用 `symbol_params.drive_freq` 覆盖（无覆盖取策略列）。0200 迁移 `ADD COLUMN ... NOT NULL DEFAULT 'bar_minute'` 回填存量（存量回测行为变化须在验收中单列，显式配置 `bar_daily` 即等价）。
+**配置链（缺一不可，清单逐项覆盖）**：`web_api/models.py` 请求体增字段 → `web_api/routes/strategy.py` 三处 SQL（SELECT/INSERT/UPDATE）→ `strategy_framework/strategy.py` 的 `StrategyConfig` / `Strategy`（构造读 config 写 `self._drive_freq`）→ `StrategyContext._update`（`strategy.py:774`）与基类 `on_bar`（`:258`）**两处** `build_bar_ctx` 均注入 → `PythonStrategy.on_bar`（`:875`）透传 → `strategy_runner/main.py:472` 实盘快照读写 → `trading.py` 快照字段 → `scheduler/tasks.py` 回测 SELECT 与 DataRequest kind/freq 选择（不再硬钉 bar_daily）→ `web/src/views/Strategy.vue` 频率选择器。
+**回测/实盘/试算同配置**：三路径都读同一 `drive_freq`，从根上消除语义漂移；试算按请求频率映射（1D→bar_daily、1min→bar_minute、5min→拒），并显式标注「按请求频率预览」，UI 提示与配置频率可能不同。n 受驱动窗上限 `WARMUP_CAP=5000` 约束。
 - **跨频率数据（须声明 needs）**：`needs={"bar_daily":N}` → 预取 N 根日线 → `series("bar_daily", k<=N)` 可用；`needs={"bar_minute":N}` → 暖机 N 根分钟 → `series("bar_minute", k<=N)` 可用。这替代 `ctx.daily_history`。
 - `scope=underlying` → 额外需 `needs.static_list`，且 `needs.bar_daily >= n+1`（预取 n+1 覆盖当日行剔除）。
 - `ctx.sma(n)` 是平台内部函数，n 为运行时参数：读 `series(ctx.drive_freq, 声明窗)` 后按 n 截取，保持现有「不足窗时降级返回已有均值」语义（不抛错、不静默 0.0），写侧校验 `params.n <= needs` 对应窗。
@@ -49,8 +53,8 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 - `strategy_config` 增 `drive_freq` 字段（token `bar_minute` / `bar_daily`，按标的可不同）；`Strategy._drive_freq` 由配置初始化。`build_bar_ctx` 新增显式参数 `drive_freq: str`，调用方一律传 `strategy._drive_freq`（试算传请求频率映射后的 token）。该值写入 `ctx.drive_freq`，是驱动数据频率的唯一真源。
 - `FactorDataStore` 增分钟槽；`build_bar_ctx` 把分钟窗、日线窗全部写入 store，注入 `bar_ts` / 当前 bar；`data=None` 时新建 store；`data` 已带 own_daily 且又传 `daily_history` 时以显式 `daily_history` 为准。
-- **双槽隔离**：驱动槽（on_bar 传入的 history，按 `drive_freq` 供给）与跨频槽（needs 预取的 own_daily / underlying_daily）是两份独立数据；即使 freq 字符串相同也各读各槽，不串值。
-- 新增 `_history_series(store, freq, n, field, scope)`：**日界沿裁剪仅用于 `bar_daily`**（当日行不可见）；`bar_minute` 取已暖机裁剪的过去窗（盘中分钟行可见）。不含当前合成行；calc 内部的 `_series`（含当前行）仅供 `ctx.calc` 使用，两者不混用。
+- **双槽隔离（运行时可判别）**：`ctx.drive_freq` 是专用 token 类型（与字符串字面量可区分，如 `DriveFreqToken`），`series()` 据此选槽；字面量永远选跨频槽。`_history_series(store, freq, n, field, scope, *, slot)` 增 `slot` 形参（`drive` / `cross`），驱动槽读 on_bar 传入的 history，跨频槽读 needs 预取数据。即使 freq 字符串同为 `bar_daily`，同 bar 同 n 两路各读各槽，不串值，验收以精确断言钉住。
+- **日界沿裁剪仅用于 `bar_daily`**（当日行不可见）；`bar_minute` 取已暖机裁剪的过去窗，盘中分钟行可见。不含当前合成行；calc 内部的 `_series`（含当前行）仅供 `ctx.calc` 使用，两者不混用。
 - 分钟序列取 store 内已暖机裁剪的分钟窗末 n 根；所有调用点（含 `calc=None` 回退）走同一裁剪。
 
 ### 4.4 存量因子迁移（0200）
@@ -68,11 +72,11 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 - 新建 `_series_needs(code)`：AST 扫描 `ctx.series(...)`，经 `ast.walk` 取 `Subscript.value` 内层 Call 覆盖 `[-1]`；`freq/n` 支持位置或关键字字面量，`field/scope` 仅关键字（位置写法拒写）；`freq=ctx.drive_freq` 识别为驱动数据路径，不绑额外 needs、只校验 n 上限；别名赋值与间接引用用 `unparse` 计数校验拒写。
 - n 取 max 并入对应 needs；`scope=underlying` 按 `max(n)+1` 绑 `needs.bar_daily`；错误码 `SERIES_NEEDS_MISMATCH`。
-- 注册、加载、试算三入口同调。试算用 `_series_needs(code)` 直接取 needs，按请求 freq 显式拒（5min 无 token 必拒），不静默返回 `None`。
+- 注册、加载、试算三入口同调。试算用 `_series_needs(code)` 直接取 needs，python/DSL 两分支均取 `n=max(请求n, N)`（N 由 scanner 得出），请求 freq 映射 1D→bar_daily / 1min→bar_minute / 5min→拒，并注入 `drive_freq`；不静默返回 `None`。
 
 ### 4.6 缓存与审计
 
-- 复用 `_cached`，`func=f"series:{freq}"` 承载频率，`fields=(field or "*",)`，`window=n`，`lag=0`；consumer 不入键（纯数据不跨因子串值），只在审计 tag。
+- 复用 `_cached`，`func=f"series:{freq}:{slot}"` 承载频率与槽位（驱动槽/跨频槽不串值），`fields=(field or "*",)`，`window=n`，`lag=0`；consumer 不入键，只在审计 tag。
 - series 返回 `list[dict]` 为可变对象：缓存命中返回副本，或每次构造新列表，杜绝调用方原地修改污染后续读。bar 序号 / store 数据版本纳入键，避免同 bar_ts 增量刷新后复用旧列表。
 - 审计 `consumer_tag=f"factor:{name}"`，与 `ctx.calc` 共用通道。
 
@@ -80,20 +84,22 @@ ctx.series(freq: str, n: int, *, field: str | None = None, scope: str = "self") 
 
 - release 阶段顺序为「阶段 5 alembic upgrade → 阶段 6 flip」；本批迁移与代码删除同批，依赖该顺序。
 - rollback.yml 不含 alembic downgrade；上产时启用 `auto_rollback_disabled`，回滚走 198a 提供的受控 downgrade 通道显式执行 downgrade 到 **0198**（wrapper 白名单加 `0198`，因 0200 的 down_revision=0198；`downgrade 0200` 在 head 是空操作，撤不掉），避免「新 code + 旧代码」混合态。白名单改动须 michael 两机重装位 + staging 真演练。
-- 离线原子窗：停服 → 迁移 → 翻链 → 起服；窗内验证因子注册表全部加载成功（迁移行无跳过）。0200 首行须完整声明 `phase=offline-atomic` 等字段，双盲审后入 `migration_policy.py` 名单；release 带 `allow_contract` / `contract_reason` / `auto_rollback_disabled`。
+- 离线原子窗顺序钉死：**停服 → downgrade 0198（如需回滚）→ 翻链旧 release → 起服**；禁止先翻链后 downgrade（旧代码读到含 series 的新 code → 因子全失效）。窗内用 `verify_factor_templates(strict=True)` + 全量 `factor_def` 加载探针验证注册表全部加载成功（迁移行无跳过）；`auto_rollback_disabled` 由 release.yml 自动置位，离线窗脚本落 `deploy/scripts/` 并纳入 staging 演练。0200 首行须完整声明 `phase=offline-atomic` 等字段，双盲审后入 `migration_policy.py` 名单；release 带 `allow_contract` / `contract_reason` / `auto_rollback_disabled`。
 
 ## 5. 六面 DoD
 
 | 面 | 内容 |
 |---|---|
-| 数据契约 | alembic 0200 + 备份表；GUC 覆盖只读模板；needs 写回；scratch roundtrip 逐字相等 + 输出等价 |
+| 数据契约 | alembic 0200（factor_code 改写 + strategy_config.drive_freq 列 + 备份表）；GUC 覆盖只读模板；needs 写回；scratch roundtrip 逐字相等 + 输出等价 |
 | 写入路径 | 注册/加载/试算三入口同调 `_series_needs`；失败留痕（400 / warning+跳过 / 显式报错） |
-| 读取展示 | 手册 06 按 grep 全量终态更新（约 25 处）+ `server/docs` 镜像；补 series/calc 对照表；无前端改动 |
+| 读取展示 | 手册 01/02/06 按 grep 全量终态更新 + 镜像；补 series/calc 对照表；前端 `Factors.vue` DEFAULT_CODE 改 `series(ctx.drive_freq,n-1)` 并保留推导式，`Strategy.vue` 增频率选择器与幽灵 API 终态；dist 随 release 构建并在验收 pin |
 | 可观测 | `SeriesUnavailable` warning（tag + 参数摘要）；迁移失败响亮中止；无新告警规则 |
 | 测试 | 行为断言：日线 PIT、分钟盘中可见、calc=None 回退 PIT、drive_freq 来自策略配置且回测/实盘同配置逐值等价、驱动槽与跨频槽隔离（同 freq 不串）、underlying n+1 可用、list[dict] 消费形态等价、sma 降级路径等价、DSL mean/std/ema/rsi 逐值等价（EMA 按 2n）、空窗降级路径（RSI len<2 返回 50、crypto HOLD）等价、窗口绑定拒写（位置+关键字）、别名拒写、缓存不串频、迁移 roundtrip、试算 freq 映射（1D→bar_daily/1min→bar_minute/5min→拒）与 n 上限、离线窗与回滚演练 |
 | 文档 | 设计真源本方案；事实附录；复审同判综合；手册终态；不写历史沿革 |
 
-**实施文件清单（21 个）**：`factor.py`、`data_platform/factor_data.py`、`data_platform/factor_calc.py`、`data_platform/factor_store.py`、`strategy_framework/strategy.py`、`strategies/convertible_doublelow.py`、`strategies/crypto_cta_trend.py`、`web_api/routes/strategy.py`、`backtest.py`、`strategy_runner/main.py`、`strategy_runner/hub_worker.py`、`migrations/versions/0200_*`、`data_platform/migration_policy.py`、`deploy/wrappers/quant-alembic-wrapper`（白名单加 0198，现仅 0197）、`deploy/playbooks/rollback-tasks.yml`、`docs/architecture/A06-部署管道架构.md`、`docs/manual/01-因子.md`、`docs/manual/02-策略.md`、`docs/manual/06-*`（均 +镜像，含幽灵 API `get_history` 终态处置）、`web/src/views/Factors.vue`（DEFAULT_CODE）、`web/src/views/Strategy.vue`（幽灵 API）、`deploy/scripts/`（离线停服窗脚本）、`tests/test_b200_*`、`tests/test_batch119_ctx_supply.py`、`tests/test_custom_factor.py`。
+**策略配置迁移并入 0200**：同一迁移内完成 `ADD COLUMN strategy_config.drive_freq ... DEFAULT bar_minute` 与 `factor_def.code` 改写，scratch 往返同时验证配置回填与代码逐字恢复。
+
+**实施文件清单（30+ 个，按三问 grep 名单核对）**：`factor.py`、`data_platform/factor_data.py`、`data_platform/factor_calc.py`、`data_platform/factor_store.py`、`strategy_framework/strategy.py`、`strategies/convertible_doublelow.py`、`strategies/crypto_cta_trend.py`、`web_api/models.py`、`web_api/routes/strategy.py`（三处 SQL + 试算）、`scheduler/tasks.py`、`server/src/strategy_framework/trading.py`、`backtest.py`、`strategy_runner/main.py`、`strategy_runner/hub_worker.py`、`migrations/versions/0200_*`、`data_platform/migration_policy.py`、`deploy/wrappers/quant-alembic-wrapper`（白名单加 0198，现仅 0197）、`deploy/playbooks/rollback-tasks.yml`、`docs/architecture/A06-部署管道架构.md`、`docs/manual/01-因子.md`、`docs/manual/02-策略.md`、`docs/manual/06-*`（均 +镜像，含幽灵 API `get_history` 终态处置）、`web/src/views/Factors.vue`（DEFAULT_CODE）、`web/src/views/Strategy.vue`（幽灵 API）、`deploy/scripts/`（离线停服窗脚本）、`tests/test_b200_*`、`tests/test_batch119_ctx_supply.py`、`tests/test_custom_factor.py`。
 
 ## 6. 验收证据（上产前必须可执行）
 
@@ -148,6 +154,13 @@ live = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
                      drive_freq="bar_daily", history=rows_day)
 assert bt.drive_freq == live.drive_freq == "bar_daily"
 assert bt.series(bt.drive_freq, 2) == live.series(live.drive_freq, 2)  # 零语义漂移
+# 双槽隔离：同 freq 字符串、同 n，两路各读各槽
+cross = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 15:00"}, [],
+                      drive_freq="bar_daily", data=FactorDataStore(
+                          own_daily=[{"ts": "2024-01-01", "close": 888.0}],
+                          bar_ts="2024-01-02 15:00"))
+assert bt.series(bt.drive_freq, 2)[0]["close"] == 100.0   # 驱动槽
+assert cross.series("bar_daily", 2)[0]["close"] == 888.0  # 跨频槽，不串值
 # 分钟驱动盘中分钟行可见（日界沿只用于日线）
 min_ctx = build_bar_ctx({"close": 101.0, "ts": "2024-01-02 09:32"}, [],
                         drive_freq="bar_minute", history=rows_min)
@@ -155,6 +168,9 @@ assert min_ctx.series("bar_minute", 2)[0]["close"] == 100.0
 PY
 
 # ⑤ 迁移 roundtrip：scratch schema 真跑 upgrade→downgrade→upgrade，code 逐字相等且输出等价
+cd server && bash scripts/test-migration-roundtrip.sh 0200   # 既有破坏性迁移往返工具
+# 断言：downgrade 后 factor_def.code 与 factor_code_backup_0200 逐字相等；
+#       strategy_config.drive_freq 回填 'bar_minute'；重 upgrade 后输出逐值等价
 ```
 
 全量 pytest 绿只作为回归基线，**不作为完成证据**。
