@@ -39,7 +39,7 @@ class TestCustomFactor:
         cls = _make_factor_class('test_compute', code, {'n': 20})
         factor = cls()
         from src.strategy_framework.factor import BarContext
-        ctx = BarContext(close=10.0, high=11.0, low=9.0, open_=9.8, volume=1000,
+        ctx = BarContext(close=10.0, high=11.0, low=9.0, open=9.8, volume=1000,
                          history=[{'close': 9.0}, {'close': 9.5}, {'close': 9.8}])
         val = factor.compute(ctx)
         # sma of [9.0, 9.5, 9.8, 10.0] = 9.575, 10/9.575 - 1 ≈ 0.0444
@@ -241,7 +241,7 @@ class TestCustomFactorParamsAndCategory:
     @staticmethod
     def _ctx():
         from src.strategy_framework.factor import BarContext
-        return BarContext(close=1.0, high=1.0, low=1.0, open_=1.0, volume=1)
+        return BarContext(close=1.0, high=1.0, low=1.0, open=1.0, volume=1)
 
     def test_instance_params_reach_compute(self):
         cls = _make_factor_class('p_n', 'def compute(ctx, n=20):\n    return float(n)', {'n': 20})

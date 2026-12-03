@@ -19,7 +19,7 @@ def _ctx():
     history = [{"close": 100.0 + i * 0.5, "volume": 1000 + i * 10} for i in range(60)]
     last = history[-1]
     return BarContext(close=last["close"], high=last["close"], low=last["close"],
-                      open_=last["close"], volume=last["volume"], history=history,
+                      open=last["close"], volume=last["volume"], history=history,
                       symbol="600000.XSHG")
 
 

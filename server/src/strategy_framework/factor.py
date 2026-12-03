@@ -754,7 +754,7 @@ class BarContext:
       异常会被吞成 0.0 进聚合——"降级=下单"雷；单独通道记 None 跳过聚合）。
     """
     def __init__(self, close: float, high: float, low: float,
-                 open_: float, volume: float, history: list[dict] | None = None,
+                 open: float, volume: float, history: list[dict] | None = None,
                  symbol: str = "", bar_ts=None, *,
                  daily_history: list[dict] | None = None,
                  static=None, supply_degraded: bool = False, data=None, calc=None,
@@ -762,7 +762,7 @@ class BarContext:
         self.close = close
         self.high = high
         self.low = low
-        self.open_ = open_
+        self.open = open
         self.volume = volume
         self.symbol = symbol
         self.bar_ts = bar_ts   # P2：时点约束（double_low 防前视）
@@ -932,7 +932,7 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         calc._set_current_bar(d)      # 当前 bar 合成行（严格日界沿之外的当前值）
     return BarContext(
         close=float(d.get("close") or 0.0), high=float(d.get("high") or 0.0),
-        low=float(d.get("low") or 0.0), open_=float(d.get("open") or 0.0),
+        low=float(d.get("low") or 0.0), open=float(d.get("open") or 0.0),
         volume=float(d.get("volume") or 0.0), history=history,
         symbol=str(d.get("symbol") or ""), bar_ts=d.get("ts"),
         daily_history=dh, static=static, supply_degraded=supply_degraded,
@@ -971,9 +971,9 @@ _DT_FUNCS = {
 # 最近 20 根（含当前）close 的均值；序列源 = ctx.history + 当前 bar。
 def _series(ctx: BarContext, name: str) -> list[float]:
     """从 ctx 提取命名序列（含当前 bar）。name: close/high/low/open/volume。"""
-    key = "open" if name in ("open", "open_") else name
+    key = "open" if name == "open" else name
     hist = [h.get(key, 0) for h in (getattr(ctx, "_drive_rows", None) or [])]
-    cur = getattr(ctx, key if key != "open" else "open_", 0) or 0
+    cur = getattr(ctx, key, 0) or 0
     return hist + [cur]
 
 
@@ -1084,13 +1084,13 @@ def _safe_eval(expr: str, ctx: dict[str, float]) -> float:
     return float(_eval(tree.body))
 
 
-# DSL 字段白名单（open 与 open_ 互为别名——数据字典键 open、ctx 标量 open_，两侧等价）
-_DSL_FIELDS = {"close", "high", "low", "open", "open_", "volume"}
+# DSL 字段白名单（与数据字典键、ctx 标量同名）
+_DSL_FIELDS = {"close", "high", "low", "open", "volume"}
 
 
 def _preprocess_dsl_tree(tree) -> int:
     """DSL AST 共享预处理+结构校验（单源——validate 与 DSLFactor 构造同走此路，
-    漂移在结构上不可能；改写就地生效：窗口首参裸名→字符串字面量，open_→open 归一）。
+    漂移在结构上不可能；改写就地生效：窗口首参裸名→字符串字面量）。
     返回最大窗口 n。抛 ValueError。"""
     max_n = 0
     for node in ast.walk(tree):
@@ -1109,7 +1109,7 @@ def _preprocess_dsl_tree(tree) -> int:
             if isinstance(a0, ast.Name):
                 if a0.id not in _DSL_FIELDS:
                     raise ValueError(f"{node.func.id}() 未知字段: {a0.id}（{sorted(_DSL_FIELDS)}）")
-                node.args[0] = ast.Constant(value="open" if a0.id == "open_" else a0.id)
+                node.args[0] = ast.Constant(value=a0.id)
             elif isinstance(a0, ast.Constant) and isinstance(a0.value, str):
                 if a0.value not in _DSL_FIELDS:
                     raise ValueError(f"{node.func.id}() 未知字段: {a0.value}（{sorted(_DSL_FIELDS)}）")
@@ -1166,11 +1166,11 @@ class DSLFactor(Factor):
         self._expr_pp = ast.unparse(tree)
 
     def compute(self, ctx: BarContext) -> float:
-        # 预处理已在构造期完成（窗口首参裸名→字符串字面量；open_→open 归一）
+        # 预处理已在构造期完成（窗口首参裸名→字符串字面量）
         expr = self._expr_pp
         env: dict = {
             "close": ctx.close, "high": ctx.high, "low": ctx.low,
-            "open": ctx.open_, "open_": ctx.open_, "volume": ctx.volume,
+            "open": ctx.open, "volume": ctx.volume,
         }
         for fname, fn in _DSL_WINDOW_FUNCS.items():
             def _mk(fname_=fname, f=fn):
@@ -1180,7 +1180,7 @@ class DSLFactor(Factor):
                         raise TypeError(
                             f"{fname_}() 第一参必须是字段名（close/high/low/open/volume），"
                             f"收到表达式值 {name_or_val!r}——如需对表达式取窗口，先写成自定义因子")
-                    if name_or_val not in ("close", "high", "low", "open", "volume", "open_"):
+                    if name_or_val not in ("close", "high", "low", "open", "volume"):
                         raise NameError(f"{fname_}() 未知字段: {name_or_val}")
                     seq = _series(ctx, name_or_val)
                     return f(seq, n) if n else f(seq, 0)

@@ -221,7 +221,7 @@ class TestDSLWindowFuncs:
         hist = [{"close": c, "high": c + .1, "low": c - .1, "open": c, "volume": (volumes[i] if volumes else 100)}
                 for i, c in enumerate(closes[:-1])]
         return BarContext(close=closes[-1], high=closes[-1] + .1, low=closes[-1] - .1,
-                          open_=closes[-1], volume=100, history=hist)
+                          open=closes[-1], volume=100, history=hist)
 
     def test_mean_window(self):
         from src.strategy_framework.factor import DSLFactor

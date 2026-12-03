@@ -582,8 +582,8 @@ def rolling_metrics(daily_values: list, benchmark_bars: list) -> dict:
 def validate_no_future_data(strategy: Strategy) -> dict:
     """校验策略因子不会引用未来数据。
 
-    架构层面已防护：BarContext 只有 close/high/low/open_/volume（当前 bar）
-    和 _history（过去 bar 列表），无任何 future 属性。此函数做显式断言。
+    架构层面已防护：BarContext 只有 close/high/low/open/volume（当前 bar）
+    和 series 序列窗（过去 bar 列表），无任何 future 属性。此函数做显式断言。
 
     Returns: {"valid": bool, "checks": [...], "warnings": [...]}
     """

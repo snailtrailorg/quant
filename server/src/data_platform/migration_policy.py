@@ -180,6 +180,7 @@ OFFLINE_ATOMIC_FROZEN: frozenset[str] = frozenset({
     "0192_b189_interface_split.py",
     "0194_drop_accounts.py",   # 批189-M8：空表退役（0 行/无消费者），同发布原子
     "0200_b200_series_interface.py",  # 批200：离线原子窗——存量 code 改写+配置列，无重叠窗
+    "0201_b201_open_naming.py",       # 批201：离线原子窗——open_→open 命名统一，无重叠窗
 })
 
 _DECL_RE = re.compile(r"^#\s*EXPAND-CONTRACT:\s*(.*)$")

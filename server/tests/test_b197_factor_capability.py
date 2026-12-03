@@ -13,7 +13,7 @@ from src.strategy_framework.factor import (
 
 
 def _ctx(store, *, price=115.0, ts=datetime(2024, 1, 2)):
-    return BarContext(close=price, high=price, low=price, open_=price, volume=100,
+    return BarContext(close=price, high=price, low=price, open=price, volume=100,
                       history=[], symbol="113001.XSHG", bar_ts=ts, data=store)
 
 

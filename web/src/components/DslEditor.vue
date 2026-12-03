@@ -21,7 +21,6 @@ const FIELDS = [
   { id: 'high', doc: 'dslDoc.f_high' },
   { id: 'low', doc: 'dslDoc.f_low' },
   { id: 'open', doc: 'dslDoc.f_open' },
-  { id: 'open_', doc: 'dslDoc.f_open_' },
   { id: 'volume', doc: 'dslDoc.f_volume' },
 ]
 const FUNCS = [

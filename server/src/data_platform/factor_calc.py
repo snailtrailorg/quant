@@ -83,8 +83,7 @@ class FactorCalcFacade:
                 continue
             vals.append(float(row.get(key) or 0))
         if scope == "self":
-            cur = self._current.get("open", self._current.get("open_", 0)) if field == "open" \
-                else self._current.get(field, 0)
+            cur = self._current.get(field, 0)
             vals = vals[-(n - 1):] + [float(cur or 0)]
         else:
             vals = vals[-n:]

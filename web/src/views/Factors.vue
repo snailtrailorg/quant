@@ -193,7 +193,7 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
     """计算因子值。
 
     ctx 可用属性/方法：
-      ctx.close, ctx.high, ctx.low, ctx.open_, ctx.volume  — 当前 bar 值
+      ctx.close, ctx.high, ctx.low, ctx.open, ctx.volume  — 当前 bar 值
       ctx.series(freq, n) — 历史 bar 列表（纯历史窗，freq 用 ctx.drive_freq）
       ctx.sma(n)  — 简单移动平均
     """

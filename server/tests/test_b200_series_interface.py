@@ -108,7 +108,7 @@ class TestSeriesNeeds:
 
 class TestInternalConsumers:
     def test_sma_degraded_path(self):
-        ctx = BarContext(close=10.0, high=11.0, low=9.0, open_=9.8, volume=1000,
+        ctx = BarContext(close=10.0, high=11.0, low=9.0, open=9.8, volume=1000,
                          history=[{"close": 9.0}])
         assert ctx.sma(20) == pytest.approx(9.5)   # 不足窗降级返回已有均值，不抛错
 
