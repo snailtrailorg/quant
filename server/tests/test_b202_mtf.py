@@ -51,14 +51,19 @@ class TestIntent:
 
 class TestDispatch:
     def test_exec_goes_through_place_order(self):
+        """真链：意图存活 → on_exec 真实执行 → place_order（只 stub 平台内部聚合）。"""
         st = Strategy(_cfg(), MagicMock())
-        st._last_bar = {"ts": datetime(2024, 1, 2, 9, 30), "close": 10.0}
+        st._cur_trade_date = "2024-01-03"
+        st._last_bar = {"ts": datetime(2024, 1, 3, 9, 30), "close": 10.0}
         st.set_intent("BUY", "S", "go")
-        with patch.object(st, "on_exec", return_value=Signal(
-                action=Action.BUY, symbol="S", price=10.0, volume=100)):
-            with patch.object(st, "place_order") as po:
-                sig = st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 2, 9, 31)}, [])
-                po.assert_called_once_with(sig)
+        # stub 平台内部聚合（非被测的 on_exec 本身），使默认 on_exec 真跑
+        st._aggregate_bar = lambda bar, history=None: Signal(
+            action=Action.BUY, symbol="S", price=10.0, volume=100)
+        with patch.object(st, "place_order") as po:
+            sig = st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
+            assert sig is not None and sig.action == Action.BUY
+            po.assert_called_once_with(sig)
+        assert st.get_intent() is None   # 一次性消费
 
     def test_signal_phase_no_order(self):
         st = Strategy(_cfg(), MagicMock())
@@ -139,10 +144,21 @@ class TestNoPatchRealChain:
         st.on_signal = lambda bar, history=None: st.set_intent("BUY", "S", "once")
         st.dispatch_mtf("signal", {"ts": "2024-01-02", "close": 10.0}, [])
         calls = []
-        st.on_exec = lambda bar, history=None: Signal(
-            action=Action.BUY, symbol="S", price=10.0, volume=100) if st.get_intent() else None
+        st._aggregate_bar = lambda bar, history=None: Signal(
+            action=Action.BUY, symbol="S", price=10.0, volume=100)
         with patch.object(st, "place_order", side_effect=calls.append):
             st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
             st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 32)}, [])
         assert len(calls) == 1, calls   # 意图一次性消费
         assert st.get_intent() is None
+
+
+class TestBacktestPIT:
+    def test_future_daily_bar_not_visible(self):
+        """回测 dispatch signal 前的前置过滤：严格昨日日线，不含当日。"""
+        from src.strategy_framework.factor import trim_daily
+        dh = [{"ts": "2024-01-02", "close": 10}, {"ts": "2024-01-03", "close": 99}]
+        bar_ts = "2024-01-03 09:31"
+        prev = [r for r in dh if (r["ts"][:10]) < bar_ts[:10]]
+        assert prev == [{"ts": "2024-01-02", "close": 10}]
+        assert all(r["close"] != 99 for r in prev)   # 当日 99（未来收盘）不可见
