@@ -98,21 +98,21 @@ class TestConfigColumns:
 
 class TestRealChain:
     def test_signal_then_exec_next_day_places_order(self):
-        """端到端：signal(昨日日线) → exec(今日9:31) 必须 place_order 一次（不因 TTL 作废）。"""
+        """真链：signal(昨日日线,默认on_signal写意图) → exec(今日9:31) place_order 一次。"""
         st = Strategy(_cfg(), MagicMock())
+        st._cur_trade_date = "2024-01-03"
         st._daily_history = [{"ts": "2024-01-02", "close": 10.0}]
-        # 覆写 on_signal：模拟日线触发写意图
-        st.on_signal = lambda bar, history=None: st.set_intent("BUY", "S", "test")
-        # signal 事件：昨日日线
+        # stub 平台内部聚合，使默认 on_signal/on_exec 真跑（不替换被测回调本身）
+        st._aggregate_bar = lambda bar, history=None: Signal(
+            action=Action.BUY, symbol="S", price=10.0, volume=100)
         st.dispatch_mtf("signal", {"ts": "2024-01-02", "close": 10.0}, [])
-        assert st.get_intent() is not None
-        assert st.get_intent()["trade_date"] == ""   # 回测 dispatch 未显式设 trade_date
-        # exec 事件：今日 09:31
-        with patch.object(st, "on_exec", return_value=Signal(
-                action=Action.BUY, symbol="S", price=10.0, volume=100)):
-            with patch.object(st, "place_order") as po:
-                st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
-                po.assert_called_once()
+        it = st.get_intent()
+        assert it is not None and it["action"] == "BUY"   # 默认 on_signal 真写了意图
+        assert it["bar_ts"] == datetime(2024, 1, 3, 9, 30)  # 锚当日 09:30
+        with patch.object(st, "place_order") as po:
+            st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
+            po.assert_called_once()
+        assert st.get_intent() is None                       # 一次性消费
 
     def test_set_intent_anchor_same_day_ttl(self):
         """pre_open 锚定当日 09:30：日内超 ttl 作废（防同日重复下单）。"""
@@ -155,10 +155,9 @@ class TestNoPatchRealChain:
 
 class TestBacktestPIT:
     def test_future_daily_bar_not_visible(self):
-        """回测 dispatch signal 前的前置过滤：严格昨日日线，不含当日。"""
+        """用生产 trim_daily（MTF _aggregate_bar 实际调用的函数）断言当日行不可见。"""
         from src.strategy_framework.factor import trim_daily
         dh = [{"ts": "2024-01-02", "close": 10}, {"ts": "2024-01-03", "close": 99}]
-        bar_ts = "2024-01-03 09:31"
-        prev = [r for r in dh if (r["ts"][:10]) < bar_ts[:10]]
-        assert prev == [{"ts": "2024-01-02", "close": 10}]
-        assert all(r["close"] != 99 for r in prev)   # 当日 99（未来收盘）不可见
+        out = trim_daily(dh, "2024-01-03 09:31", 2)
+        assert out == [{"ts": "2024-01-02", "close": 10}]
+        assert all(r["close"] != 99 for r in out)   # 当日 99（未来收盘）不可见
