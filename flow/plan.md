@@ -25,7 +25,7 @@
 
 > **批 175 · 标的主标识归一（2026-11-13 用户「L0-L3 都要做」）**：外部异构后缀只活在 adapter 边界、入平台归一 canonical vt、持久层只存 canonical + `mic_code`。**已收官**（175a/b/c/d 四次上产，prod `alembic_version=0182`、持仓 0 行 `.SSE`）。方案 `flow/方案/标的主标识体系-讨论-20261113.md`（实施后终态）；任务归档 `docs/obsolete/任务归档/批175-标的主标识归一.md`。
 
-> **批 201 · ctx.open_ → ctx.open 命名一致性（2026-12-03 用户裁定）**：删 open/open_ 双别名层，统一 ctx.open；沙箱拦的是裸 Name open（用户漏写 ctx. 的错误自行修正），ctx.open 属性访问不冲突。事实 `flow/任务/批201-事实附录.md`，方案 `flow/方案/批201-open命名一致性-方案.md`。**当前状态：方案已起草，待双盲审，未过门不得编码**。
+> **批 201 · ctx.open_ → ctx.open 命名一致性（2026-12-03 用户裁定）**：删 open/open_ 双别名层，统一 ctx.open；沙箱拦的是裸 Name open（用户漏写 ctx. 的错误自行修正），ctx.open 属性访问不冲突。事实 `flow/任务/批201-事实附录.md`，方案 `flow/方案/批201-open命名一致性-方案.md`。**当前状态：方案经双盲审同判重写（P0 3 项处置：6 构造点/DSL 裸字段迁移/回滚白名单 0200），待复审，未过门不得编码**。
 
 > **批 200 · ctx.series 统一序列接口（2026-12-02 立项）**：把「驱动频次窗」与「日线窗」两个特例字段统一为 `ctx.series(freq, n)`，频率作参数；PIT 收口到严格日界沿，写侧 AST 绑 needs，`ctx.history`/`ctx.daily_history` 保留为兼容窗。事实 `flow/任务/批200-事实附录.md`，方案 `flow/方案/批200-ctx-series统一序列接口-方案.md`。**当前状态：已上产 prod（release `202612030936-d424cdb`，ok=101 failed=0 rescued=0）**——两机装位绿、staging 彩排+真回滚演练绿、prod 强制上产（盘中 force=true）三证全绿、alembic=0200、因子模板 5 个 API 探针通过；步8 观察一交易日无事故后收官。
 
