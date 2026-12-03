@@ -35,7 +35,7 @@
 
 - 新增 alembic 0201（`down_revision="0200"`）：
   - **属性层**：tokenize 定位 `ctx.open_` 的 Attribute 节点（排除字符串/注释），改写为 `ctx.open`。
-  - **词法层**：窗口函数首参 `open_`（裸名 `mean(open_,20)` 与字符串字面量 `mean("open_",20)`）→ `open`，覆盖存量 DSL code 表达式。
+  - **词法层**：用 tokenize 改写 DSL code 中**所有**裸 `open_` Name token（含算术位 `close/open_`、`open_-low`，以及窗口首参 `mean(open_,20)`），以及字符串字面量 `"open_"` → `"open"`；只改 NAME/STRING 节点，不动注释外的无关词。
   - 备份表 `factor_code_backup_0201` 逐字留原文；GUC `quant.allow_template_write='on'` 覆盖只读模板；downgrade 按 name 逐字回填。
 - 首行声明 `phase=offline-atomic`，双盲审后入 `migration_policy.py` 名单。
 - **回滚通道**：wrapper `DOWNGRADE_ALLOWLIST` 加 `0200`（现 `0197 0198`）；michael 两机重装位 + staging 真演练。0201 在 head 时 `downgrade 0201` 为空操作，救火需 `downgrade 0200`。
@@ -80,14 +80,19 @@ from src.strategy_framework.factor import _check_ast_blacklist, validate_dsl_exp
 assert _check_ast_blacklist("x = open('/etc/passwd')") is not None
 assert _check_ast_blacklist("x = ctx.open") is None
 assert validate_dsl_expr("mean(open,20)") == 20
+from src.strategy_framework.factor import DSLFactor, build_bar_ctx
+ctx = build_bar_ctx({"close": 11, "high": 12, "low": 9, "open": 10, "volume": 100, "ts": "t"},
+                    [], drive_freq="bar_daily")
+assert isinstance(DSLFactor("t", "mean(open,20)").compute(ctx), float)
 PY
 
 # ③ 迁移 roundtrip（属性层 + DSL 裸名 + 字符串字面量）
-cd server && bash scripts/test-migration-roundtrip.sh b201
+cd server && bash scripts/test-migration-roundtrip.sh
+# 说明：0201 case（fixture + FROM=0200/TO=0201 + 属性/DSL 裸名/字符串/算术位断言）已挂进脚本主流程调用链
 # 断言：downgrade 0201 后 code 与 factor_code_backup_0201 逐字相等；DSL 样例表达式值不变
 
 # ④ open_ 零残留（排除 open_id/open_only/open_time 等无关词）
-cd /home/bernard/Projects/quant && grep -R "ctx\.open_\|open_=\|mean(open_\|mean(\"open_\"\|{id:'open_'}" server/src web/src docs/manual && exit 1 || echo ZERO_RESIDUE
+cd /home/bernard/Projects/quant && grep -R "ctx\.open_\|open_=\|\bopen_\b\|{id:'open_'}" server/src web/src docs/manual | grep -vE "open_id|open_only|open_time|open_price|open_days|open_only" && exit 1 || echo ZERO_RESIDUE
 ```
 
 全量 pytest 绿只作回归基线，不作完成证据。
