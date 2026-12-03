@@ -27,7 +27,7 @@ strategy_framework/md_gateway.py:466:8
 strategy_framework/md_gateway.py:495:8
 strategy_framework/md_gateway.py:518:8
 strategy_framework/md_gateway.py:524:12
-strategy_runner/hub_worker.py:840:16
+strategy_runner/hub_worker.py:863:16
 strategy_runner/main.py:19:4
 strategy_runner/main.py:346:4
 strategy_runner/main.py:369:4
