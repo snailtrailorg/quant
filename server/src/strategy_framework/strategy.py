@@ -208,6 +208,12 @@ class Strategy:
         self.config = config
         self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
         self.freqs = list(getattr(config, "freqs", None) or [])
+        # 批203：兼容已上产批202 的旧配置（signal_freq/exec_freq → freqs 映射）
+        _legacy_sig = getattr(config, "signal_freq", "") or ""
+        _legacy_exec = getattr(config, "exec_freq", "") or ""
+        if (_legacy_sig or _legacy_exec) and not self.freqs:
+            self.freqs = [f for f in dict.fromkeys([_legacy_exec, _legacy_sig]) if f]
+            logger.info("批202 MTF 旧配置映射为 freqs=%s（策略 %s）", self.freqs, self.id)
         self.subscribes_tick = bool(getattr(config, "subscribes_tick", False))
         self.adapter = adapter
         self.account_id = None   # D2：account 身份（runner 注入；None=读方 fail-closed 不混仓）
@@ -947,7 +953,11 @@ class PythonStrategy(Strategy):
             except SyntaxError as e:
                 raise ValueError(f"Python 策略代码语法错误: {e}")
 
-    def on_bar(self, bar: dict, history: list[dict] | None = None) -> Signal | None:
+    def on_bar(self, bar: dict, history: list[dict] | None = None,
+               *, freq: str | None = None) -> Signal | None:
+        # 批203：多 freq 回调透传 drive_freq（python 模式也支持 freqs）
+        if freq:
+            self._drive_freq = freq
         self._last_bar = dict(bar)   # 批 66c：基类同款驱动 bar 记忆（盲审 A-P2-2：覆写不调 super=python 模式指纹恒 NULL）
         """Python 模式 on_bar：exec 用户代码，调用户 on_bar(ctx)。
 

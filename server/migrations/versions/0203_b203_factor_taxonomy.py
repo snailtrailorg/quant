@@ -11,6 +11,7 @@ Revises: 0202
 from __future__ import annotations
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 from alembic import op
 from sqlalchemy import text
 
@@ -26,7 +27,7 @@ def upgrade() -> None:
     conn.execute(text("RESET quant.allow_template_write"))
     # 2) strategy_config 增列（保留 0202 旧列，兼容期双写）
     op.add_column("strategy_config", sa.Column(
-        "freqs", sa.JSON(), nullable=False, server_default='[]'))
+        "freqs", postgresql.JSONB(), nullable=False, server_default='[]'))
     op.add_column("strategy_config", sa.Column(
         "subscribes_tick", sa.Boolean(), nullable=False, server_default=sa.false()))
     op.create_check_constraint(

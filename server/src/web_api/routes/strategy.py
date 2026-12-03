@@ -68,10 +68,10 @@ def _int_or(v, default: int, lo: int = None, hi: int = None) -> int:
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, backtest_verified FROM strategy_config ORDER BY id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified FROM strategy_config ORDER BY id")
         rows = cur.fetchall()
     return [{"id": r[0], "name": r[1], "type": r[2], "symbol": r[3], "adapter": r[4],
-             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "signal_trigger": r[13], "intent_ttl_min": r[14], "backtest_verified": r[15]} for r in rows]
+             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "signal_trigger": r[13], "intent_ttl_min": r[14], "freqs": r[15], "subscribes_tick": r[16], "backtest_verified": r[17]} for r in rows]
 
 
 @router.delete("/api/strategy/{sid}")
@@ -107,15 +107,17 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO strategy_config (id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
-            "signal_freq, exec_freq, signal_trigger, intent_ttl_min) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick) "
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (req.id, req.name, req.type, req.symbol, req.adapter, req.enabled,
              jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
-             int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240))
+             int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
+             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_1d","bar_daily","bar_minute")]),
+             bool(req.subscribes_tick)))
         conn.commit()
     audit_log(payload["username"], "create_strategy", req.id, json.dumps({"name": req.name}))
     return {"id": req.id, "status": "created"}
@@ -173,7 +175,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         conn.execute(
             "UPDATE strategy_config SET name=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
             "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, signal_freq=%s, exec_freq=%s, "
-            "signal_trigger=%s, intent_ttl_min=%s, updated_at=now() WHERE id=%s",
+            "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, updated_at=now() WHERE id=%s",
             (req.name, req.type, req.symbol, req.adapter, req.enabled,
              jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
@@ -181,7 +183,8 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             sid))
+             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_1d","bar_daily","bar_minute")]),
+             bool(req.subscribes_tick), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
               old_value=json.dumps({"factors": old[0], "aggregator": old[1]}) if old else "",

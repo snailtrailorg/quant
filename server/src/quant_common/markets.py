@@ -68,6 +68,7 @@ KIND_CAP_CLASS: dict[str, str] = {
     "adj_factor": "hist_quote",   # 显式挪类（contract.py 原分组=参考）：随 bar 同步拉取、BAR_COLUMNS 旁挂
     # rt_quote 实时行情（价格·实时：实盘决策）
     "snapshot": "rt_quote", "stream_bar": "rt_quote", "stream_tick": "rt_quote", "depth": "rt_quote",
+    "tick_trade": "rt_quote", "tick_orderbook": "rt_quote",   # 批203
     # trading 交易（操作面）
     "account_query": "trading", "order_stream": "trading", "trade_exec": "trading", "settlement": "trading",
     # ref_data 参考数据（非价格·辅助）

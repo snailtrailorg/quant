@@ -28,6 +28,8 @@ DataKind = Literal[
     "bar_daily", "bar_minute", "bar_1min", "bar_5min", "bar_15min", "bar_30min",
     "bar_1h", "bar_4h", "index_daily", "snapshot",
     "stream_bar", "stream_tick", "depth",
+    # 批203 tick_factor 输入（事件流）
+    "tick_trade", "tick_orderbook",
     # 参考数据（11——D25 加 holder_structure：股权结构族有实现（pool_data 在拉）无登记）
     "static_list", "trade_cal", "index_constituents", "industry_class",
     "fundamental_daily", "financial_stmt", "featured_daily",
@@ -61,6 +63,8 @@ KIND_TEMPORALITY: dict[str, frozenset[str]] = {
     "snapshot":       frozenset({"snapshot"}),
     "stream_bar":     frozenset({"streaming"}),
     "stream_tick":    frozenset({"streaming"}),
+    "tick_trade":     frozenset({"streaming"}),   # 批203
+    "tick_orderbook": frozenset({"streaming"}),
     "depth":          frozenset({"streaming"}),
     "static_list":    frozenset({"historical"}),
     "trade_cal":      frozenset({"historical"}),

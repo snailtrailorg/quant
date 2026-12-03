@@ -3011,10 +3011,11 @@ def strategy_schedule_scan(self):
         try:
             from zoneinfo import ZoneInfo
             now = datetime.now(ZoneInfo(tz_name or "Asia/Shanghai"))
-            itr = croniter(cron_expr, now - timedelta(minutes=2))
+            # croniter.get_prev 返回严格早于 base 的点：以 now 为 base 取上一触发点，
+            # 命中窗口 = now - prev < 扫描间隔（2 分钟容错）。
+            itr = croniter(cron_expr, now)
             prev = itr.get_prev(datetime)
-            # 命中窗口：上一触发点在 (now-2min, now] 且未重复处理
-            if prev <= now and (prev > now - timedelta(minutes=2)):
+            if 0 <= (now - prev).total_seconds() < 120:
                 if last_fire is not None and abs((prev - last_fire.replace(tzinfo=prev.tzinfo)).total_seconds()) < 60:
                     continue
                 r = business_redis(socket_timeout=2, socket_connect_timeout=2)

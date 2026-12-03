@@ -30,7 +30,7 @@ class MultiFreqAggregator:
 
     def __init__(self, freqs=("5min", "15min", "30min", "1H", "4h")):
         self.freqs = tuple(freqs)
-        self._buckets: dict[str, dict] = {}          # freq -> 当前桶
+        self._buckets: dict[tuple, dict] = {}        # (symbol,freq) -> 当前桶
         self._cur_date = None
 
     def on_bar(self, bar: dict) -> dict[str, dict]:
@@ -46,24 +46,26 @@ class MultiFreqAggregator:
         for freq in self.freqs:
             period = PERIOD_MIN[freq]
             key = _bucket_key(ts, period)
-            b = self._buckets.get(freq)
+            sym = bar.get("symbol", "")
+            bk = (sym, freq)
+            b = self._buckets.get(bk)
             if b is None:
-                self._buckets[freq] = self._new_bucket(bar, key, freq)
+                self._buckets[bk] = self._new_bucket(bar, key, freq, sym)
                 continue
             if b["key"] != key:
                 out[freq] = self._finalize(b, freq)
-                self._buckets[freq] = self._new_bucket(bar, key, freq)
+                self._buckets[bk] = self._new_bucket(bar, key, freq, sym)
             else:
                 self._update(b, bar)
         return out
 
     def flush(self) -> dict[str, dict]:
         """强制收尾当前所有桶（收盘/停牌用）。"""
-        return {f: self._finalize(b, f) for f, b in list(self._buckets.items())}
+        return {f: self._finalize(b, f) for (_, f), b in list(self._buckets.items())}
 
     @staticmethod
-    def _new_bucket(bar: dict, key: int, freq: str) -> dict:
-        return {"key": key, "freq": freq, "ts": bar.get("ts"),
+    def _new_bucket(bar: dict, key: int, freq: str, symbol: str = "") -> dict:
+        return {"key": key, "freq": freq, "symbol": symbol, "ts": bar.get("ts"),
                 "open": float(bar.get("open") or 0), "high": float(bar.get("high") or 0),
                 "low": float(bar.get("low") or 0), "close": float(bar.get("close") or 0),
                 "volume": float(bar.get("volume") or 0), "n": 1}

@@ -609,6 +609,12 @@ def run(ctx: dict) -> None:
     ctx["buy_ok"] = lambda: trading.buy_ok_check(frozen, stats, _hub_alive(r, md_code), time.time(),
                                                 in_session=_in_mkt_session())
     # ——— 消息处理（guard 保护，R-BR12；告警走 _alert——notify 自带 1min 同标题去重）———
+    # 批203：每 freq 独立 history 缓冲（按 1min bar 收盘事件分桶，非广播同一份）
+    from src.md_hub.multifreq import MultiFreqAggregator
+    _mf_agg_worker = MultiFreqAggregator(freqs=(
+        "5min", "15min", "30min", "1H", "4h"))   # 输出 freq token（5min/1H…）
+    _freq_hist: dict[str, list[dict]] = {}        # freq token -> 已收盘 bar 列表
+
     @make_guard("hub.on_msg", _alert)
     def handle_msg(fields: dict) -> None:
         # D26 批 66b 同源校验（全市场）：流消息必带本 account_id（payload 契约），跨源 fail-fast 不落地
@@ -708,11 +714,26 @@ def run(ctx: dict) -> None:
         except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
             pass
         try:
-            # 批203 通用多周期：按策略声明的 freqs 分发到单回调（主循环串行）
+            # 批203 通用多周期：按策略声明 freqs 分发，每 freq 用真实聚合 bar + 独立 history
             _freqs = list(getattr(strategy, "freqs", None) or [])
             if _freqs:
-                for f in _freqs:
-                    sig = strategy.dispatch_bar(bar, f, list(history))
+                # 1min 驱动：直接用本 bar + 主 history
+                if any(f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d") for f in _freqs):
+                    for f in _freqs:
+                        if f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d"):
+                            sig = strategy.dispatch_bar(bar, f, list(history))
+                # 更高 freq：1min bar 喂聚合器，仅在该周期收盘时 dispatch 其聚合 bar
+                try:
+                    _closed = _mf_agg_worker.on_bar(bar)
+                except Exception:  # noqa: BLE001
+                    _closed = {}
+                for out_freq, fbar in _closed.items():
+                    ftoken = "bar_1h" if out_freq == "1H" else f"bar_{out_freq}"
+                    if ftoken in _freqs:
+                        _freq_hist.setdefault(ftoken, []).append(fbar)
+                        if len(_freq_hist[ftoken]) > hist_window:
+                            _freq_hist[ftoken].pop(0)
+                        sig = strategy.dispatch_bar(fbar, ftoken, list(_freq_hist[ftoken]))
             else:
                 sig = strategy.on_bar(bar, list(history))
         finally:

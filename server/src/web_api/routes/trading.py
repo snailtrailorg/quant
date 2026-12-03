@@ -135,12 +135,12 @@ def create_live_task(body: dict = Body(...),
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, "
-            "drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, "
+            "drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, "
             "backtest_verified FROM strategy_config WHERE id=%s", (strategy_id,))
         row = cur.fetchone()
     if not row:
         raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
-    if not row[15]:
+    if not row[17]:
         raise ApiError(403, "STRATEGY_NOT_VERIFIED", "策略未通过回测验证，禁止实盘")
 
     sc_params = json.loads(row[9]) if isinstance(row[9], str) else (row[9] or {})
@@ -167,6 +167,7 @@ def create_live_task(body: dict = Body(...),
         "drive_freq": row[10] or "bar_minute",   # 批200：快照固化驱动频率
         "signal_freq": row[11] or "", "exec_freq": row[12] or "",
         "signal_trigger": row[13] or "pre_open", "intent_ttl_min": row[14] or 240,
+        "freqs": row[15] or [], "subscribes_tick": bool(row[16]),
     }
 
     with get_conn() as conn:

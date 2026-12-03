@@ -258,15 +258,22 @@ class BacktestEngine:
             total_closed = 0
             buy_queue = deque()
 
-            # 批203 通用多周期：按 freq 声明分发到单回调（每 freq 一条独立视图）
+            # 批203 通用多周期：每 freq 用真实聚合 bar + 独立 history（非广播）
             _freqs = list(getattr(config, "freqs", None) or [])
+            from src.quant_common.multifreq import MultiFreqAggregator
+            _mf = MultiFreqAggregator(freqs=("5min", "15min", "30min", "1H", "4h"))
+            _fhist: dict[str, list[dict]] = {}
             for i, bar in enumerate(bars):
                 adapter.set_bar(bar)
                 if _freqs:
                     for f in _freqs:
-                        # 编排层已按 f 打包 history（批203 简化：取当前累积历史）；
-                        # PIT 由编排层保证，这里只做按 freq 分发
-                        strategy.dispatch_bar(bar, f, list(history))
+                        if f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d"):
+                            strategy.dispatch_bar(bar, f, list(history))
+                    for of, fbar in _mf.on_bar(bar).items():
+                        ft = "bar_1h" if of == "1H" else f"bar_{of}"
+                        if ft in _freqs:
+                            _fhist.setdefault(ft, []).append(fbar)
+                            strategy.dispatch_bar(fbar, ft, list(_fhist[ft]))
                 else:
                     strategy.on_bar(bar, history=history)
                 # 当前 bar 入历史

@@ -47,6 +47,19 @@ class FactorDataStore:
         """批203：写入 tick 事件流（name 如 tick_trade/tick_orderbook）。"""
         self._tick_events[name] = list(events or [])
 
+    def load_tick_events(self, symbol: str, account_id: int, n: int = 500) -> None:
+        """批203：从 hub 的 tick 事件流装载（实盘预取；name 按事件种类）。"""
+        import json
+        from src.quant_common.redis_client import business_redis
+        try:
+            r = business_redis(socket_timeout=2, socket_connect_timeout=2)
+            raw = r.lrange(f"tick:events:{account_id}:{symbol}", 0, n - 1)
+            events = [json.loads(x) for x in (raw or []) if x]
+            self._tick_events["tick_orderbook"] = list(reversed(events))  # LPUSH 倒序还原
+            self._tick_events["tick_trade"] = list(reversed(events))
+        except Exception as e:  # noqa: BLE001
+            logger.warning("tick 事件装载失败 %s: %s", symbol, e)
+
     def tick_series(self, name: str, n: int) -> list[dict]:
         """批203：取最近 n 条 tick 事件（只读内存副本）。"""
         return list((self._tick_events.get(name) or [])[-n:])

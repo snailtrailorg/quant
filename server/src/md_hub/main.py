@@ -31,7 +31,7 @@ from src.md_hub.parts import (  # 数据面部件（批 2 原样移驻；import 
     _project_symbol,
     _write_latest_tick,
 )
-from src.md_hub.multifreq import MultiFreqAggregator   # 批203：多周期聚合
+from src.quant_common.multifreq import MultiFreqAggregator   # 批203：多周期聚合
 
 logger = logging.getLogger("md_hub")
 
@@ -214,6 +214,17 @@ def main() -> None:
             # 加密接入批：crypto 24/7 恒喂
             counters.on_data(True)
         _write_latest_tick(r, symbol, tick, _lt_fail_ts, account_id)
+        # 批203：tick 事件流供 tick_factor 消费（订单簿/逐笔；有界列表）
+        try:
+            import json as _json
+            _ev = {"ts": tick.datetime.isoformat() if hasattr(tick.datetime, "isoformat") else str(tick.datetime),
+                   "last_price": getattr(tick, "last_price", None),
+                   "bid_vol": getattr(tick, "bid_volume", None),
+                   "ask_vol": getattr(tick, "ask_volume", None)}
+            r.lpush(f"tick:events:{account_id}:{symbol}", _json.dumps(_ev, default=str))
+            r.ltrim(f"tick:events:{account_id}:{symbol}", 0, 4999)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("tick 事件流写入跳过: %s", e)
         if not _in_bar_session(tick.datetime, market):
             # P2 修复批（08-28 双轨四分类②④）：盘前/午休尾/收盘后快照不进聚合器。
             # 位置钉死（盲审 A-P1-2/B-P2-3）：latest_tick/stats/counters 已执行照常，
@@ -235,9 +246,9 @@ def main() -> None:
                 # 批203：从 1min bar 正确聚合多周期（max/min/sum），发布到带 freq 的流键
                 try:
                     for fbar in _mf_agg.on_bar(bar).values():
-                        fbar["symbol"] = bar["symbol"]
-                        fstream = f"hub:bars:{account_id}:{bar['symbol']}:{fbar['freq']}"
-                        r.xadd(fstream, msg_of(fbar, seqs.get(bar["symbol"], 0) + 1),
+                        fsym = fbar.get("symbol") or bar["symbol"]
+                        fstream = f"hub:bars:{account_id}:{fsym}:{fbar['freq']}"
+                        r.xadd(fstream, msg_of(fbar, seqs.get(fsym, 0) + 1),
                                maxlen=_stream_maxlen(market), approximate=True)
                 except Exception as e:  # noqa: BLE001
                     logger.debug("多周期聚合发布跳过: %s", e)

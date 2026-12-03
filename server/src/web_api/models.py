@@ -29,6 +29,9 @@ class StrategyConfig(BaseModel):
     exec_freq: str = ""              # 批202 MTF：执行频率（空=单频）
     signal_trigger: str = "pre_open"
     intent_ttl_min: int = 240
+    # 批203 通用多周期（前端实际写入这两字段）
+    freqs: list = []
+    subscribes_tick: bool = False
 
 class InviteReq(BaseModel):
     email: str

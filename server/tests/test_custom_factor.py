@@ -160,7 +160,7 @@ class TestDslFactorRegister:
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
             ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", 0, "dsl", None, None, False, None),
-            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", 5, "python", None, None, False, None),
+            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", 5, "bar_factor", None, None, False, None),
             ("baddsl", "custom", "d", "oops(", "{}", 0, "dsl", None, None, False, None),
         ]
         with patch("src.data_platform.db.get_conn", return_value=conn):

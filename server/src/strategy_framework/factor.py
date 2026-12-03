@@ -426,7 +426,7 @@ def load_factors_from_db() -> list[str]:
                         "is_custom": True,
                         "needs_history": int(needs_history or 0),
                         "needs": final_needs,   # 多维声明（NULL 列=糖升格结果）
-                        "type": "bar_factor",
+                        "type": ftype,          # 批203：type 与 DB 同源（bar_factor/tick_factor）
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from, "selectable": True,
                     }
