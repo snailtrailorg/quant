@@ -87,7 +87,7 @@ assert isinstance(DSLFactor("t", "mean(open,20)").compute(ctx), float)
 PY
 
 # ③ 迁移 roundtrip（属性层 + DSL 裸名 + 字符串字面量）
-cd server && bash scripts/test-migration-roundtrip.sh
+cd /home/bernard/Projects/quant && bash scripts/test-migration-roundtrip.sh
 # 说明：0201 case（fixture + FROM=0200/TO=0201 + 属性/DSL 裸名/字符串/算术位断言）已挂进脚本主流程调用链
 # 断言：downgrade 0201 后 code 与 factor_code_backup_0201 逐字相等；DSL 样例表达式值不变
 
