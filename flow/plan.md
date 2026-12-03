@@ -25,6 +25,8 @@
 
 > **批 175 · 标的主标识归一（2026-11-13 用户「L0-L3 都要做」）**：外部异构后缀只活在 adapter 边界、入平台归一 canonical vt、持久层只存 canonical + `mic_code`。**已收官**（175a/b/c/d 四次上产，prod `alembic_version=0182`、持仓 0 行 `.SSE`）。方案 `flow/方案/标的主标识体系-讨论-20261113.md`（实施后终态）；任务归档 `docs/obsolete/任务归档/批175-标的主标识归一.md`。
 
+> **批 203 · tick 因子与通用多周期框架（2026-12-03 立项）**：现有因子正名 bar_factor，新增 tick_factor 独立类；替换批202 窄模型（任意freq组合/bar收盘事件/去市场化cron声明/编排层组装/时态拼接数据门面）。事实 `flow/任务/批203-事实附录.md`，方案 `flow/方案/批203-tick因子与多周期框架-方案.md`。**当前状态：方案已起草，待双盲审，未过门不得编码**。
+
 > **批 202 · MTF 多时间框架策略（2026-12-03 立项）**：单策略双驱动（signal_freq 日线决策 + exec_freq 分钟/tick 执行），意图走策略实例态（set_intent/get_intent，TTL 作废），动态订阅复用现有 SubscriptionManager。事实 `flow/任务/批202-事实附录.md`，方案 `flow/方案/批202-MTF多时间框架策略-方案.md`。**当前状态：已上产 prod（release `202612031348-ab0a3f1`，ok=101 failed=0 rescued=0）**——staging 彩排+真回滚演练绿、prod 强制上产（盘中 force=true）三证全绿、alembic=0202；步8 观察一交易日后收官。
 
 > **批 201 · ctx.open_ → ctx.open 命名一致性（2026-12-03 用户裁定）**：删 open/open_ 双别名层，统一 ctx.open；沙箱拦的是裸 Name open（用户漏写 ctx. 的错误自行修正），ctx.open 属性访问不冲突。事实 `flow/任务/批201-事实附录.md`，方案 `flow/方案/批201-open命名一致性-方案.md`。**当前状态：已上产 prod（release `202612031133-a2e1a73`，ok=101 failed=0 rescued=0）**——两机装位绿、staging 彩排+真回滚演练绿（downgrade 0200）、prod 强制上产（盘中 force=true）三证全绿、alembic=0201；步8 观察一交易日后收官。
