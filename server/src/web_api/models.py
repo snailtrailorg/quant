@@ -25,6 +25,10 @@ class StrategyConfig(BaseModel):
     risk: dict = {}
     params: dict = {}
     drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率
+    signal_freq: str = ""            # 批202 MTF：决策频率（空=单频）
+    exec_freq: str = ""              # 批202 MTF：执行频率（空=单频）
+    signal_trigger: str = "pre_open"
+    intent_ttl_min: int = 240
 
 class InviteReq(BaseModel):
     email: str

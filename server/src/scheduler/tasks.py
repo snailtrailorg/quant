@@ -1852,7 +1852,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         cur = conn.execute("SELECT strategy_config_id, params, symbol_params FROM backtest_runs WHERE id=%s", (run_id,))
         rr = cur.fetchone()
         if rr:
-            cur = conn.execute("SELECT factors, aggregator, params, drive_freq FROM strategy_config WHERE id=%s", (rr[0],))
+            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
         r.set(pub_key + ":error", "策略/run 不存在")
@@ -1888,6 +1888,14 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
                       freq=_freq, range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
     frame, _wm = DataBus().get_bars(req)
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows]
+    # 批202 MTF：日线决策另取一段（与驱动 bars 分离；pre_open 只用严格昨日）
+    mtf_daily_bars = []
+    _mtf_signal = (sc[4] if sc and len(sc) > 4 else "") if sc else ""
+    if _mtf_signal == "bar_daily":
+        dreq = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
+                           freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
+        dframe, _ = DataBus().get_bars(dreq)
+        mtf_daily_bars = [dict(zip(BAR_COLUMNS, r)) for r in dframe.rows]
     _merge_run_lineage(run_id, frame)   # 批 62a：血缘合并（never-raise）
 
     # 基准数据（ptrade 批 1）：沪深300 指数日线，对齐回测窗口；缺失降级（α/β 返回 0，不崩回测）
@@ -1912,7 +1920,11 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         factors=json.loads(sc[0]) if sc[0] else [],
         aggregator=json.loads(sc[1]) if sc[1] else {},
         params=merged_params,
-        drive_freq=_drive_freq)
+        drive_freq=_drive_freq,
+        signal_freq=(sc[4] if sc and len(sc) > 4 else "") or "",
+        exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
+        signal_trigger=(sc[6] if sc and len(sc) > 6 else "pre_open") or "pre_open",
+        intent_ttl_min=int((sc[7] if sc and len(sc) > 7 else 0) or 240))
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),
@@ -1929,7 +1941,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         }), ex=3600)
 
     try:
-        result = engine.run(cfg, bars, on_bar_callback=on_bar_cb, benchmark_bars=benchmark_bars)
+        result = engine.run(cfg, bars, on_bar_callback=on_bar_cb, benchmark_bars=benchmark_bars, daily_bars=mtf_daily_bars or None)
         # 链条打磨#15：预检/防未来失败（engine 返回 metrics.error 而非抛异常）→ 置 failed
         # 此前照常 status='done' + 存全 0 指标——预检形同虚设
         _pc_err = (result.metrics or {}).get("error")

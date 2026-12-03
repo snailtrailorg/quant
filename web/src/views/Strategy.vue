@@ -77,6 +77,21 @@
             <el-option label="bar_daily（日线）" value="bar_daily" />
           </el-select>
         </el-form-item>
+        <el-form-item :label="t('strategy.signalFreq')">
+          <el-select v-model="editForm.signal_freq" style="width: 160px">
+            <el-option :label="t('strategy.mtfOff')" value="" />
+            <el-option label="bar_daily（日线决策）" value="bar_daily" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('strategy.execFreq')">
+          <el-select v-model="editForm.exec_freq" style="width: 160px">
+            <el-option :label="t('strategy.mtfOff')" value="" />
+            <el-option label="bar_minute（分钟执行）" value="bar_minute" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('strategy.intentTtl')">
+          <el-input-number v-model="editForm.intent_ttl_min" :min="1" :max="10080" />
+        </el-form-item>
 <el-divider content-position="left">{{ t('strategy.mode') }}</el-divider>
         <el-form-item :label="t('strategy.mode')">
           <el-radio-group v-model="editForm.mode">
@@ -258,6 +273,7 @@ const editForm = ref({
   mode: 'dsl',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
   drive_freq: 'bar_minute',
+  signal_freq: '', exec_freq: '', signal_trigger: 'pre_open', intent_ttl_min: 240,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
   parameterDefs: [],
@@ -315,6 +331,7 @@ const openCreate = () => {
     mode: 'dsl',
     factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
   drive_freq: 'bar_minute',
+  signal_freq: '', exec_freq: '', signal_trigger: 'pre_open', intent_ttl_min: 240,
     pythonCode: DEFAULT_PYTHON_TEMPLATE,
     volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
     parameterDefs: [],
@@ -342,6 +359,8 @@ const openEdit = (row) => {
     needs_daily: row.params?.needs_daily ?? true,
     needs_minute: row.params?.needs_minute ?? false,
     drive_freq: row.drive_freq || 'bar_minute',
+    signal_freq: row.signal_freq || '', exec_freq: row.exec_freq || '',
+    signal_trigger: row.signal_trigger || 'pre_open', intent_ttl_min: row.intent_ttl_min ?? 240,
     isNew: false,
   }
   codeValid.value = null
@@ -418,6 +437,8 @@ const saveEdit = async () => {
       aggregator: editForm.value.aggregator,
       params,
       drive_freq: editForm.value.drive_freq || 'bar_minute',
+      signal_freq: editForm.value.signal_freq || '', exec_freq: editForm.value.exec_freq || '',
+      signal_trigger: 'pre_open', intent_ttl_min: editForm.value.intent_ttl_min ?? 240,
     }
     if (editForm.value.isNew) {
       await createStrategy({ ...payload, id: editForm.value.id, type: 'astock_analysis', adapter: 'xtp', risk: {} })

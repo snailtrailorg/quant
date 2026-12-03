@@ -258,12 +258,35 @@ class BacktestEngine:
             total_closed = 0
             buy_queue = deque()
 
+            # 批202 MTF：日线决策事件（盘前用严格昨日日线）——按交易日切换触发一次
+            _mtf = bool(getattr(config, "signal_freq", "") and getattr(config, "exec_freq", ""))
+            _last_signal_date = None
+            if _mtf:
+                strategy._is_mtf = True
             for i, bar in enumerate(bars):
                 adapter.set_bar(bar)
 
-                # 策略计算（传入历史）——Signal 返回值仅实盘 runner 消费，
-                # 回测经 adapter 副作用下单，不消费返回值
-                strategy.on_bar(bar, history=history)
+                if _mtf:
+                    # 日切：用当前 bar 日期判定；决策只喂严格昨日日线（防前视）
+                    from datetime import date as _date, datetime as _dt
+                    bts = bar.get("ts")
+                    bday = (bts[:10] if isinstance(bts, str) else
+                            bts.strftime("%Y-%m-%d") if hasattr(bts, "strftime") else str(bts)[:10])
+                    if bday != _last_signal_date:
+                        _last_signal_date = bday
+                        strategy._cur_trade_date = bday
+                        # 严格昨日日线窗末根（已收盘）；无则跳过决策
+                        dh = list(strategy._daily_history or [])
+                        prev = [r for r in dh if (r.get("ts")[:10] if isinstance(r.get("ts"), str)
+                                else str(r.get("ts"))[:10]) < bday]
+                        if prev:
+                            strategy.dispatch_mtf("signal", prev[-1], [])
+                    # 执行事件：分钟 bar 驱动 on_exec（内部经 place_order → 回测 monkey-patch）
+                    strategy.dispatch_mtf("exec", bar, list(history))
+                else:
+                    # 策略计算（传入历史）——Signal 返回值仅实盘 runner 消费，
+                    # 回测经 adapter 副作用下单，不消费返回值
+                    strategy.on_bar(bar, history=history)
                 # 当前 bar 入历史
                 history.append(bar)
 

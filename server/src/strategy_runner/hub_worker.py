@@ -708,7 +708,10 @@ def run(ctx: dict) -> None:
         except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
             pass
         try:
-            sig = strategy.on_bar(bar, list(history))
+            if getattr(strategy, "is_mtf", False):
+                sig = strategy.dispatch_mtf("exec", bar, list(history))   # 内部经 place_order
+            else:
+                sig = strategy.on_bar(bar, list(history))
         finally:
             # 批82（P0-2 盲审 P0-A/B）：on_bar 异常也补 history 护后续因子窗口——bar 已接收，
             # 照常推水位+xack（不重放：重放经 classify seq 去重吞掉、且 max_ts 不推会触发缺口误冻结）。

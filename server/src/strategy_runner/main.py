@@ -334,7 +334,8 @@ _TD_BUILDERS = TD_BUILDERS
 
 
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
-                  account_id=None, owner_username=None, is_paper=False, drive_freq=None):
+                  account_id=None, owner_username=None, is_paper=False, drive_freq=None,
+                  signal_freq=None, exec_freq=None, signal_trigger=None, intent_ttl_min=None):
     """ST7 hub 模式 worker（设计 14 v2 §3）：TD-only 接入 + 流消费，SA/SB/SC 机制全复用。
 
     owner_username（批15）：live_task 归属人 → strategy.operator 实例属性 → order["operator"]
@@ -471,7 +472,10 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     adapter.account_id = account_id   # D2：成交/委托日志 per-account 落库（write_trade_log 读此）
     cfg = StrategyConfig(id=sid, name=name, type=s_type, symbol=symbol, adapter=cfg_adapter,
                          enabled=True, factors=factors or [], aggregator=aggregator or {},
-                         params=params or {}, drive_freq=drive_freq)
+                         params=params or {}, drive_freq=drive_freq,
+                         signal_freq=signal_freq or "", exec_freq=exec_freq or "",
+                         signal_trigger=signal_trigger or "pre_open",
+                         intent_ttl_min=int(intent_ttl_min or 240))
     strategy = Strategy.from_config(cfg, adapter)
     # 批15：owner 经实例属性注入（不动构造签名——from_config 调用点含 backtest.py，
     # 改签名会炸回测）；place_order 读 getattr(self, "operator", "")
@@ -729,6 +733,10 @@ def main():
     drive_freq = snapshot.get("drive_freq", "bar_minute")   # 批200
     if drive_freq not in ("bar_minute", "bar_daily"):
         drive_freq = "bar_minute"
+    signal_freq = snapshot.get("signal_freq", "") or ""       # 批202 MTF
+    exec_freq = snapshot.get("exec_freq", "") or ""
+    signal_trigger = snapshot.get("signal_trigger", "pre_open") or "pre_open"
+    intent_ttl_min = snapshot.get("intent_ttl_min", 240)
     factors = snapshot.get("factors", [])
     aggregator = snapshot.get("aggregator", {})
     # params：策略快照的 params（含 mode/python_code）+ 任务级参数覆盖
@@ -763,7 +771,8 @@ def main():
                   factors=factors, aggregator=aggregator, params=params,
                   initial_capital=initial_capital, account_id=account_id,
                   owner_username=owner_username, is_paper=is_paper,
-                  drive_freq=drive_freq)
+                  drive_freq=drive_freq, signal_freq=signal_freq, exec_freq=exec_freq,
+                  signal_trigger=signal_trigger, intent_ttl_min=intent_ttl_min)
     return
 
 

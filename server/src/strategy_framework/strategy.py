@@ -85,6 +85,11 @@ class StrategyConfig:
     risk: dict = field(default_factory=dict)
     params: dict = field(default_factory=dict)
     drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率（按标的可由 symbol_params 覆盖）
+    # 批202 MTF（仅源码策略；单频策略留空走原 on_bar）
+    signal_freq: str = ""            # 决策频率：bar_daily（空=单频策略）
+    exec_freq: str = ""              # 执行频率：bar_minute（空=单频策略）
+    signal_trigger: str = "pre_open"  # 决策触发时点（本批唯一 pre_open）
+    intent_ttl_min: int = 240        # 意图有效期（分钟，交易所时间）
 
 
 # ——— Strategy 基类 ———
@@ -195,12 +200,20 @@ class Strategy:
     _factor_data = None      # 批197：ctx.data 门面（runner/回测注入；层不触数据层）
     calc = None              # 批199：ctx.calc 门面（默认无；build_bar_ctx 从 data 派生）
     _drive_freq = "bar_minute"  # 批200：缺省驱动频率（逐标的由 _resolve_drive_freq 覆盖）
+    # 批202 MTF：意图态（实例属性，进程内跨 bar；重启即丢）
+    _intent: dict | None = None
+    _intent_trade_date: str = ""   # 意图写入时的交易日（日切钩子清用）
 
     def __init__(self, config: StrategyConfig, adapter):
         self.id = config.id
         self.symbol = config.symbol
         self.config = config
         self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
+        self.signal_freq = getattr(config, "signal_freq", "") or ""
+        self.exec_freq = getattr(config, "exec_freq", "") or ""
+        self.signal_trigger = getattr(config, "signal_trigger", "pre_open") or "pre_open"
+        self.intent_ttl_min = int(getattr(config, "intent_ttl_min", 240) or 240)
+        self._is_mtf = bool(self.signal_freq and self.exec_freq)
         self.adapter = adapter
         self.account_id = None   # D2：account 身份（runner 注入；None=读方 fail-closed 不混仓）
         self._factors: list[Factor] = []
@@ -293,6 +306,99 @@ class Strategy:
             sig.order_validity = self._param("order_validity", "DAY")
             self.place_order(sig)
         return sig
+
+    # ——— 批202 MTF：意图态 + 双回调分发 ———
+
+    @property
+    def is_mtf(self) -> bool:
+        """是否多时间框架策略（signal_freq + exec_freq 均配置）。"""
+        return self._is_mtf
+
+    def _intent_bar_ts(self):
+        return (self._last_bar or {}).get("ts")
+
+    def set_intent(self, action: str, symbol: str, reason: str = "") -> None:
+        """写意图（日线回调调）。bar_ts 自动取当前驱动 bar，调用方不传。"""
+        from datetime import datetime as _dt
+        ts = self._intent_bar_ts()
+        if isinstance(ts, str):
+            try:
+                ts = _dt.fromisoformat(ts.replace("Z", "+00:00"))
+            except ValueError:
+                pass
+        self._intent = {"action": action, "symbol": symbol, "reason": reason,
+                        "bar_ts": ts, "trade_date": getattr(self, "_cur_trade_date", "")}
+
+    def get_intent(self) -> dict | None:
+        """读意图（分钟回调调）。"""
+        return self._intent
+
+    def clear_intent(self) -> None:
+        self._intent = None
+
+    def _intent_expired(self, bar_ts) -> bool:
+        """TTL / 跨交易日作废判定（统一 naive 交易所时间）。"""
+        it = self._intent
+        if not it:
+            return False
+        cur_date = getattr(self, "_cur_trade_date", "")
+        if it.get("trade_date") and cur_date and it["trade_date"] != cur_date:
+            return True                              # 日切：强制作废
+        t0, t1 = it.get("bar_ts"), bar_ts
+        if t0 is None or t1 is None:
+            return False
+        if getattr(t0, "tzinfo", None) is not None and getattr(t1, "tzinfo", None) is None:
+            t0 = t0.replace(tzinfo=None)
+        try:
+            from datetime import timedelta as _td
+            return (t1 - t0) > _td(minutes=self.intent_ttl_min)
+        except TypeError:
+            return False
+
+    def on_signal(self, bar: dict, history: list[dict] | None = None):
+        """MTF 日线决策回调。默认走因子聚合（与 on_bar 同构），子类可覆写。"""
+        return self._aggregate_bar(bar, history)
+
+    def on_exec(self, bar: dict, history: list[dict] | None = None):
+        """MTF 分钟执行回调。读意图→择时；返回 Signal，调度器负责 place_order。
+        默认行为：意图未过期时按聚合信号产出（子类覆写做择时）。"""
+        it = self.get_intent()
+        if not it or self._intent_expired(bar.get("ts")):
+            if it:
+                self.clear_intent()
+            return None
+        return self._aggregate_bar(bar, history)
+
+    def _aggregate_bar(self, bar: dict, history: list[dict] | None = None):
+        """on_bar 的因子计算+聚合部分（不含 place_order），供 MTF 两回调共用。"""
+        from src.strategy_framework.factor import build_bar_ctx
+        ctx = build_bar_ctx(bar, history or [], daily_history=self._daily_history,
+                            daily_n=getattr(self, "_daily_n", 0) or 0,
+                            static=self._static, supply_degraded=self._supply_degraded,
+                            data=self._factor_data, calc=self.calc, drive_freq=self._drive_freq)
+        fv = self.compute_factors(ctx)
+        sig = self._aggregator.aggregate(fv)
+        sig.symbol = self.symbol
+        sig.price = sig.price or ctx.close
+        sig.volume = self._resolve_volume(sig, ctx.close)
+        sig.price_type = self._param("price_type", "LIMIT")
+        sig.order_validity = self._param("order_validity", "DAY")
+        return sig
+
+    def dispatch_mtf(self, phase: str, bar: dict, history: list[dict] | None = None):
+        """MTF 调度入口：on_signal→只决策；on_exec→返回 Signal 经 place_order。
+        phase: 'signal' | 'exec'。
+        """
+        if phase == "signal":
+            self._last_bar = dict(bar)
+            return self.on_signal(bar, history)
+        if phase == "exec":
+            self._last_bar = dict(bar)
+            sig = self.on_exec(bar, history)
+            if sig is not None and sig.action != Action.HOLD:
+                self.place_order(sig)            # 唯一发单咽喉（风控/WAL/td_exec）
+            return sig
+        raise ValueError(f"未知 MTF phase: {phase}")
 
     def on_tick(self, tick: dict) -> None:
         """收到 Tick → 实时处理。"""
