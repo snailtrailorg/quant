@@ -147,3 +147,19 @@ class TestReviewFixes:
         store.load_tick_events("TESTSYM", "testacct", 10)
         assert store.tick_series("tick_orderbook", 10)[0]["bid_vol"] == 100
         r.delete(key)
+
+
+class TestDayEndBucket:
+    def test_cross_day_flush_not_dropped(self):
+        """跨日：上一日尾桶入队（不丢），且新日首根不被当收盘桶。"""
+        from src.quant_common.multifreq import MultiFreqAggregator
+        agg = MultiFreqAggregator(freqs=("5min",))
+        agg.on_bar({"ts": "2024-01-02 14:58:00", "symbol": "A",
+                    "open": 10, "high": 11, "low": 9, "close": 10, "volume": 100})
+        # 新日首根：触发跨日
+        out = agg.on_bar({"ts": "2024-01-03 09:31:00", "symbol": "A",
+                          "open": 20, "high": 21, "low": 19, "close": 20, "volume": 200})
+        assert "5min" not in out                       # 新日首根不冒充收盘桶
+        tail = agg.pop_day_end()
+        assert len(tail) == 1 and tail[0][1] == "5min"  # 上一日尾桶不丢
+        assert tail[0][2]["close"] == 10

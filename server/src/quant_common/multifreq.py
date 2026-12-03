@@ -32,6 +32,7 @@ class MultiFreqAggregator:
         self.freqs = tuple(freqs)
         self._buckets: dict[tuple, dict] = {}        # (symbol,freq) -> 当前桶
         self._cur_date = None
+        self._day_end_bars: list[tuple[str, str, dict]] = []  # 跨日尾桶（待调用方取）
 
     def on_bar(self, bar: dict) -> dict[str, dict]:
         """喂一根 1min bar；返回 {freq: 已收盘 bar}（本根触发收盘的 freq）。"""
@@ -41,6 +42,9 @@ class MultiFreqAggregator:
         if self._cur_date is None:
             self._cur_date = d
         elif d != self._cur_date:
+            # 跨日：先把上一日所有未收盘尾桶收口入队（不丢弃），再 clear
+            for (sym, freq), b in list(self._buckets.items()):
+                self._day_end_bars.append((sym, freq, self._finalize(b, freq)))
             self._buckets.clear()
             self._cur_date = d
         for freq in self.freqs:
@@ -57,6 +61,12 @@ class MultiFreqAggregator:
                 self._buckets[bk] = self._new_bucket(bar, key, freq, sym)
             else:
                 self._update(b, bar)
+        return out
+
+    def pop_day_end(self) -> list[tuple[str, str, dict]]:
+        """取走跨日尾桶（调用方每根 bar 后取一次并 dispatch）。"""
+        out = self._day_end_bars
+        self._day_end_bars = []
         return out
 
     def flush(self) -> list[tuple[str, str, dict]]:

@@ -274,6 +274,11 @@ class BacktestEngine:
                         if ft in _freqs:
                             _fhist.setdefault(ft, []).append(fbar)
                             strategy.dispatch_bar(fbar, ft, list(_fhist[ft]))
+                    for _sf, _ff, _fb in _mf.pop_day_end():
+                        _ft = "bar_1h" if _ff == "1H" else f"bar_{_ff}"
+                        if _ft in _freqs:
+                            _fhist.setdefault(_ft, []).append(_fb)
+                            strategy.dispatch_bar(_fb, _ft, list(_fhist[_ft]))
                 else:
                     strategy.on_bar(bar, history=history)
                 # 当前 bar 入历史

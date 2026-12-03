@@ -734,6 +734,12 @@ def run(ctx: dict) -> None:
                         if len(_freq_hist[ftoken]) > hist_window:
                             _freq_hist[ftoken].pop(0)
                         sig = strategy.dispatch_bar(fbar, ftoken, list(_freq_hist[ftoken]))
+                # 跨日尾桶：上一日最后一根多周期 bar 不丢
+                for fsym, ffreq, fbar in _mf_agg_worker.pop_day_end():
+                    ft = "bar_1h" if ffreq == "1H" else f"bar_{ffreq}"
+                    if ft in _freqs:
+                        _freq_hist.setdefault(ft, []).append(fbar)
+                        sig = strategy.dispatch_bar(fbar, ft, list(_freq_hist[ft]))
             else:
                 sig = strategy.on_bar(bar, list(history))
         finally:
@@ -1061,14 +1067,6 @@ def run(ctx: dict) -> None:
             if not ts:
                 return
             bar_day = ts[:10] if isinstance(ts, str) else ts.strftime("%Y-%m-%d")
-            # 批203：跨日/日切前 flush 多周期尾桶并 dispatch（独立于 needs 守卫）
-            if getattr(strategy, "_mf_last_day", None) not in (None, bar_day):
-                for fsym, ffreq, fbar in _mf_agg_worker.flush():
-                    ft = "bar_1h" if ffreq == "1H" else f"bar_{ffreq}"
-                    if ft in (getattr(strategy, "freqs", None) or []):
-                        _fhist.setdefault(ft, []).append(fbar)
-                        strategy.dispatch_bar(fbar, ft, list(_fhist[ft]))
-            strategy._mf_last_day = bar_day
             need_n = int(getattr(strategy, "_daily_n", 0) or 0)
             if need_n <= 0:
                 return                      # 无声明=零动作
