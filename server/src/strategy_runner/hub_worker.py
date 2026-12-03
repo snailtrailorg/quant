@@ -1032,14 +1032,25 @@ def run(ctx: dict) -> None:
         终身无日线；改为 dh 空也尝试补（有 needs 声明时）。
         """
         try:
-            need_n = int(getattr(strategy, "_daily_n", 0) or 0)
-            if need_n <= 0:
-                return                      # 无声明=零动作
             lb = getattr(strategy, "_last_bar", None) or {}
             ts = lb.get("ts")
             if not ts:
                 return
             bar_day = ts[:10] if isinstance(ts, str) else ts.strftime("%Y-%m-%d")
+            # 批202 MTF：日界首次触发 on_signal（独立于 needs 守卫——MTF 不声明 bar_daily 也要决策）
+            if getattr(strategy, "is_mtf", False):
+                if getattr(strategy, "_mtf_signal_day", None) != bar_day:
+                    strategy._mtf_signal_day = bar_day
+                    strategy._cur_trade_date = bar_day
+                    strategy.clear_intent()                    # 日切清旧意图
+                    dh = list(getattr(strategy, "_daily_history", None) or [])
+                    from src.strategy_framework.factor import _daily_ts_key
+                    prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
+                    if prev:
+                        strategy.dispatch_mtf("signal", prev[-1], [])
+            need_n = int(getattr(strategy, "_daily_n", 0) or 0)
+            if need_n <= 0:
+                return                      # 无声明=零动作
             if getattr(strategy, "_daily_rolled_day", None) == bar_day:
                 return                      # 今日已滚（去重）
             dh = getattr(strategy, "_daily_history", None) or []

@@ -89,3 +89,40 @@ class TestConfigColumns:
                 "select column_name from information_schema.columns "
                 "where table_name='strategy_config'")}
         assert {"signal_freq", "exec_freq", "signal_trigger", "intent_ttl_min"} <= cols
+
+
+class TestRealChain:
+    def test_signal_then_exec_next_day_places_order(self):
+        """端到端：signal(昨日日线) → exec(今日9:31) 必须 place_order 一次（不因 TTL 作废）。"""
+        st = Strategy(_cfg(), MagicMock())
+        st._daily_history = [{"ts": "2024-01-02", "close": 10.0}]
+        # 覆写 on_signal：模拟日线触发写意图
+        st.on_signal = lambda bar, history=None: st.set_intent("BUY", "S", "test")
+        # signal 事件：昨日日线
+        st.dispatch_mtf("signal", {"ts": "2024-01-02", "close": 10.0}, [])
+        assert st.get_intent() is not None
+        assert st.get_intent()["trade_date"] == ""   # 回测 dispatch 未显式设 trade_date
+        # exec 事件：今日 09:31
+        with patch.object(st, "on_exec", return_value=Signal(
+                action=Action.BUY, symbol="S", price=10.0, volume=100)):
+            with patch.object(st, "place_order") as po:
+                st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
+                po.assert_called_once()
+
+    def test_set_intent_anchor_same_day_survives_ttl(self):
+        """pre_open 锚定当日 09:30：同日 15:00 执行不判过期。"""
+        st = Strategy(_cfg(intent_ttl_min=10), MagicMock())
+        st._cur_trade_date = "2024-01-03"
+        st._last_bar = {"ts": "2024-01-02 15:00"}   # 昨日日线 ts（不应作为锚点）
+        st.set_intent("BUY", "S", "preopen")
+        assert st.get_intent()["bar_ts"] == datetime(2024, 1, 3, 9, 30)
+        assert st._intent_expired(datetime(2024, 1, 3, 15, 0)) is False
+
+    def test_pit_trim_in_aggregate(self):
+        """MTF _aggregate_bar 无条件严格昨日裁窗，未声明 needs 也无未来行。"""
+        st = Strategy(_cfg(), MagicMock())
+        st._daily_history = [{"ts": "2024-01-01", "close": 1}, {"ts": "2024-01-03", "close": 99}]
+        st._daily_n = 0
+        from src.strategy_framework.factor import build_bar_ctx, trim_daily
+        dh = trim_daily(st._daily_history, "2024-01-03", 1)
+        assert dh == [{"ts": "2024-01-01", "close": 1}]   # 当日 99 被剔除

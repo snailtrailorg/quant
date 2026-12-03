@@ -317,17 +317,34 @@ class Strategy:
     def _intent_bar_ts(self):
         return (self._last_bar or {}).get("ts")
 
-    def set_intent(self, action: str, symbol: str, reason: str = "") -> None:
-        """写意图（日线回调调）。bar_ts 自动取当前驱动 bar，调用方不传。"""
+    def _norm_bar_ts(self, ts):
+        """bar ts 归一为 naive datetime（实盘 ISO 串 / 回测 datetime 统一）。"""
         from datetime import datetime as _dt
-        ts = self._intent_bar_ts()
+        if isinstance(ts, _dt):
+            return ts.replace(tzinfo=None) if ts.tzinfo else ts
         if isinstance(ts, str):
             try:
-                ts = _dt.fromisoformat(ts.replace("Z", "+00:00"))
+                d = _dt.fromisoformat(ts.replace("Z", "+00:00"))
+                return d.replace(tzinfo=None) if d.tzinfo else d
             except ValueError:
-                pass
+                return None
+        return None
+
+    def set_intent(self, action: str, symbol: str, reason: str = "") -> None:
+        """写意图（日线回调调）。pre_open 语义下时效锚定当日 09:30，不用昨日日线 ts。"""
+        from datetime import datetime as _dt
+        trade_date = getattr(self, "_cur_trade_date", "")
+        if trade_date:
+            try:
+                anchor = _dt.fromisoformat(trade_date + "T09:30:00")
+            except ValueError:
+                anchor = None
+        else:
+            anchor = None
+        if anchor is None:
+            anchor = self._norm_bar_ts(self._intent_bar_ts()) or _dt.now()
         self._intent = {"action": action, "symbol": symbol, "reason": reason,
-                        "bar_ts": ts, "trade_date": getattr(self, "_cur_trade_date", "")}
+                        "bar_ts": anchor, "trade_date": trade_date}
 
     def get_intent(self) -> dict | None:
         """读意图（分钟回调调）。"""
@@ -344,20 +361,22 @@ class Strategy:
         cur_date = getattr(self, "_cur_trade_date", "")
         if it.get("trade_date") and cur_date and it["trade_date"] != cur_date:
             return True                              # 日切：强制作废
-        t0, t1 = it.get("bar_ts"), bar_ts
+        # 同交易日：意图锚在当日 09:30，靠日切作废；TTL 仅跨日场景兜底
+        if it.get("trade_date") and it["trade_date"] == cur_date:
+            return False
+        t0, t1 = self._norm_bar_ts(it.get("bar_ts")), self._norm_bar_ts(bar_ts)
         if t0 is None or t1 is None:
             return False
-        if getattr(t0, "tzinfo", None) is not None and getattr(t1, "tzinfo", None) is None:
-            t0 = t0.replace(tzinfo=None)
-        try:
-            from datetime import timedelta as _td
-            return (t1 - t0) > _td(minutes=self.intent_ttl_min)
-        except TypeError:
-            return False
+        from datetime import timedelta as _td
+        return (t1 - t0) > _td(minutes=self.intent_ttl_min)
 
     def on_signal(self, bar: dict, history: list[dict] | None = None):
-        """MTF 日线决策回调。默认走因子聚合（与 on_bar 同构），子类可覆写。"""
-        return self._aggregate_bar(bar, history)
+        """MTF 日线决策回调。默认：因子聚合出 BUY/SELL 则写意图。子类可覆写。"""
+        sig = self._aggregate_bar(bar, history)
+        if sig is not None and sig.action in (Action.BUY, Action.SELL):
+            self.set_intent(sig.action.name, self.symbol,
+                            reason=f"聚合信号 score={sig.score:.3f}")
+        return sig
 
     def on_exec(self, bar: dict, history: list[dict] | None = None):
         """MTF 分钟执行回调。读意图→择时；返回 Signal，调度器负责 place_order。
@@ -371,8 +390,13 @@ class Strategy:
 
     def _aggregate_bar(self, bar: dict, history: list[dict] | None = None):
         """on_bar 的因子计算+聚合部分（不含 place_order），供 MTF 两回调共用。"""
-        from src.strategy_framework.factor import build_bar_ctx
-        ctx = build_bar_ctx(bar, history or [], daily_history=self._daily_history,
+        from src.strategy_framework.factor import build_bar_ctx, trim_daily
+        # 批202 MTF PIT：无条件按 bar_ts 严格昨日裁窗（不依赖 needs/daily_n，
+        # 防未声明 bar_daily 时整段日线含未来行进入决策）
+        dh = self._daily_history
+        if self._is_mtf and dh:
+            dh = trim_daily(dh, bar.get("ts"), max(int(getattr(self, "_daily_n", 0) or 0), 1))
+        ctx = build_bar_ctx(bar, history or [], daily_history=dh,
                             daily_n=getattr(self, "_daily_n", 0) or 0,
                             static=self._static, supply_degraded=self._supply_degraded,
                             data=self._factor_data, calc=self.calc, drive_freq=self._drive_freq)
