@@ -109,14 +109,16 @@ class TestRealChain:
                 st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
                 po.assert_called_once()
 
-    def test_set_intent_anchor_same_day_survives_ttl(self):
-        """pre_open 锚定当日 09:30：同日 15:00 执行不判过期。"""
-        st = Strategy(_cfg(intent_ttl_min=10), MagicMock())
+    def test_set_intent_anchor_same_day_ttl(self):
+        """pre_open 锚定当日 09:30：日内超 ttl 作废（防同日重复下单）。"""
+        st = Strategy(_cfg(intent_ttl_min=400), MagicMock())
         st._cur_trade_date = "2024-01-03"
         st._last_bar = {"ts": "2024-01-02 15:00"}   # 昨日日线 ts（不应作为锚点）
         st.set_intent("BUY", "S", "preopen")
         assert st.get_intent()["bar_ts"] == datetime(2024, 1, 3, 9, 30)
-        assert st._intent_expired(datetime(2024, 1, 3, 15, 0)) is False
+        assert st._intent_expired(datetime(2024, 1, 3, 15, 0)) is False   # 5.5h < 400min
+        st.intent_ttl_min = 10
+        assert st._intent_expired(datetime(2024, 1, 3, 10, 0)) is True    # 30min > 10min
 
     def test_pit_trim_in_aggregate(self):
         """MTF _aggregate_bar 无条件严格昨日裁窗，未声明 needs 也无未来行。"""
@@ -126,3 +128,21 @@ class TestRealChain:
         from src.strategy_framework.factor import build_bar_ctx, trim_daily
         dh = trim_daily(st._daily_history, "2024-01-03", 1)
         assert dh == [{"ts": "2024-01-01", "close": 1}]   # 当日 99 被剔除
+
+
+class TestNoPatchRealChain:
+    def test_exec_consumes_intent_once(self):
+        """真链：dispatch signal→exec 下单后意图被消费，第二根 bar 不再下单。"""
+        st = Strategy(_cfg(), MagicMock())
+        st._cur_trade_date = "2024-01-03"
+        st._daily_history = [{"ts": "2024-01-02", "close": 10.0}]
+        st.on_signal = lambda bar, history=None: st.set_intent("BUY", "S", "once")
+        st.dispatch_mtf("signal", {"ts": "2024-01-02", "close": 10.0}, [])
+        calls = []
+        st.on_exec = lambda bar, history=None: Signal(
+            action=Action.BUY, symbol="S", price=10.0, volume=100) if st.get_intent() else None
+        with patch.object(st, "place_order", side_effect=calls.append):
+            st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 31)}, [])
+            st.dispatch_mtf("exec", {"close": 10.0, "ts": datetime(2024, 1, 3, 9, 32)}, [])
+        assert len(calls) == 1, calls   # 意图一次性消费
+        assert st.get_intent() is None

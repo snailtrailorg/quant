@@ -709,6 +709,29 @@ def run(ctx: dict) -> None:
             pass
         try:
             if getattr(strategy, "is_mtf", False):
+                # 批202 MTF：日切钩子必须**早于** exec bar（否则首根 bar 用昨日意图下单）
+                bts = bar.get("ts")
+                bar_day = (bts[:10] if isinstance(bts, str) else
+                           bts.strftime("%Y-%m-%d") if hasattr(bts, "strftime") else str(bts)[:10])
+                if getattr(strategy, "_mtf_signal_day", None) != bar_day:
+                    strategy._mtf_signal_day = bar_day
+                    strategy._cur_trade_date = bar_day
+                    strategy.clear_intent()                  # 日切清昨意图
+                    dh = list(getattr(strategy, "_daily_history", None) or [])
+                    from src.strategy_framework.factor import _daily_ts_key
+                    prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
+                    if not prev:                             # 空窗补数（不依赖 needs 声明）
+                        try:
+                            from src.strategy_runner.main import _warmup_daily
+                            fresh = _warmup_daily(strategy.symbol, 100)
+                            if fresh:
+                                strategy._daily_history = fresh
+                                dh = fresh
+                                prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
+                        except Exception as e:  # noqa: BLE001
+                            logger.warning("MTF 日线决策补数失败: %s", e)
+                    if prev:
+                        strategy.dispatch_mtf("signal", prev[-1], [])
                 sig = strategy.dispatch_mtf("exec", bar, list(history))   # 内部经 place_order
             else:
                 sig = strategy.on_bar(bar, list(history))
@@ -1037,17 +1060,6 @@ def run(ctx: dict) -> None:
             if not ts:
                 return
             bar_day = ts[:10] if isinstance(ts, str) else ts.strftime("%Y-%m-%d")
-            # 批202 MTF：日界首次触发 on_signal（独立于 needs 守卫——MTF 不声明 bar_daily 也要决策）
-            if getattr(strategy, "is_mtf", False):
-                if getattr(strategy, "_mtf_signal_day", None) != bar_day:
-                    strategy._mtf_signal_day = bar_day
-                    strategy._cur_trade_date = bar_day
-                    strategy.clear_intent()                    # 日切清旧意图
-                    dh = list(getattr(strategy, "_daily_history", None) or [])
-                    from src.strategy_framework.factor import _daily_ts_key
-                    prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
-                    if prev:
-                        strategy.dispatch_mtf("signal", prev[-1], [])
             need_n = int(getattr(strategy, "_daily_n", 0) or 0)
             if need_n <= 0:
                 return                      # 无声明=零动作

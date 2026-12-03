@@ -361,9 +361,7 @@ class Strategy:
         cur_date = getattr(self, "_cur_trade_date", "")
         if it.get("trade_date") and cur_date and it["trade_date"] != cur_date:
             return True                              # 日切：强制作废
-        # 同交易日：意图锚在当日 09:30，靠日切作废；TTL 仅跨日场景兜底
-        if it.get("trade_date") and it["trade_date"] == cur_date:
-            return False
+        # 意图锚定当日 09:30（pre_open）；日内超过 ttl 作废，防每分钟重复下单
         t0, t1 = self._norm_bar_ts(it.get("bar_ts")), self._norm_bar_ts(bar_ts)
         if t0 is None or t1 is None:
             return False
@@ -421,6 +419,7 @@ class Strategy:
             sig = self.on_exec(bar, history)
             if sig is not None and sig.action != Action.HOLD:
                 self.place_order(sig)            # 唯一发单咽喉（风控/WAL/td_exec）
+                self.clear_intent()              # 一次性消费：防同日每分钟重复下单
             return sig
         raise ValueError(f"未知 MTF phase: {phase}")
 
