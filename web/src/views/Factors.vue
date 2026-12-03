@@ -66,8 +66,9 @@
       <el-form :model="form" label-width="100px" v-loading="saving">
         <el-form-item :label="t('factors.factorType')">
           <el-radio-group v-model="form.ftype" :disabled="isEditing">
-            <el-radio value="python">{{ t('factors.typePython') }}</el-radio>
+            <el-radio value="bar_factor">{{ t('factors.typePython') }}</el-radio>
             <el-radio value="dsl">{{ t('factors.typeDsl') }}</el-radio>
+            <el-radio value="tick_factor">{{ t('factors.typeTick') }}</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item :label="t('factors.factorName')">
@@ -218,7 +219,7 @@ const load = async () => {
 const openCreate = () => {
   isEditing.value = false
   editingRow.value = null
-  form.value = { name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, ftype: 'python' }
+  form.value = { name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, ftype: 'bar_factor' }
   codeValid.value = null
   codeError.value = ''
   dialogVisible.value = true

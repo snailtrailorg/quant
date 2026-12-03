@@ -24,7 +24,9 @@ from typing import Literal, TypedDict
 
 DataKind = Literal[
     # 行情（7）
-    "bar_daily", "bar_minute", "index_daily", "snapshot",
+    # 批203 频率族（对应已有 bar_* 表；bar_minute/bar_daily 保留别名）
+    "bar_daily", "bar_minute", "bar_1min", "bar_5min", "bar_15min", "bar_30min",
+    "bar_1h", "bar_4h", "index_daily", "snapshot",
     "stream_bar", "stream_tick", "depth",
     # 参考数据（11——D25 加 holder_structure：股权结构族有实现（pool_data 在拉）无登记）
     "static_list", "trade_cal", "index_constituents", "industry_class",
@@ -49,6 +51,13 @@ KIND_TEMPORALITY: dict[str, frozenset[str]] = {
     "bar_daily":      frozenset({"historical"}),
     "index_daily":    frozenset({"historical"}),
     "bar_minute":     frozenset({"historical", "streaming"}),   # hybrid：盘中流生成、盘后权威回补（28 §8.4）
+    # 批203 分钟族 hybrid、日线族 historical（与 bar_minute/bar_daily 同语义）
+    "bar_1min":       frozenset({"historical", "streaming"}),
+    "bar_5min":       frozenset({"historical", "streaming"}),
+    "bar_15min":      frozenset({"historical", "streaming"}),
+    "bar_30min":      frozenset({"historical", "streaming"}),
+    "bar_1h":         frozenset({"historical", "streaming"}),
+    "bar_4h":         frozenset({"historical", "streaming"}),
     "snapshot":       frozenset({"snapshot"}),
     "stream_bar":     frozenset({"streaming"}),
     "stream_tick":    frozenset({"streaming"}),
@@ -198,6 +207,7 @@ class Subscription:
     account_id: int
     from_watermark: datetime | None = None
     consumer_tag: str = "default"
+    freq: str = ""      # 批203：多周期流键维度（空=默认驱动频率）
 
 
 Watermark = datetime  # 语义别名：查询窗内最新连续无缺 ts（非最大 ts——中间可能有洞）；分钟级=单交易日窗口内连续（跨日需交易日历，databus 挂账 market_hours），日线=最大 ts

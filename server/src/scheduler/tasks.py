@@ -2983,3 +2983,49 @@ def data_pollution_scan(self):
     return {"status": "ok", "stock_null": stock_null, "fund_null": fund_null,
             "cb_null": cb_null, "unknown_null": unknown_null,
             "prev_stock_null": prev, "warned": warned}
+
+
+@app.task(name="src.scheduler.tasks.strategy_schedule_scan", bind=True, max_retries=0)
+def strategy_schedule_scan(self):
+    """批203：扫描 strategy_schedule 的 cron 声明，命中时写 sched:event:{tid}。
+
+    Celery beat 只提供每分钟扫描节奏；精确 cron 匹配由 croniter 在任务内做
+    （tz 来自配置行）。worker 的 schedule-poll 钩子 GETDEL 消费并在主循环执行回调。
+    """
+    from datetime import datetime, timedelta
+    from croniter import croniter
+    from src.data_platform.db import get_conn
+    from src.quant_common.redis_client import business_redis
+    fired = []
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, strategy_id, tid, cron, tz, callback, last_fire "
+                "FROM strategy_schedule WHERE enabled=true").fetchall()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("strategy_schedule_scan 读配置失败: %s", e)
+        return {"fired": [], "error": str(e)}
+    for sid, strategy_id, tid, cron_expr, tz_name, callback, last_fire in rows:
+        if not tid or not cron_expr:
+            continue
+        try:
+            from zoneinfo import ZoneInfo
+            now = datetime.now(ZoneInfo(tz_name or "Asia/Shanghai"))
+            itr = croniter(cron_expr, now - timedelta(minutes=2))
+            prev = itr.get_prev(datetime)
+            # 命中窗口：上一触发点在 (now-2min, now] 且未重复处理
+            if prev <= now and (prev > now - timedelta(minutes=2)):
+                if last_fire is not None and abs((prev - last_fire.replace(tzinfo=prev.tzinfo)).total_seconds()) < 60:
+                    continue
+                r = business_redis(socket_timeout=2, socket_connect_timeout=2)
+                r.set(f"sched:event:{tid}", json.dumps({
+                    "id": sid, "strategy_id": strategy_id, "tid": tid,
+                    "callback": callback, "cron": cron_expr, "ts": prev.isoformat(),
+                }), ex=600)
+                with get_conn() as conn:
+                    conn.execute("UPDATE strategy_schedule SET last_fire=%s WHERE id=%s",
+                                 (prev, sid)); conn.commit()
+                fired.append(tid)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("strategy_schedule_scan 行 %s 跳过: %s", sid, e)
+    return {"fired": fired, "n": len(fired)}

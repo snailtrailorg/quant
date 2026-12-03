@@ -62,6 +62,9 @@ CAP_CLASS_LABELS: dict[str, str] = {
 KIND_CAP_CLASS: dict[str, str] = {
     # hist_quote 历史行情（价格·批量：回测/因子/选股）
     "bar_daily": "hist_quote", "bar_minute": "hist_quote", "index_daily": "hist_quote",
+    # 批203 频率族（同 hist_quote 类）
+    "bar_1min": "hist_quote", "bar_5min": "hist_quote", "bar_15min": "hist_quote",
+    "bar_30min": "hist_quote", "bar_1h": "hist_quote", "bar_4h": "hist_quote",
     "adj_factor": "hist_quote",   # 显式挪类（contract.py 原分组=参考）：随 bar 同步拉取、BAR_COLUMNS 旁挂
     # rt_quote 实时行情（价格·实时：实盘决策）
     "snapshot": "rt_quote", "stream_bar": "rt_quote", "stream_tick": "rt_quote", "depth": "rt_quote",

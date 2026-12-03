@@ -37,9 +37,23 @@ class FactorDataStore:
         self._own = list(own_daily or [])
         self._own_minute = list(own_minute or [])   # 批200：分钟槽（on_bar 分钟窗）
         self._underlying = list(underlying_daily or [])
+        self._by_freq: dict[str, list[dict]] = {}    # 批203：按 freq 索引的序列视图
+        self._tick_events: dict[str, list[dict]] = {}  # 批203：tick 事件流（name -> events）
         self.bar_ts = bar_ts
         self.degraded = bool(degraded)
         self._calc = None          # 批199：memoized 计算门面，恒等
+
+    def set_tick_events(self, name: str, events: list[dict] | None) -> None:
+        """批203：写入 tick 事件流（name 如 tick_trade/tick_orderbook）。"""
+        self._tick_events[name] = list(events or [])
+
+    def tick_series(self, name: str, n: int) -> list[dict]:
+        """批203：取最近 n 条 tick 事件（只读内存副本）。"""
+        return list((self._tick_events.get(name) or [])[-n:])
+
+    def set_freq_rows(self, freq: str, rows: list[dict] | None) -> None:
+        """批203：写入某 freq 的序列视图（编排层/预取调用）。"""
+        self._by_freq[freq] = list(rows or [])
 
     @property
     def calc(self):

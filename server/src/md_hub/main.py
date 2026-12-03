@@ -31,6 +31,7 @@ from src.md_hub.parts import (  # 数据面部件（批 2 原样移驻；import 
     _project_symbol,
     _write_latest_tick,
 )
+from src.md_hub.multifreq import MultiFreqAggregator   # 批203：多周期聚合
 
 logger = logging.getLogger("md_hub")
 
@@ -193,6 +194,7 @@ def main() -> None:
     from src.strategy_framework.runtime.subs import SubscriptionManager
 
     agg = MinuteAggregator()
+    _mf_agg = MultiFreqAggregator()   # 批203：多周期聚合器
     seqs: dict[str, int] = {}
     seqs_lock = threading.Lock()   # 评审 B4：事件线程 on_tick 与主循环 flush 并发 _publish
     _lt_fail_ts: dict[str, float] = {}   # latest_tick 连败退避表（O 审 M6）
@@ -230,6 +232,15 @@ def main() -> None:
                 r.xadd(stream, msg_of(bar, seqs.get(bar["symbol"], 0) + 1),
                        maxlen=_stream_maxlen(market), approximate=True)
                 seqs[bar["symbol"]] = seqs.get(bar["symbol"], 0) + 1   # 评审 B1：成功后才占号（失败不留洞）
+                # 批203：从 1min bar 正确聚合多周期（max/min/sum），发布到带 freq 的流键
+                try:
+                    for fbar in _mf_agg.on_bar(bar).values():
+                        fbar["symbol"] = bar["symbol"]
+                        fstream = f"hub:bars:{account_id}:{bar['symbol']}:{fbar['freq']}"
+                        r.xadd(fstream, msg_of(fbar, seqs.get(bar["symbol"], 0) + 1),
+                               maxlen=_stream_maxlen(market), approximate=True)
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("多周期聚合发布跳过: %s", e)
             except Exception as e:
                 logger.error("XADD 失败（bar 丢失，告警）: %s", e)
                 _alert("hub XADD 失败（bar 丢失）", f"{bar['symbol']} {bar['ts']}", code="hub.xadd-fail")

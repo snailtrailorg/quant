@@ -144,6 +144,12 @@ app.conf.update(
     task_soft_time_limit=300,  # 5 分钟超时
     beat_schedule={
 
+        # 批203：策略 cron 声明扫描（每分钟，写 sched:event:{tid} 供 worker 消费）
+        "strategy-schedule-scan": {
+            "task": "src.scheduler.tasks.strategy_schedule_scan",
+            "schedule": crontab(minute="*"),   # 每分钟扫描；croniter 精确命中由任务内判
+            "options": {"queue": "data"},
+        },
         "sm-reconcile": {
             "task": "src.scheduler.tasks.sm_reconcile_check",
             "schedule": crontab(day_of_week=1, hour=16, minute=5),   # 批 62c：周一 SM 对账（批 79 起 shadow 已删）

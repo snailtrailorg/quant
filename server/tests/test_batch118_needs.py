@@ -55,8 +55,8 @@ class TestValidateNeeds:
                 validate_needs({bad: 10})
 
     def test_l2_placeholder_rejected(self):
-        """L2 键（depth/stream_tick）语法合法但引擎侧占位拒启——文案含『占位』。"""
-        for k in ("depth", "stream_tick"):
+        """L2 键（depth）语法合法但引擎侧占位拒启；stream_tick 批203 已升格。"""
+        for k in ("depth",):
             with pytest.raises(NeedsError, match="L2 占位"):
                 validate_needs({k: 5})
 

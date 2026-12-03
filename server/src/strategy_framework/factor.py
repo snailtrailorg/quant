@@ -91,7 +91,7 @@ _SOURCE_REGISTERED: set[str] = set()
 # needs 词表与 L2 占位集（词表真源＝quant_common.contract.DATA_KINDS，
 # 禁 bar_1d（表名）/static（自造词）等漂移写法）。L2 键语法合法但引擎侧无供给
 # 管道——运行时占位拒启（EX_CONFIG），不留「声明了却静默不供给」的口子。
-L2_PLACEHOLDER_KINDS = frozenset({"depth", "stream_tick"})
+L2_PLACEHOLDER_KINDS = frozenset({"depth"})   # 批203：stream_tick 升格为 tick_factor 供给
 
 
 class NeedsError(ValueError):
@@ -129,7 +129,11 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
 # 当前引擎侧真正有供给管道的数据类型（runner main._warmup_* / static 注入）。
 # 其余 DataKind（fundamental_daily / funding_rate / adj_factor 等）能通过词表校验但
 # 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸。
-SUPPLIED_NEEDS: frozenset[str] = frozenset({"bar_minute", "bar_daily", "static_list"})
+SUPPLIED_NEEDS: frozenset[str] = frozenset({
+    "bar_minute", "bar_daily", "bar_1min", "bar_5min", "bar_15min",
+    "bar_30min", "bar_1h", "bar_4h", "static_list",
+    "tick_trade", "tick_orderbook",   # 批203 tick_factor 输入
+})
 
 
 def validate_supplied_needs(needs: dict | None) -> None:
@@ -386,7 +390,7 @@ def load_factors_from_db() -> list[str]:
                 else:
                     raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
                 needs_history = final_needs.get("bar_minute", 0)
-                if ftype == "python":
+                if ftype in ("python", "bar_factor"):
                     _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
                     _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
                 if ftype == "dsl":
@@ -422,7 +426,7 @@ def load_factors_from_db() -> list[str]:
                         "is_custom": True,
                         "needs_history": int(needs_history or 0),
                         "needs": final_needs,   # 多维声明（NULL 列=糖升格结果）
-                        "type": "python",
+                        "type": "bar_factor",
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from, "selectable": True,
                     }
@@ -435,7 +439,10 @@ def load_factors_from_db() -> list[str]:
 
 
 # ——— 批200：统一序列接口 ———
-SERIES_FREQS = frozenset({"bar_minute", "bar_daily"})
+SERIES_FREQS = frozenset({
+    "bar_minute", "bar_daily", "bar_1d", "bar_1min", "bar_5min", "bar_15min",
+    "bar_30min", "bar_1h", "bar_4h",
+})   # 批203：由频率族派生（bar_daily/bar_1d 同义）
 SERIES_FIELDS = frozenset({"close", "high", "low", "open", "volume"})
 SERIES_SCOPES = frozenset({"self", "underlying"})
 SERIES_MAX_N = 5000
@@ -612,7 +619,7 @@ def _enforce_series_needs(code: str, needs: dict) -> None:
 
 def register_custom_factor(name: str, category: str, code: str,
                             description: str = "", params: dict | None = None,
-                            needs_history: int = 0, ftype: str = "python",
+                            needs_history: int = 0, ftype: str = "bar_factor",
                             needs: dict | None = None, *,
                             template_key: str | None = None,
                             derived_from: str | None = None,
@@ -629,7 +636,7 @@ def register_custom_factor(name: str, category: str, code: str,
     """
     if name.startswith("dsl:") or name == "dsl":
         raise ValueError("因子名禁用 dsl: 前缀与 dsl 本名（内联 DSL 路径保留字/内置注册键）")
-    if ftype not in ("python", "dsl", None):
+    if ftype not in ("python", "bar_factor", "dsl", "tick_factor", None):
         raise ValueError(f"未知因子类型: {ftype}（python|dsl）")
     if ftype is None:
         # 调用方不带 type 时读存量行，避免 DSL 因子被误当 python 编译
@@ -637,9 +644,9 @@ def register_custom_factor(name: str, category: str, code: str,
             from ..data_platform.db import get_conn as _gc
             with _gc() as _conn:
                 _r = _conn.execute("SELECT type FROM factor_def WHERE name=%s", (name,)).fetchone()
-            ftype = (_r[0] if _r else None) or "python"
+            ftype = (_r[0] if _r else None) or "bar_factor"
         except Exception:
-            ftype = "python"
+            ftype = "bar_factor"
 
     # 1. 校验（python=编译安全 / dsl=表达式静态校验）
     if ftype == "dsl":
@@ -652,7 +659,7 @@ def register_custom_factor(name: str, category: str, code: str,
     # 糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
     final_needs = merge_needs(needs, int(needs_history or 0))
     validate_supplied_needs(final_needs)
-    if ftype == "python":
+    if ftype in ("python", "bar_factor"):
         _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
         _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)
@@ -710,7 +717,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "name": name, "category": category, "params": params or {},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
-            "needs_history": needs_history, "type": "python",
+            "needs_history": needs_history, "type": "bar_factor",
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "selectable": True,
@@ -792,6 +799,25 @@ class BarContext:
         self._sma_cache[cache_key] = result
         return result
 
+    def tick_series(self, name: str, n: int = 100) -> list[dict]:
+        """批203 tick_factor：取最近 n 条事件（name=tick_trade/tick_orderbook）。"""
+        if self.data is None or not hasattr(self.data, "tick_series"):
+            raise SeriesUnavailable("tick_factor 无事件供给（data store 未注入）")
+        return self.data.tick_series(name, n)
+
+    def tick_stat(self, name: str, window: int, func: str = "obi") -> float:
+        """批203：平台白名单 tick 统计（当前只 obi=订单簿失衡，∈[-1,1]）。"""
+        if func != "obi":
+            raise SeriesUnavailable(f"tick_stat 函数非法: {func!r}（可选 obi）")
+        events = self.tick_series(name, window)
+        if not events:
+            raise SeriesUnavailable("tick_stat 无事件供给")
+        # OBI = (Σbid_vol − Σask_vol) / (Σbid_vol + Σask_vol)
+        bid = sum(float(e.get("bid_vol") or 0) for e in events)
+        ask = sum(float(e.get("ask_vol") or 0) for e in events)
+        denom = bid + ask
+        return (bid - ask) / denom if denom else 0.0
+
     def series(self, freq, n: int, *, field: str | None = None,
                scope: str = "self") -> list[dict]:
         """批200 统一序列接口：返回纯历史窗 list[dict]（不含当前 bar）。
@@ -858,22 +884,27 @@ def _history_series(ctx, freq, n: int, *, field: str | None,
         # 驱动槽：on_bar 的 history（已暖机裁剪，不含当前 bar）；分钟/日线均按频次原样取
         rows = list(ctx._drive_rows)
     else:
-        # 跨频槽：store 预取；underlying 取正股，self 取本标的
+        # 批203：按 freq 索引的序列视图（优先 _by_freq），兼容旧 _own/_own_minute
+        _DAILY_FREQS = ("bar_daily", "bar_1d")
         if store is not None:
             if scope == "underlying":
                 rows = list(store._underlying)
-            elif fv == "bar_minute":
+            elif fv in getattr(store, "_by_freq", {}):
+                rows = list(store._by_freq[fv])
+            elif fv in _DAILY_FREQS:
+                rows = list(store._own)
+            elif fv in ("bar_minute", "bar_1min"):
                 rows = list(store._own_minute)
             else:
-                rows = list(store._own)
+                rows = list(getattr(store, "_by_freq", {}).get(fv, []))
         else:
             rows = list(cross_daily or [])
-        # bar_daily 严格日界沿：当日行不可见（日线未收盘前视防护）
-        if fv == "bar_daily":
+        # 日线族严格日界沿：当日行不可见（日线未收盘前视防护）
+        if fv in _DAILY_FREQS:
             bar_ts = getattr(store, "bar_ts", None) if store is not None else None
             bar_ts = bar_ts or ctx.bar_ts
             if bar_ts is None:
-                raise SeriesUnavailable("series bar_daily 缺 bar_ts（无法做日界沿裁剪）")
+                raise SeriesUnavailable("series 日线缺 bar_ts（无法做日界沿裁剪）")
             try:
                 bar_day = bar_ts[:10] if isinstance(bar_ts, str) else bar_ts.strftime("%Y-%m-%d")
             except AttributeError:
@@ -921,11 +952,13 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         data = FactorDataStore(bar_ts=d.get("ts"), own_daily=dh)   # 批200：跨频槽承接 daily_history
     if hasattr(data, "bar_ts"):
         data.bar_ts = d.get("ts")     # 门面缺省 as_of = 当前 bar 时点
-    # 批200：分钟窗写入 store 分钟槽（字面量 series('bar_minute',n) 跨频槽可读）
+    # 批203：驱动 bar 的 history 写入当前 freq 视图（任意 freq；每回调重绑）
     drive_token = drive_freq if isinstance(drive_freq, DriveFreqToken) \
         else DriveFreqToken(drive_freq or "bar_minute")
-    if drive_token.value == "bar_minute" and history:
-        data._own_minute = list(history)
+    if history:                       # 空 history 不覆盖 store 已有视图
+        data.set_freq_rows(drive_token.value, history)
+        if drive_token.value in ("bar_minute", "bar_1min"):
+            data._own_minute = list(history)
     if calc is None and data is not None:
         calc = getattr(data, "calc", None)
     if calc is not None and hasattr(calc, "_set_current_bar"):

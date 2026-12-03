@@ -20,14 +20,21 @@ logger = logging.getLogger("data_platform.databus")
 
 _SNAPSHOT_TTL = 5  # 28 §7.4 快照缓存 TTL（秒）
 _REPLAY_COUNT = 240   # 起播回放根数（≈1 交易日分钟 bar，hub STREAM_MAXLEN 5000 内）
-_FREQ_BY_KIND = {"bar_minute": "1min", "bar_daily": "1D"}   # 未达降级 get_bars 的 freq 推断
+_FREQ_BY_KIND = {   # 批203：频率族全映射（未达降级 get_bars 的 freq 推断）
+    "bar_minute": "1min", "bar_1min": "1min", "bar_5min": "5min",
+    "bar_15min": "15min", "bar_30min": "30min", "bar_1h": "1H",
+    "bar_4h": "4h", "bar_daily": "1D",
+}
 
 _R = None
 
 # 批 75·H7：fetch-on-miss 真拉范围=单标的 bar 族且本地读写路径对称的两种。
 # index_daily 不在内——其本地仓=bar_index（读走 db.get_index_bars），db.get_bars 读不回，
 # 接真拉=每次 miss 都重复打远端（落仓读不回），挂账「指数消费统一走 DataBus」时一并接。
-_FETCH_ON_MISS_KINDS = frozenset({"bar_daily", "bar_minute"})
+_FETCH_ON_MISS_KINDS = frozenset({
+    "bar_daily", "bar_minute", "bar_1min", "bar_5min", "bar_15min",
+    "bar_30min", "bar_1h", "bar_4h",
+})
 
 
 def _r():
@@ -137,6 +144,48 @@ class DataBus:
         self.store = store or Store()
 
     # —— 拉型主入口：bar 序列 ——
+    def get_series(self, kind: str, symbol: str, upto_ts, n: int,
+                   *, account_id: int | None = None) -> list[dict]:
+        """批203 时态拼接门面：历史段(bar_{freq} 表) ∪ 实时段(流已收盘 bar)。
+
+        回测 upto_ts 走历史 bar ts，实盘走当前时刻——同一函数、同一 PIT。
+        历史段取已收盘（ts ≤ upto_ts 且该周期已结束）；实时段从带 freq 的
+        hub 流读已收盘 bar，盘后权威回补覆盖盘中先出的同 ts 行。
+        """
+        from src.quant_common.contract import BAR_COLUMNS, DataRequest
+        end = upto_ts
+        start = end - timedelta(days=30) if n <= 5000 else end - timedelta(days=90)
+        req = DataRequest(kind=kind, symbols=(symbol,), temporality="historical",
+                          freq=_FREQ_BY_KIND.get(kind, "1min"), range_=(start, end))
+        try:
+            frame, _ = self.get_bars(req)
+            rows = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows]
+        except Exception as e:  # noqa: BLE001
+            logger.warning("get_series 历史段取数失败 %s/%s: %s", kind, symbol, e)
+            rows = []
+        # 实时段：带 freq 的 hub 流（已收盘 bar）；无订阅/无 account 时跳过
+        live: list[dict] = []
+        if account_id is not None:
+            r = _r()
+            try:
+                stream = f"hub:bars:{account_id}:{symbol}:{_FREQ_BY_KIND.get(kind, '1min')}"
+                entries = r.xrevrange(stream, count=n)
+                for _id, fields in reversed(entries or []):
+                    if not fields:
+                        continue
+                    row = {"ts": fields.get("ts"), "open": fields.get("open"),
+                           "high": fields.get("high"), "low": fields.get("low"),
+                           "close": fields.get("close"), "volume": fields.get("volume")}
+                    if row.get("ts"):
+                        live.append(row)
+            except Exception as e:  # noqa: BLE001
+                logger.debug("get_series 实时段跳过: %s", e)
+        if live:
+            seen = {(str(x.get("ts")))[:19] for x in live}
+            rows = [x for x in rows if (str(x.get("ts")))[:19] not in seen] + live
+        rows.sort(key=lambda x: str(x.get("ts") or ""))
+        return rows[-n:]
+
     def get_bars(self, req):
         """local_pg 首候选 → DataGap 则 fetch-on-miss → (frame, watermark)。
 

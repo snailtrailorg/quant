@@ -708,31 +708,11 @@ def run(ctx: dict) -> None:
         except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
             pass
         try:
-            if getattr(strategy, "is_mtf", False):
-                # 批202 MTF：日切钩子必须**早于** exec bar（否则首根 bar 用昨日意图下单）
-                bts = bar.get("ts")
-                bar_day = (bts[:10] if isinstance(bts, str) else
-                           bts.strftime("%Y-%m-%d") if hasattr(bts, "strftime") else str(bts)[:10])
-                if getattr(strategy, "_mtf_signal_day", None) != bar_day:
-                    strategy._mtf_signal_day = bar_day
-                    strategy._cur_trade_date = bar_day
-                    strategy.clear_intent()                  # 日切清昨意图
-                    dh = list(getattr(strategy, "_daily_history", None) or [])
-                    from src.strategy_framework.factor import _daily_ts_key
-                    prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
-                    if not prev:                             # 空窗补数（不依赖 needs 声明）
-                        try:
-                            from src.strategy_runner.main import _warmup_daily
-                            fresh = _warmup_daily(strategy.symbol, 100)
-                            if fresh:
-                                strategy._daily_history = fresh
-                                dh = fresh
-                                prev = [r for r in dh if (k := _daily_ts_key(r)) is not None and k < bar_day]
-                        except Exception as e:  # noqa: BLE001
-                            logger.warning("MTF 日线决策补数失败: %s", e)
-                    if prev:
-                        strategy.dispatch_mtf("signal", prev[-1], [])
-                sig = strategy.dispatch_mtf("exec", bar, list(history))   # 内部经 place_order
+            # 批203 通用多周期：按策略声明的 freqs 分发到单回调（主循环串行）
+            _freqs = list(getattr(strategy, "freqs", None) or [])
+            if _freqs:
+                for f in _freqs:
+                    sig = strategy.dispatch_bar(bar, f, list(history))
             else:
                 sig = strategy.on_bar(bar, list(history))
         finally:
@@ -1119,6 +1099,21 @@ def run(ctx: dict) -> None:
             logger.debug("急停命令轮询失败: %s", e)
 
     loop.every("risk-cmd-poll", 1.0, _risk_cmd_poll)   # 批 171n：秒级响应（period=0.0 每步太密）
+
+    # 批203：DB cron 定时事件消费——主循环内 GETDEL→调固定回调（单一执行域）
+    def _schedule_poll():
+        try:
+            raw = r.getdel(f"sched:event:{tid}")
+            if not raw:
+                return
+            ev = json.loads(raw) if isinstance(raw, str) else {}
+            cb = ev.get("callback") or ""
+            if cb:
+                strategy.dispatch_schedule(cb, ev)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("定时事件消费跳过: %s", e)
+
+    loop.every("schedule-poll", 1.0, _schedule_poll)
     emergency.start()   # 批 171s：随 loop 启动（daemon；每 runner 恰一个）
     try:
         loop.run()   # 永续（XReadSleeper never-raise 保证 sleep 位不抛；停止/NOGROUP 带码直达）

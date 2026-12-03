@@ -171,7 +171,7 @@ class TestDslFactorRegister:
         assert e["needs"] == {"bar_minute": 20}          # DSL 窗口糖升格
         inst = e["cls"]()                                  # 零参调用语义（strategy.py 消费面）
         assert inst.expr == "mean(close,20) / close - 1"
-        assert _FACTOR_REGISTRY["pyma"]["type"] == "python"
+        assert _FACTOR_REGISTRY["pyma"]["type"] == "bar_factor"
         assert _FACTOR_REGISTRY["pyma"]["needs"] == {"bar_minute": 5}
         assert "baddsl" not in _FACTOR_REGISTRY
         del _FACTOR_REGISTRY["dslma"], _FACTOR_REGISTRY["pyma"]

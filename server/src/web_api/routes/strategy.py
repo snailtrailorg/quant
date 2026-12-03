@@ -281,7 +281,7 @@ def create_factor_api(req: dict = Body(...),
             description=req.get("description", ""),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
-            ftype=req.get("type", "python"),
+            ftype=req.get("type", "bar_factor"),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
             upsert=False,
         )
@@ -307,8 +307,8 @@ def preview_factor_api(body: dict = Body(...),
     freq = body.get("freq", "1D")
     n = max(10, min(int(body.get("bars", 60)), 500))
     params = body.get("params") or {}
-    ftype = body.get("type", "python")
-    if ftype not in ("python", "dsl"):   # 盲审 A-P2：type 前置（双非法时先报 type）
+    ftype = body.get("type", "bar_factor")
+    if ftype not in ("python", "bar_factor", "dsl", "tick_factor"):   # 批203：type 前置
         raise ApiError(400, "FACTOR_PREVIEW_TYPE", "type 仅支持 python/dsl")
     if freq not in ("1D", "1min", "5min"):
         raise ApiError(400, "FACTOR_PREVIEW_FREQ", "freq 仅支持 1D/1min/5min")
@@ -353,7 +353,7 @@ def preview_factor_api(body: dict = Body(...),
     # 批200：freq=1D 且因子用跨频 series("bar_daily",n) 时，把日线 frame 注入 store._own，
     # 使 cross 槽可取；freq=1min 的 bar_daily 跨频仍不支持（无日线供给），显式报错。
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows[-n:]]
-    need_cross_daily = ftype == "python" and "bar_daily" in _series_needs(code)
+    need_cross_daily = ftype in ("python", "bar_factor") and "bar_daily" in _series_needs(code)
     if need_cross_daily and preview_drive_freq != "bar_daily":
         return {"error": "该因子声明了跨频 series(bar_daily)——"
                 "试算须选 freq=1D（日线驱动）；分钟驱动无日线跨频供给"}
@@ -416,7 +416,7 @@ def update_factor_api(name: str, req: dict = Body(...),
             description=req.get("description", ""),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
-            ftype=req.get("type", "python"),
+            ftype=req.get("type", "bar_factor"),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
         )
         audit_log(payload["username"], "update_factor", name)
