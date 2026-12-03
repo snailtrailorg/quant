@@ -44,7 +44,7 @@
 
 **时态拼接门面**：`get_series(freq, symbol, upto_ts, n)` = 历史段（bar_{freq} 表已收盘）∪ 实时段（流 `hub:bars:{account}:{symbol}:{freq}` 已收盘），按 ts 排序去重（盘中先出、盘后权威回补覆盖）。`Subscription` 增 freq 字段，md_hub msg_of 带 freq。回测 upto_ts 走历史 bar ts，实盘走当前时刻。
 
-**实时多周期供给**：hub 从 **tick 直接聚合**各周期（5min/1h 不从 1min 拼——高低价会丢），按交易时段边界判收盘（午休/停牌/加密 24×7 各按规则），不按根数凑。与 vnpy 的「1min→BarGenerator 二次合成」差异：本平台选择从 tick 直接聚合以保高低价精度，写入设计说明。
+**实时多周期供给**：hub 从 1min bar **正确二次聚合**各周期（high=max(highs)、low=min(lows)、volume=sum，等价于从 tick 直接聚合，保住高低价）。「5min 不能由 5 根 1min 拼」指的是取最后一根的 high/第一根的 low 这种错误拼法；max/min/sum 聚合等价且成本更低。桶按自然分钟整除对齐，A 股 9:30 开盘首桶为 [09:30,09:35)，加密按 UTC 边界；ts 取该桶最后一根 1min bar 的 ts（周期结束语义）。与 vnpy BarGenerator 二次合成同构。
 
 **统一回调**：`on_bar(self, bar, freq, ctx)` —— 单回调 + 显式 freq；`ctx` 是编排层不可变快照（任意 freq 已收盘序列）。编排层读策略声明 `freqs=[...]` 建序列视图，bar 收盘打包投递；所有事件在 **worker 主循环单线程串行**执行（无竞态，无专用线程——删「复用 risk:cmd」表述）。
 
