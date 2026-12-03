@@ -106,6 +106,9 @@ finish() {
 # 用例：0116 拆表 expand（external_interface → data_source + trading_account），2026-09-30
 FROM=0115
 TO=0116
+# 批201 open_→open（独立 case，FROM_B201/TO_B201 自持，不覆盖上面全局变量）
+FROM_B201=0200
+TO_B201=0201
 
 # 迁移前的表形态（= 真实 0115 的相关面：主表 + 7 张 account_id FK 子表）+ 样本行。
 # 三条样本各有用意：xtp主（多能力，带 account_key/exchanges，迁到 trading_account）、
@@ -1943,8 +1946,51 @@ chk "downgrade 渲染含 CREATE TABLE alert_history" "$(grep -ci 'create table a
 rm -rf "$tmp"
 }
 
+# ── 用例 B201：0201 open_→open（属性层+DSL 词法层改写；备份表逐字；downgrade 可逆） ──
+case_b201() {
+echo
+echo "########## 用例 B201：0201 ctx.open_→ctx.open（属性/算术位/窗口/字符串 + 备份逐字） ##########"
+reset_scratch
+$PSQL <<SQL
+SET search_path = $SCRATCH;
+CREATE TABLE factor_def (
+  name text PRIMARY KEY, category text, description text, code text, params jsonb,
+  needs jsonb, needs_history integer, type text, read_only boolean DEFAULT false,
+  template_key text, derived_from text, updated_at timestamptz DEFAULT now(),
+  CONSTRAINT factor_def_needs_type CHECK (needs IS NULL OR jsonb_typeof(needs)='object'));
+-- 只读守卫（与 0197 同形态；迁移须以 GUC 覆盖）
+CREATE OR REPLACE FUNCTION factor_def_readonly_guard() RETURNS trigger AS \$\$
+BEGIN
+  IF OLD.read_only AND coalesce(current_setting('quant.allow_template_write', true),'')<>'on' THEN
+    RAISE EXCEPTION 'factor_def row % is read-only (template)', OLD.name;
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END \$\$ LANGUAGE plpgsql;
+CREATE TRIGGER factor_def_readonly BEFORE UPDATE OR DELETE ON factor_def
+  FOR EACH ROW EXECUTE FUNCTION factor_def_readonly_guard();
+INSERT INTO factor_def (name,category,code,params,needs,needs_history,type,read_only) VALUES
+  ('__b201_attr','custom','def compute(ctx):\n    return ctx.open_ / ctx.close','{}','{"bar_minute":20}',20,'python',false),
+  ('__b201_ro','trend','def compute(ctx):\n    return mean(open_,20)','{}','{"bar_minute":20}',20,'python',true);
+SQL
+stamp "$FROM_B201"
+
+# B201-1 upgrade：属性层+DSL 裸名改写；只读行也须改写（GUC 覆盖）
+step up "$TO_B201" "B201-1 upgrade（属性/窗口 open_→open）"
+chk "属性层改写" "$(q "select code like '%ctx.open / ctx.close%' from factor_def where name='__b201_attr'")" "t"
+chk "DSL 裸名改写" "$(q "select code like '%mean(open,20)%' from factor_def where name='__b201_ro'")" "t"
+chk "备份表在位" "$(q "select to_regclass('factor_code_backup_0201') is not null")" "t"
+chk "备份行数=2（含只读行）" "$(q "select count(*) from factor_code_backup_0201")" "2"
+chk "备份逐字（只读行原文）" "$(q "select code like '%mean(open_,20)%' from factor_code_backup_0201 where name='__b201_ro'")" "t"
+
+# B201-2 downgrade：逐字回填 + 备份表回收
+step down "$FROM_B201" "B201-2 downgrade（逐字恢复）"
+chk "属性层逐字恢复" "$(q "select code like '%ctx.open_ / ctx.close%' from factor_def where name='__b201_attr'")" "t"
+chk "DSL 裸名逐字恢复" "$(q "select code like '%mean(open_,20)%' from factor_def where name='__b201_ro'")" "t"
+chk "备份表已回收" "$(q "select to_regclass('factor_code_backup_0201') is null")" "t"
+}
+
 # ═══════════════════════════ 主流程 ═══════════════════════════
-echo "########## 迁移往返回归（scratch=$SCRATCH  revisions=$FROM→$TO + $FROM_D→$TO_D + $FROM_E→$TO_E + $FROM_I→$TO_I + $FROM_K→$TO_K + $FROM_L→$TO_L + $FROM_M→$TO_M + $FROM_O→$TO_O + $FROM_Q→$TO_Q + $FROM_S→$TO_S + $FROM_U→$TO_U + $FROM_W→$TO_W + $FROM_Y→$TO_Y + $FROM_AA→$TO_AA + $FROM_AC→$TO_AC + $FROM_AF→$TO_AF） ##########"
+echo "########## 迁移往返回归（scratch=$SCRATCH  revisions=$FROM→$TO + $FROM_D→$TO_D + $FROM_E→$TO_E + $FROM_I→$TO_I + $FROM_K→$TO_K + $FROM_L→$TO_L + $FROM_M→$TO_M + $FROM_O→$TO_O + $FROM_Q→$TO_Q + $FROM_S→$TO_S + $FROM_U→$TO_U + $FROM_W→$TO_W + $FROM_Y→$TO_Y + $FROM_B201→$TO_B201 + $FROM_AA→$TO_AA + $FROM_AC→$TO_AC + $FROM_AF→$TO_AF） ##########"
 precheck
 case_a
 case_b
@@ -1981,4 +2027,5 @@ case_af
 case_ag
 case_ah
 case_ai
+case_b201
 finish
