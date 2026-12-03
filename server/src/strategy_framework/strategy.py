@@ -86,8 +86,11 @@ class StrategyConfig:
     params: dict = field(default_factory=dict)
     drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率（按标的可由 symbol_params 覆盖）
     # 批203 通用多周期：策略声明要哪些 freq（空=单频走 drive_freq）+ tick 订阅
-    freqs: list[str] = field(default_factory=list)   # 如 ["bar_1min","bar_5min","bar_daily"]
+    freqs: list[str] = field(default_factory=list)   # 如 ["bar_1min","bar_5min"]
     subscribes_tick: bool = False                     # 是否订阅 tick 流
+    # 批202 旧配置兼容（DB 存量行仍读这两列，构造后映射为 freqs）
+    signal_freq: str = ""
+    exec_freq: str = ""
 
 
 # ——— Strategy 基类 ———
@@ -281,47 +284,6 @@ class Strategy:
         return self.on_bar(bar, history)
 
     # ——— 核心回调 ———
-
-    def on_bar(self, bar: dict, history: list[dict] | None = None) -> Signal | None:
-        """收到 K 线 → 因子计算 → 信号 → 下单。"""
-        self._last_bar = dict(bar)   # 批 66c：驱动 bar 记忆（_log_signal_order 落 bar_fingerprint 归因）
-        # 批 119：ctx 经单源 builder（窗规则/数据面属性唯一真源）；数据面供给挂实例态
-        # （runner/worker 注入 _daily_history/_static/_supply_degraded——基类不触数据层）
-        ctx = build_bar_ctx(
-            bar, history or [],
-            daily_history=self._daily_history,
-            daily_n=getattr(self, "_daily_n", 0) or 0,
-            static=self._static,
-            supply_degraded=self._supply_degraded, data=self._factor_data,
-            calc=self.calc, drive_freq=self._drive_freq)
-        fv = self.compute_factors(ctx)
-        sig = self._aggregator.aggregate(fv)
-        sig.symbol = self.symbol
-        if sig.action != Action.HOLD:
-            # 链条打磨#2/#12（2026-08-19）：聚合信号回填执行规则——此前 volume/price 恒 0
-            # → SC3 丢弃 → 因子模式实盘零下单（回测因 monkey-patch 固定 100 股假成交）
-            sig.price = sig.price or ctx.close
-            sig.volume = self._resolve_volume(sig, ctx.close)
-            # R-S3b：执行规则接线——此前聚合信号恒默认 LIMIT/DAY，用户选 MARKET/GTC 被静默忽略
-            sig.price_type = self._param("price_type", "LIMIT")
-            sig.order_validity = self._param("order_validity", "DAY")
-            self.place_order(sig)
-        return sig
-
-    # ——— 批203 通用多周期：单回调 + 显式 freq ———
-
-    def _norm_bar_ts(self, ts):
-        """bar ts 归一为 naive datetime（实盘 ISO 串 / 回测 datetime 统一）。"""
-        from datetime import datetime as _dt
-        if isinstance(ts, _dt):
-            return ts.replace(tzinfo=None) if ts.tzinfo else ts
-        if isinstance(ts, str):
-            try:
-                d = _dt.fromisoformat(ts.replace("Z", "+00:00"))
-                return d.replace(tzinfo=None) if d.tzinfo else d
-            except ValueError:
-                return None
-        return None
 
     def on_bar(self, bar: dict, history: list[dict] | None = None,
                *, freq: str | None = None):

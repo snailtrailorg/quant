@@ -59,9 +59,11 @@ class MultiFreqAggregator:
                 self._update(b, bar)
         return out
 
-    def flush(self) -> dict[str, dict]:
-        """强制收尾当前所有桶（收盘/停牌用）。"""
-        return {f: self._finalize(b, f) for (_, f), b in list(self._buckets.items())}
+    def flush(self) -> list[tuple[str, str, dict]]:
+        """强制收尾当前所有桶（收盘/停牌用）；返回 (symbol, freq, bar) 列表。"""
+        out = [(sym, f, self._finalize(b, f)) for (sym, f), b in list(self._buckets.items())]
+        self._buckets.clear()
+        return out
 
     @staticmethod
     def _new_bucket(bar: dict, key: int, freq: str, symbol: str = "") -> dict:

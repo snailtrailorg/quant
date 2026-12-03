@@ -116,7 +116,7 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_1d","bar_daily","bar_minute")]),
+             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_minute")]),
              bool(req.subscribes_tick)))
         conn.commit()
     audit_log(payload["username"], "create_strategy", req.id, json.dumps({"name": req.name}))
@@ -183,7 +183,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_1d","bar_daily","bar_minute")]),
+             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_minute")]),
              bool(req.subscribes_tick), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,

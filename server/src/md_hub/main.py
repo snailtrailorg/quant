@@ -246,10 +246,7 @@ def main() -> None:
                 # 批203：从 1min bar 正确聚合多周期（max/min/sum），发布到带 freq 的流键
                 try:
                     for fbar in _mf_agg.on_bar(bar).values():
-                        fsym = fbar.get("symbol") or bar["symbol"]
-                        fstream = f"hub:bars:{account_id}:{fsym}:{fbar['freq']}"
-                        r.xadd(fstream, msg_of(fbar, seqs.get(fsym, 0) + 1),
-                               maxlen=_stream_maxlen(market), approximate=True)
+                        _publish_multi(fbar.get("symbol") or bar["symbol"], fbar["freq"], fbar)
                 except Exception as e:  # noqa: BLE001
                     logger.debug("多周期聚合发布跳过: %s", e)
             except Exception as e:
@@ -257,6 +254,15 @@ def main() -> None:
                 _alert("hub XADD 失败（bar 丢失）", f"{bar['symbol']} {bar['ts']}", code="hub.xadd-fail")
                 return
         stats["bars"] += 1
+
+    def _publish_multi(fsym: str, ffreq: str, fbar: dict) -> None:
+        """批203：发布多周期 bar 到带 freq 的流键（按桶自身 symbol）。"""
+        try:
+            fstream = f"hub:bars:{account_id}:{fsym}:{ffreq}"
+            r.xadd(fstream, msg_of(fbar, seqs.get(fsym, 0) + 1),
+                   maxlen=_stream_maxlen(market), approximate=True)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("多周期尾桶发布跳过: %s", e)
 
     def msg_of(bar: dict, seq: int) -> dict:
         # payload 契约（批 66b，双盲同判 P0）：account_id 字段全市场无条件写——
@@ -490,6 +496,9 @@ def main() -> None:
                 # 日终兜底（代码盲审 A-P2-b）：收当日一切滞留桶（断流标的尾根），防次日丢根
                 for bar in agg.flush_rest():
                     _publish(bar)
+                # 批203：多周期尾桶日终收口
+                for fsym, ffreq, fbar in _mf_agg.flush():
+                    _publish_multi(fsym, ffreq, fbar)
         elif market == "crypto" and now.minute % 5 == 0 and 5 <= now.second < 30:
             # 加密 24/7 无 A股三窗/日终：每 5 分钟 flush_stale 收陈旧桶（不碰当前分钟在途桶，盲审 A/B P0）
             for bar in agg.flush_stale(now):

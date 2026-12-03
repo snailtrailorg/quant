@@ -267,7 +267,7 @@ class BacktestEngine:
                 adapter.set_bar(bar)
                 if _freqs:
                     for f in _freqs:
-                        if f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d"):
+                        if f in ("bar_1min", "bar_minute"):
                             strategy.dispatch_bar(bar, f, list(history))
                     for of, fbar in _mf.on_bar(bar).items():
                         ft = "bar_1h" if of == "1H" else f"bar_{of}"

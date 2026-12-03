@@ -53,7 +53,7 @@ class TestFreqSeriesView:
 class TestMultiFreqAggregator:
     def test_ohlc_correct(self):
         """5min 由 1min 正确聚合：high=max, low=min（非拼 OHLC）。"""
-        from src.md_hub.multifreq import MultiFreqAggregator
+        from src.quant_common.multifreq import MultiFreqAggregator
         agg = MultiFreqAggregator(freqs=("5min",))
         bars = []
         for m in (1, 2, 3, 4, 5, 6):
@@ -95,3 +95,55 @@ class TestOnBarFreq:
             st.on_bar = m
             st.dispatch_bar({"close": 10.0}, "bar_5min", [{"close": 9.0}])
             m.assert_called_once_with({"close": 10.0}, [{"close": 9.0}], freq="bar_5min")
+
+
+class TestReviewFixes:
+    def test_flush_returns_symbol_freq_bar(self):
+        from src.quant_common.multifreq import MultiFreqAggregator
+        agg = MultiFreqAggregator(freqs=("5min",))
+        agg.on_bar({"ts": "2024-01-02 09:01:00", "symbol": "A", "open": 10, "high": 11,
+                    "low": 9, "close": 10, "volume": 100})
+        out = agg.flush()
+        assert len(out) == 1
+        sym, freq, bar = out[0]
+        assert sym == "A" and freq == "5min" and bar["close"] == 10
+
+    def test_multi_symbol_separate_buckets(self):
+        from src.quant_common.multifreq import MultiFreqAggregator
+        agg = MultiFreqAggregator(freqs=("5min",))
+        agg.on_bar({"ts": "2024-01-02 09:01:00", "symbol": "A",
+                    "open": 10, "high": 11, "low": 9, "close": 10, "volume": 100})
+        agg.on_bar({"ts": "2024-01-02 09:01:00", "symbol": "B",
+                    "open": 20, "high": 21, "low": 19, "close": 20, "volume": 200})
+        out = {(s, f): b for s, f, b in agg.flush()}
+        assert out[("A", "5min")]["close"] == 10
+        assert out[("B", "5min")]["close"] == 20
+
+    def test_legacy_config_mapped(self):
+        from src.strategy_framework.strategy import Strategy, StrategyConfig
+        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S",
+                             adapter="xtp", signal_freq="bar_daily", exec_freq="bar_minute")
+        st = Strategy(cfg, MagicMock())
+        assert set(st.freqs) == {"bar_minute", "bar_daily"}
+
+    def test_cron_hit_window(self):
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        from croniter import croniter
+        now = datetime(2026, 12, 3, 9, 1, tzinfo=ZoneInfo("Asia/Shanghai"))
+        prev = croniter("0 9 * * 1-5", now).get_prev(datetime)
+        assert 0 <= (now - prev).total_seconds() < 120
+
+    def test_tick_loader_reads_valkey(self):
+        """tick 供给：hub 写入 → store.load_tick_events 读回。"""
+        from src.data_platform.factor_data import FactorDataStore
+        from src.quant_common.redis_client import business_redis
+        import json
+        r = business_redis(socket_timeout=2, socket_connect_timeout=2)
+        key = "tick:events:testacct:TESTSYM"
+        r.delete(key)
+        r.lpush(key, json.dumps({"bid_vol": 100, "ask_vol": 50}))
+        store = FactorDataStore()
+        store.load_tick_events("TESTSYM", "testacct", 10)
+        assert store.tick_series("tick_orderbook", 10)[0]["bid_vol"] == 100
+        r.delete(key)

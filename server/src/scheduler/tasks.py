@@ -3016,8 +3016,10 @@ def strategy_schedule_scan(self):
             itr = croniter(cron_expr, now)
             prev = itr.get_prev(datetime)
             if 0 <= (now - prev).total_seconds() < 120:
-                if last_fire is not None and abs((prev - last_fire.replace(tzinfo=prev.tzinfo)).total_seconds()) < 60:
-                    continue
+                if last_fire is not None:
+                    _lf = last_fire.astimezone(prev.tzinfo) if last_fire.tzinfo else last_fire.replace(tzinfo=prev.tzinfo)
+                    if abs((prev - _lf).total_seconds()) < 1:   # 精确去重（同一触发点）
+                        continue
                 r = business_redis(socket_timeout=2, socket_connect_timeout=2)
                 r.set(f"sched:event:{tid}", json.dumps({
                     "id": sid, "strategy_id": strategy_id, "tid": tid,

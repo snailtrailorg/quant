@@ -610,7 +610,7 @@ def run(ctx: dict) -> None:
                                                 in_session=_in_mkt_session())
     # ——— 消息处理（guard 保护，R-BR12；告警走 _alert——notify 自带 1min 同标题去重）———
     # 批203：每 freq 独立 history 缓冲（按 1min bar 收盘事件分桶，非广播同一份）
-    from src.md_hub.multifreq import MultiFreqAggregator
+    from src.quant_common.multifreq import MultiFreqAggregator
     _mf_agg_worker = MultiFreqAggregator(freqs=(
         "5min", "15min", "30min", "1H", "4h"))   # 输出 freq token（5min/1H…）
     _freq_hist: dict[str, list[dict]] = {}        # freq token -> 已收盘 bar 列表
@@ -720,7 +720,7 @@ def run(ctx: dict) -> None:
                 # 1min 驱动：直接用本 bar + 主 history
                 if any(f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d") for f in _freqs):
                     for f in _freqs:
-                        if f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d"):
+                        if f in ("bar_1min", "bar_minute"):
                             sig = strategy.dispatch_bar(bar, f, list(history))
                 # 更高 freq：1min bar 喂聚合器，仅在该周期收盘时 dispatch 其聚合 bar
                 try:
@@ -1107,6 +1107,22 @@ def run(ctx: dict) -> None:
     loop.every("halt-edge", 0.0,
                lambda: _halt_edge_once(adapter, halt_state, sid, account_id, closing))
     loop.every("factor-recalc", 5.0, lambda: trading.recalc_hook(r, _rewarm, history))  # 因子重算+热重载
+
+    # 批203：tick 事件供给（仅声明订阅 tick / tick_factor 的策略）
+    def _tick_feed():
+        try:
+            needs = getattr(strategy, "needs", {}) or {}
+            wants_tick = (getattr(strategy, "subscribes_tick", False) or
+                          any(str(k).startswith("tick_") for k in needs))
+            if not wants_tick:
+                return
+            store = getattr(strategy, "_factor_data", None)
+            if store is not None and hasattr(store, "load_tick_events"):
+                store.load_tick_events(strategy.symbol, md_code, 500)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("tick 供给刷新跳过: %s", e)
+
+    loop.every("tick-feed", 1.0, _tick_feed)
     loop.every("td-reconnect", 0.0, _td_reconnect)   # TD 重连沿对账：每步
     loop.every("zombie-claim", 5.0, _zombie_claim)   # xautoclaim 僵尸认领（评审 S3）
     loop.every("unfreeze-poll", 5.0, _unfreeze_poll)  # 批 76 F2：人工解冻请求消费（Valkey 键）
