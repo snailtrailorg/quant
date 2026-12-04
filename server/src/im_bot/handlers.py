@@ -35,6 +35,16 @@ def execute_read_tool(name: str, args: dict, allowed: set | None = None) -> str:
     """执行读类工具（直接查询，无副作用）。操作类走 execute_confirmed_tool（用户确认后）。
     （批13 自 feishu_client 随迁——内容平台无关，留原地会让通用层反向依赖平台实现，A-P2-4）"""
     try:
+        # 批210：LLM tool_call 的 arguments 是 JSON 字符串（OpenAI 契约），
+        # 直传 dict 仅为兼容旧调用——统一解析，避免 str.get 崩掉所有带参工具。
+        import json as _json
+        if isinstance(args, str):
+            try:
+                args = _json.loads(args) or {}
+            except (ValueError, TypeError):
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
         if allowed is not None and name not in allowed:
             return f"工具 {name} 本轮未授权"
         if name == "query_risk_state":
@@ -70,9 +80,14 @@ def execute_read_tool(name: str, args: dict, allowed: set | None = None) -> str:
                 for acct, (tv, pnl, _ts) in items)
         if name == "get_astock_analysis":
             from src.astock_analysis import DailySelectionEngine
-            results = DailySelectionEngine(top_n=5).run()
+            sym = str(args.get("symbol") or "").strip()
+            results = DailySelectionEngine(top_n=5).run(symbol=sym or None)
             if not results:
-                return "暂无研判结果"
+                return f"暂无 {sym} 的研判结果" if sym else "暂无研判结果"
+            if sym:
+                return "A股研判 " + "; ".join(
+                    f"{r.symbol}({r.rating}, {float(r.score or 0):.2f}): {r.conclusion}"
+                    for r in results)   # 按标的：带因子明细
             return "A股研判: " + "; ".join(
                 f"{r.symbol}({r.rating}, {float(r.score or 0):.2f})" for r in results)
         return f"工具 {name} 未实现"

@@ -62,6 +62,16 @@ def _load_selection_weights() -> dict[str, float]:
     return {k: spec["weight"] for k, spec in SELECTION_FACTORS.items()}
 
 
+def match_symbol_rows(df, symbol: str | None):
+    """按代码或中文名过滤研判截面；None/空=不过滤（全市场）。批210。"""
+    if not symbol:
+        return df
+    s = str(symbol).strip()
+    mask = ((df["ts_code"].astype(str).str.upper() == s.upper()) |
+            (df["name"].astype(str).str.contains(s, na=False, regex=False)))
+    return df[mask]
+
+
 class DailySelectionEngine:
     """日线选股模型（横截面版）：一档表全市场批量 → 因子 rank 归一 → 加权打分 → 排序。
 
@@ -109,7 +119,7 @@ class DailySelectionEngine:
     -- 曾 ÷circ_mv*10000 多除 1 万倍致原值恒 0.0000；rank 打分不受单调变换影响）
     """
 
-    def run(self, trade_date: str | None = None) -> list[AnalysisResult]:
+    def run(self, trade_date: str | None = None, symbol: str | None = None) -> list[AnalysisResult]:
         """横截面选股。trade_date=YYYYMMDD 历史快照（该日截面）；None=最新日。
 
         O 盲审修正（2026-08-20）：
@@ -155,9 +165,14 @@ class DailySelectionEngine:
 
         df = df.assign(score=score.round(3)).sort_values("score", ascending=False)
 
-        # rating 分位在 top_n 内算（O 审 G4：全市场分位使 top30 恒 BUY 无区分度）
-        top = df.head(self.top_n)
-        q_hi, q_lo = top["score"].quantile(0.85), top["score"].quantile(0.15)
+        # rating 分位：全市场列表用 top_n 内分位（O 审 G4）；按标的查询时
+        # 用全市场分位，避免单标的自身分位导致恒 BUY（批210）。
+        if symbol:
+            top = match_symbol_rows(df, symbol).head(self.top_n)
+            q_hi, q_lo = df["score"].quantile(0.85), df["score"].quantile(0.15)
+        else:
+            top = df.head(self.top_n)
+            q_hi, q_lo = top["score"].quantile(0.85), top["score"].quantile(0.15)
         results = []
         for row in top.to_dict("records"):
             rating = "BUY" if row["score"] >= q_hi else "AVOID" if row["score"] <= q_lo else "HOLD"

@@ -61,8 +61,21 @@ def _execute_readonly_tool(tool_name: str, args: str) -> str:
             return f"熔断: {rc.is_halted()}, 原因: {rc.halt_reason()}"
         elif tool_name == "get_astock_analysis":
             from src.astock_analysis import DailySelectionEngine
-            results = DailySelectionEngine(top_n=5).run()
-            return str([{"symbol": r.symbol, "rating": r.rating, "score": r.score} for r in results])
+            import json as _json
+            if isinstance(args, str):
+                try:
+                    _a = _json.loads(args) or {}
+                except (ValueError, TypeError):
+                    _a = {}   # 复审 P1-1：非法 JSON 回退全市场，不落外层 except
+            else:
+                _a = args if isinstance(args, dict) else {}
+            sym = str(_a.get("symbol") or "").strip()
+            results = DailySelectionEngine(top_n=5).run(symbol=sym or None)
+            items = [{"symbol": r.symbol, "rating": r.rating, "score": r.score} for r in results]
+            if sym:   # 复审 P1-2：按标的附 conclusion，与 handlers/astock_selection 同口径
+                items = [{**it, "conclusion": getattr(r, "conclusion", "")}
+                         for it, r in zip(items, results)]
+            return str(items)
         elif tool_name == "query_position":
             with get_conn() as conn:
                 cur = conn.execute(

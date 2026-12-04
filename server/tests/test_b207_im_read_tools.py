@@ -42,9 +42,11 @@ def test_astock_analysis_from_engine(monkeypatch):
         def __init__(self, *, top_n):
             assert top_n == 5
 
-        def run(self):
-            return [SimpleNamespace(symbol="600000.XSHG", rating="买入", score=0.82),
-                    SimpleNamespace(symbol="000001.XSHE", rating="持有", score=0.31)]
+        def run(self, symbol=None):   # 批210：研判支持按标的，run 新增 symbol 参数
+            return [SimpleNamespace(symbol="600000.XSHG", rating="买入", score=0.82,
+                                    conclusion="浦发银行 评分=0.820"),
+                    SimpleNamespace(symbol="000001.XSHE", rating="持有", score=0.31,
+                                    conclusion="平安银行 评分=0.310")]
 
     monkeypatch.setattr(aa, "DailySelectionEngine", _Engine)
     out = execute_read_tool("get_astock_analysis", {})
