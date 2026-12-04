@@ -19,6 +19,12 @@ from . import _transport, translate
 
 logger = logging.getLogger(__name__)
 
+# 批206：券商登录瞬间回放的历史委托错误（11000305=原单已不在柜台）计数——
+# 无害但曾以 ERROR 刷屏，按错误码分类降噪（首条 INFO 留痕，后续 DEBUG）。
+_STALE_ORDER_ERR = {"count": 0, "lock": threading.Lock()}
+_STALE_ORDER_ERR_ID = "11000305"
+_STALE_ORDER_ERR_INFO_EVERY = 20   # 首条 + 每 20 条 INFO 聚合，防持续风暴不可见
+
 # 批174：最近一次「交易委托失败」详情（兜底；无法按键时按 2s 窗配对）。
 _LAST_REJECT: dict = {"ts": 0.0, "detail": ""}
 # 2026-11-23：按 vt/orderid 键存的拒因，解决并发拒单错配（onOrderEvent 拦截层写入）。
@@ -334,6 +340,23 @@ def make_gateway(event_engine, name: str = "XTP"):
                 if "交易委托失败" in msg:
                     _LAST_REJECT["ts"] = time.time()
                     _LAST_REJECT["detail"] = text
+                eid = (error or {}).get("error_id") if isinstance(error, dict) else None
+                _stale = (str(eid) == _STALE_ORDER_ERR_ID or
+                          (isinstance(eid, (int, float)) and not isinstance(eid, bool)
+                           and float(eid) == 11000305.0))
+                if _stale:
+                    # 原单不存在＝无需再撤（券商回放或我方撤单均无害）；降噪但不丢可观测性。
+                    # 进程内计数加锁（C++ 回调线程可能并发）；每 20 条重发 INFO 聚合，
+                    # 防持续 11000305 风暴被永久 DEBUG 掩盖（双盲审 P1-2/P1-3）。
+                    with _STALE_ORDER_ERR["lock"]:
+                        _STALE_ORDER_ERR["count"] += 1
+                        _n = _STALE_ORDER_ERR["count"]
+                    if _n == 1 or (_n - 1) % _STALE_ORDER_ERR_INFO_EVERY == 0:
+                        logger.info("TD 历史委托回报降噪（原单已不在柜台，code=%s，累计 %d）: %s",
+                                    _STALE_ORDER_ERR_ID, _n, text)
+                    else:
+                        logger.debug("TD 历史委托回报（降噪 #%d）: %s", _n, text)
+                    return
                 logger.error("TD 报错: %s", text)
                 self.on_log(obj.LogData(msg=text, gateway_name=self.gateway_name))
             except Exception:   # noqa: BLE001 —— 回调链路禁抛
