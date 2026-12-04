@@ -13,7 +13,7 @@ from enum import Enum
 from src.data_platform.jsonb import jsonb
 
 from .broker import record_broker_usage
-from .factor import BarContext, DSLFactor, Factor, _check_ast_blacklist, build_bar_ctx, get_factor
+from .factor import BarContext, DSLFactor, Factor, SeriesUnavailable, _check_ast_blacklist, build_bar_ctx, get_factor
 
 logger = logging.getLogger("strategy")
 
@@ -475,8 +475,9 @@ class Strategy:
                 result[f.name] = v
             except Exception as e:
                 from src.data_platform.factor_calc import CalcUnavailable
-                if isinstance(e, CalcUnavailable):
-                    logger.warning("因子 %s 计算能力不可用（跳过聚合，不填 0）: %s", f.name, e)
+                if isinstance(e, (CalcUnavailable, SeriesUnavailable)):
+                    # 批209：数据/能力不可用都跳过聚合——0.0 当有效信号会误下单
+                    logger.warning("因子 %s 数据/能力不可用（跳过聚合，不填 0）: %s", f.name, e)
                     continue
                 if ctx.supply_degraded:
                     logger.warning("因子 %s 降级计算失败（跳过聚合，不填 0）: %s", f.name, e)

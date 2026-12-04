@@ -378,8 +378,8 @@ def load_factors_from_db() -> list[str]:
         for name, category, description, code, params, needs_history, ftype, needs_raw, \
                 template_key, read_only, derived_from in rows:
             import json
-            params_dict = json.loads(params) if isinstance(params, str) else (params or {})
             try:
+                params_dict = json.loads(params) if isinstance(params, str) else (params or {})
                 # 糖映射 load 侧：NULL needs 列 ≡ {"bar_minute": int 列值}
                 if needs_raw is None:
                     final_needs = merge_needs(None, int(needs_history or 0))
@@ -637,7 +637,7 @@ def register_custom_factor(name: str, category: str, code: str,
     if name.startswith("dsl:") or name == "dsl":
         raise ValueError("因子名禁用 dsl: 前缀与 dsl 本名（内联 DSL 路径保留字/内置注册键）")
     if ftype not in ("python", "bar_factor", "dsl", "tick_factor", None):
-        raise ValueError(f"未知因子类型: {ftype}（python|dsl）")
+        raise ValueError(f"未知因子类型: {ftype}（bar_factor|dsl|tick_factor）")
     if ftype is None:
         # 调用方不带 type 时读存量行，避免 DSL 因子被误当 python 编译
         try:
@@ -717,7 +717,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "name": name, "category": category, "params": params or {},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
-            "needs_history": needs_history, "type": "bar_factor",
+            "needs_history": needs_history, "type": ftype,   # 批209 修：与 DB/重载同源
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "selectable": True,

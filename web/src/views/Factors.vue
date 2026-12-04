@@ -235,7 +235,7 @@ const openEdit = (row) => {
     code: row.code || '',
     paramsStr: JSON.stringify(row.params || {}, null, 2),
     needsHistory: row.needs_history || 0,
-    ftype: row.type === 'dsl' ? 'dsl' : 'python',
+    ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
   }
   codeValid.value = null
   codeError.value = ''
