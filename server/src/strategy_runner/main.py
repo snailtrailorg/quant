@@ -333,6 +333,16 @@ from src.strategy_runner.td_registry import TD_BUILDERS, build_td_runtime
 _TD_BUILDERS = TD_BUILDERS
 
 
+def td_terminal_for_task(tid: int) -> int:
+    """批204：live_task 的 TD 会话号（任务号段 3..99，账号级 2 独占常驻 td-exec）。
+
+    真源=session_slot._terminal_for("td", tid, None)；抽此函数供行为断言直接调用，
+    避免测试为了验证一行透传而 mock 整条 hub 启动链。
+    """
+    from src.strategy_runner.session_slot import _terminal_for
+    return _terminal_for("td", tid, None)
+
+
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
                   account_id=None, owner_username=None, is_paper=False, drive_freq=None,
                   signal_freq=None, exec_freq=None, signal_trigger=None, intent_ttl_min=None,
@@ -430,7 +440,10 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     else:
         # 批 65a：单入口分发（EX_CONFIG 异常处理留此调用点——78=RestartPrevent 豁免防重启风暴）
         try:
-            rt = build_td_runtime(provider, ee, tid, account_id, boot_epoch)
+            # 批204：TD 会话按任务号段分配（session_slot.py:4「TD 每任务一个会话」）；
+            # 与账号级常驻 td-exec 的 code_terminal(td_code) 固定号分离，避免抢号拒启。
+            rt = build_td_runtime(provider, ee, tid, account_id, boot_epoch,
+                                  terminal_id=td_terminal_for_task(tid))
         except Exception as e:
             logger.error("TD 运行时组装失败（provider=%s），拒绝启动: %s", provider, e)
             sys.exit(EX_CONFIG)

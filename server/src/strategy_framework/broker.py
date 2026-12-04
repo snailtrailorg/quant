@@ -128,11 +128,11 @@ def runner_client_id(task_id: int | None) -> int | None:
 
     XTP 普通用户 client_id 须 1-99（xtp_trader_api.h:602）；hub MD 占 broker 默认号，
     多 worker TD 若共用默认号会撞号（同账户同 client_id 仅一个 TD session，后面的登录
-    无法连接）。派生 2-99 区间（task_id 映射），同时 running 任务数 < 98 时不冲突。
+    无法连接）。派生 3-99 区间（task_id 映射；2 独占给账号级常驻 td-exec），与 session_slot._terminal_for("td",tid,None) 同式对齐；任务数 < 97 时不冲突。
     """
     if task_id is None:
         return None
-    return (int(task_id) - 1) % 98 + 2
+    return (int(task_id) - 1) % 97 + 3
 
 
 def xtp_setting_from(cred: dict, params: dict) -> dict:

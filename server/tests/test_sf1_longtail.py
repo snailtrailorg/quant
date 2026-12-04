@@ -270,8 +270,8 @@ def test_runner_client_id_derivation():
     """worker TD 独立 client_id：1-99 范围（XTP 普通用户），避开 hub MD 默认号。"""
     from src.strategy_framework.broker import runner_client_id
     assert runner_client_id(None) is None
-    assert runner_client_id(1) == 2     # (1-1)%98+2
-    assert runner_client_id(8) == 9
+    assert runner_client_id(1) == 3     # (1-1)%97+3（2 独占 td-exec）
+    assert runner_client_id(8) == 10
     # 范围锁：任意 task_id 都落在 2-99（普通用户 1-99，避开 hub MD 的 broker 默认号）
     for tid in range(1, 300):
         cid = runner_client_id(tid)

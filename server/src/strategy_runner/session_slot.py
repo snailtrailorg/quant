@@ -1,7 +1,7 @@
 """批 172d P3 · 会话号段租约（DB 单语句原子抢占）。
 
 唯一域 = (account_id, provider, terminal_id)（D32 §9.5）：
-- TD 每任务一个会话：terminal_id = (tid-1)%98+2（2..99）
+- TD 每任务一个会话：terminal_id = (tid-1)%97+3（3..99；2 独占给账号级常驻 td-exec）
 - MD 每账号一个会话：账号行预留号（当前域 [1,1]）
 - 心跳 15s / TTL 45s；renew 与 release 都带 holder 条件（防旧进程删新主）
 
@@ -59,7 +59,7 @@ def _default_holder() -> str:
 def _terminal_for(role: str, tid: int, terminal_id: int | None) -> int:
     lo, hi = TD_TERMINAL_RANGE if role == "td" else MD_TERMINAL_RANGE
     if role == "td":
-        candidate = terminal_id if terminal_id is not None else (tid - 1) % 98 + 2
+        candidate = terminal_id if terminal_id is not None else (tid - 1) % 97 + 3
     else:
         if terminal_id is None:
             raise SessionConfigError("MD 会话必须显式给 terminal_id（账号预留号）")

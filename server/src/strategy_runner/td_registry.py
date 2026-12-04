@@ -42,19 +42,24 @@ def code_terminal(td_code: str) -> int:
 
 
 def build_td_runtime(provider, ee, tid, td_code: str, boot_epoch,
-                     *, client_id=None, order_prefix=None) -> dict | None:
+                     *, client_id=None, order_prefix=None, terminal_id=None) -> dict | None:
     """单入口分发：未注册返 None（调用方走 stub 硬闸分支）。
 
     已注册但返 None/缺键=builder bug → raise（防静默落 stub 装死——批 63 P4 第二实例的
     前向防御）；缺键在消费点（main try 外）会 KeyError 退码 1 重启 churn，此处校验转 78。
 
     批188：新增账号级号段注入口 client_id/order_prefix（TD 执行进程每账号单连接、固定号）。
-    传入则 builder 用之；None 时回落既有任务号段派生（live_task 路径兼容不变）。
+    批204：新增 terminal_id 注入口——TD 会话按角色分流：live_task 传 (tid-1)%97+3（3..99；2 独占常驻 td-exec）
+    （session_slot.py 设计契约「TD 每任务一个会话」），常驻 td-exec 不传、仍用
+    code_terminal(td_code)（账号级固定号）。None 时 builder 回落 code_terminal（兼容存量）。
     """
     builder = TD_BUILDERS.get(provider)
     if builder is None:
         return None
-    rt = builder(ee, tid, td_code, boot_epoch, client_id=client_id, order_prefix=order_prefix)
+    _kw = {"client_id": client_id, "order_prefix": order_prefix}
+    if terminal_id is not None:      # 批204：兼容未同步 terminal_id 的存量/外挂 builder
+        _kw["terminal_id"] = terminal_id
+    rt = builder(ee, tid, td_code, boot_epoch, **_kw)
     if rt is None:
         raise RuntimeError(f"TD builder {provider} 返回 None（契约须八键 dict）")
     missing = [k for k in _RT_KEYS if k not in rt]
@@ -64,7 +69,8 @@ def build_td_runtime(provider, ee, tid, td_code: str, boot_epoch,
 
 
 @register_td_builder("xtp")
-def _build_xtp_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, order_prefix=None) -> dict:
+def _build_xtp_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, order_prefix=None,
+                       terminal_id=None) -> dict:
     """XTP TD 运行时组装（唯一路径=providers/xtp 端口）。
 
     旧 ThinTdGateway + XtpTdApi + XTPAdapter 组装已于批 172d 删除；
@@ -94,7 +100,7 @@ def _build_xtp_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, ord
     _td_open = xtp_session_window_open(_dtnow.now(), _lead, _lag, trading_day=_itd())
 
     slot = SessionSlotAllocator.acquire(_login_key, "xtp", "td", tid, boot_epoch, _td_open,
-                                        terminal_id=code_terminal(td_code))
+                                        terminal_id=terminal_id if terminal_id is not None else code_terminal(td_code))
     _alert = make_alert()
     gw = _td.make_gateway(ee)
     td_api = _td._transport.td_api_cls()(gw)
@@ -111,7 +117,8 @@ def _build_xtp_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, ord
 
 
 @register_td_builder("emt_emq")
-def _build_emt_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, order_prefix=None) -> dict:
+def _build_emt_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, order_prefix=None,
+                       terminal_id=None) -> dict:
     """EMT 极速柜台 TD 运行时（P4 收口：唯一路径=providers/emt 插件端口）。
 
     EmtAdapter 兼任 gw/td_api（薄壳：connect(setting)=Login；connect_status 属性——
@@ -154,7 +161,7 @@ def _build_emt_runtime(ee, tid, td_code: str, boot_epoch, *, client_id=None, ord
     td_open = xtp_session_window_open(_dt.now(), lead, lag, trading_day=is_trading_day())
 
     slot = SessionSlotAllocator.acquire(_login_key, "emt_emq", "td", tid, boot_epoch, td_open,
-                                        terminal_id=code_terminal(td_code))
+                                        terminal_id=terminal_id if terminal_id is not None else code_terminal(td_code))
 
     from src.registry import DOMAIN_TRADING, pick
     plugin = pick(DOMAIN_TRADING, "emt_emq", set(), "plugin")   # 取插件实体（端口由插件 build 返回）

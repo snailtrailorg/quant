@@ -393,11 +393,11 @@ def test_snapshot_cycle_cadence_and_gate():
 
 
 # ——— 建连入参：tid 必须是 int ———
-# 钉反面：session_slot._terminal_for 做 (tid-1)%98+2；传 str 在 prod 直接 TypeError 崩进程
+# 钉反面：session_slot._terminal_for 做 (tid-1)%97+3；传 str 在 prod 直接 TypeError 崩进程
 # （单测全绿也看不见——此处断言实际调用参数类型）。
 
 def test_build_passes_int_tid():
-    """M5：tid 现由 code_terminal(code) 派生稳定整数（session_slot 做 (tid-1)%98+2 算术）。"""
+    """M5：tid 现由 code_terminal(code) 派生稳定整数（session_slot 做 (tid-1)%97+3 算术（2 独占常驻 td-exec））。"""
     from src.td_exec import main as M
     ex = M.TdExec.__new__(M.TdExec)
     ex.td_code = "td-xtp"

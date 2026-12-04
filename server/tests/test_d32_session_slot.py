@@ -45,7 +45,7 @@ def _acquire(holder="h1", tid=1, role="td", terminal=None):
 
 def test_acquire_and_release():
     s = _acquire()
-    assert s.terminal_id == 2 and s.order_prefix == "t1:e1000:"
+    assert s.terminal_id == 3 and s.order_prefix == "t1:e1000:"   # 批204：任务号段 3..99
     with get_conn() as c:
         assert c.execute("SELECT holder FROM provider_session_slot WHERE login_key=%s",
                          (ACC,)).fetchone()[0] == "h1"
