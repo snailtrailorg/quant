@@ -20,28 +20,22 @@ def test_match_by_code_and_chinese_name():
 
 
 def test_handlers_pass_symbol_and_show_detail(monkeypatch):
-    import src.astock_analysis as aa
+    """批211：研判工具转接个股 AI 分析（原批210 的全市场过滤已不作为工具数据源）。"""
+    import src.astock_analysis.stock_ai as sd
     from src.im_bot.handlers import execute_read_tool
 
     seen = {}
 
-    class _Engine:
-        def __init__(self, *, top_n):
-            assert top_n == 5
+    def _analyze(symbol, role="analyst", caller=""):
+        seen["symbol"] = symbol
+        return "共进股份(通信设备) 收14.12 评分=0.500; 风险信号多于催化"
 
-        def run(self, symbol=None):
-            seen["symbol"] = symbol
-            return [SimpleNamespace(symbol="603118.SH", rating="BUY", score=0.4,
-                                    conclusion="共进股份 收10.20 评分=0.400")]
-
-    monkeypatch.setattr(aa, "DailySelectionEngine", _Engine)
-    # 生产 tool_call 的 arguments 是 JSON 字符串（审稿 P0-1）
+    monkeypatch.setattr(sd, "analyze_stock_text", _analyze)
+    # 生产 tool_call 的 arguments 是 JSON 字符串
     out = execute_read_tool("get_astock_analysis", '{"symbol":"共进股份"}')
-    assert seen["symbol"] == "共进股份"
-    assert "603118.SH" in out and "BUY" in out and "评分" in out
-    # 非法 JSON 回退全市场列表，不得崩
-    assert "603118.SH" in execute_read_tool("get_astock_analysis", "not-json")
-
+    assert seen["symbol"] == "共进股份" and "评分" in out
+    # 非法 JSON → 无 symbol → 提示指定标的，不得崩
+    assert "请告诉我要研判的标的" in execute_read_tool("get_astock_analysis", "not-json")
 
 def test_run_uses_market_wide_rating_for_single_symbol(monkeypatch):
     """单标的 rating 用全市场分位：最低分标的应 AVOID，不能恒 BUY。"""
@@ -77,25 +71,18 @@ def test_run_uses_market_wide_rating_for_single_symbol(monkeypatch):
 
 
 def test_chat_tool_handles_bad_json_and_shows_conclusion(monkeypatch):
-    """复审 P1：chat 只读工具非法 JSON 回退全市场；按标的附 conclusion。"""
-    import src.astock_analysis as aa
+    """批211：chat 研判工具转接个股 AI 分析，非法 JSON→提示指定标的。"""
+    import src.astock_analysis.stock_ai as sd
     from src.web_api.routes.chat import _execute_readonly_tool
 
     seen = []
 
-    class _Engine:
-        def __init__(self, *, top_n):
-            assert top_n == 5
+    def _analyze(symbol, role="analyst", caller=""):
+        seen.append(symbol)
+        return "共进股份(通信设备) 收14.12 评分=0.500; 风险信号多于催化"
 
-        def run(self, symbol=None):
-            seen.append(symbol)
-            return [SimpleNamespace(symbol="603118.SH", rating="BUY", score=0.4,
-                                    conclusion="共进股份 收10.20 评分=0.400")]
-
-    monkeypatch.setattr(aa, "DailySelectionEngine", _Engine)
-    # 非法 JSON → 回退全市场（symbol=None），不抛异常
+    monkeypatch.setattr(sd, "analyze_stock_text", _analyze)
     out = _execute_readonly_tool("get_astock_analysis", "not-json")
-    assert seen[-1] is None and "603118.SH" in out
-    # 按标的 → 传 symbol + 带 conclusion
+    assert seen == [] and "请告诉我要研判的标的" in out
     out = _execute_readonly_tool("get_astock_analysis", '{"symbol":"共进股份"}')
-    assert seen[-1] == "共进股份" and "conclusion" in out and "评分" in out
+    assert seen == ["共进股份"] and "评分" in out

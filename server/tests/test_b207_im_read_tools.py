@@ -35,24 +35,21 @@ def test_query_position_empty(monkeypatch):
 
 
 def test_astock_analysis_from_engine(monkeypatch):
-    import src.astock_analysis as aa
+    """批211：研判工具接个股 AI 分析（非全市场选股）。"""
+    import src.astock_analysis.stock_ai as sd
     from src.im_bot.handlers import execute_read_tool
 
-    class _Engine:
-        def __init__(self, *, top_n):
-            assert top_n == 5
+    seen = {}
 
-        def run(self, symbol=None):   # 批210：研判支持按标的，run 新增 symbol 参数
-            return [SimpleNamespace(symbol="600000.XSHG", rating="买入", score=0.82,
-                                    conclusion="浦发银行 评分=0.820"),
-                    SimpleNamespace(symbol="000001.XSHE", rating="持有", score=0.31,
-                                    conclusion="平安银行 评分=0.310")]
+    def _analyze(symbol, role="analyst", caller=""):
+        seen["symbol"] = symbol
+        seen["caller"] = caller
+        return "共进股份(通信设备) 收14.12 评分=0.5; 趋势偏弱"
 
-    monkeypatch.setattr(aa, "DailySelectionEngine", _Engine)
-    out = execute_read_tool("get_astock_analysis", {})
-    assert "600000.XSHG" in out and "0.82" in out
-    assert "待 astock_analysis 运行产出" not in out
-
+    monkeypatch.setattr(sd, "analyze_stock_text", _analyze)
+    out = execute_read_tool("get_astock_analysis", '{"symbol":"603118"}')
+    assert seen["symbol"] == "603118" and "趋势偏弱" in out
+    assert "请告诉我要研判的标的" in execute_read_tool("get_astock_analysis", "{}")
 
 def test_finance_tools_gated_to_live_control():
     from src.llm_gateway.gateway import gateway
@@ -62,7 +59,7 @@ def test_finance_tools_gated_to_live_control():
               gateway._filter_tools("trader", None, {"read", "live_control"})}
     assert "query_position" not in viewer and "query_pnl" not in viewer
     assert "query_position" in trader and "query_pnl" in trader
-    assert "get_astock_analysis" in viewer   # 研判仍属普通读类
+    assert "get_astock_analysis" not in viewer   # 批211：研判收口到 strategy_control
 
 
 def test_execute_read_tool_rejects_unallowed(monkeypatch):

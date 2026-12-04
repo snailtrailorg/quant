@@ -289,6 +289,12 @@ class LLMGateway:
                         else role in ("trader", "admin"))
         if not _may_finance:
             allowed = [t for t in allowed if t.name not in _finance]
+        # 批211：个股 AI 研判触发 LLM 计费，收口到 strategy_control（与网页分析按钮同键）。
+        # 群聊钳 read 后不含该键 → 工具集不带研判（防群成员刷计费）。
+        _may_analyze = (("strategy_control" in perms) if perms is not None
+                        else role in ("analyst", "trader", "admin"))
+        if not _may_analyze:
+            allowed = [t for t in allowed if t.name != "get_astock_analysis"]
         if perms is not None:
             # ⚠️ 批 77 续：`emergency_halt` 挂 `halt` 键（**admin 独占**），**不再**由 `trade`
             # 连坐放行——修前条件 `"trade" in perms or "halt" in perms` 让任何能下单的角色

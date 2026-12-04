@@ -31,7 +31,7 @@ def _get_max_tool_turns() -> int:
     return 5
 
 
-def execute_read_tool(name: str, args: dict, allowed: set | None = None) -> str:
+def execute_read_tool(name: str, args: dict, allowed: set | None = None, role: str = "analyst") -> str:
     """执行读类工具（直接查询，无副作用）。操作类走 execute_confirmed_tool（用户确认后）。
     （批13 自 feishu_client 随迁——内容平台无关，留原地会让通用层反向依赖平台实现，A-P2-4）"""
     try:
@@ -79,17 +79,20 @@ def execute_read_tool(name: str, args: dict, allowed: set | None = None) -> str:
                 f"{acct}: {float(pnl or 0):+.2f}（总资产 {float(tv or 0):.2f}）"
                 for acct, (tv, pnl, _ts) in items)
         if name == "get_astock_analysis":
-            from src.astock_analysis import DailySelectionEngine
+            # 批211：个股 AI 研判（非全市场选股）——与网页 /stock/{symbol}/analyze 同源
+            from src.astock_analysis.stock_ai import (
+                LLMUnavailable, SymbolNotFound, analyze_stock_text,
+            )
             sym = str(args.get("symbol") or "").strip()
-            results = DailySelectionEngine(top_n=5).run(symbol=sym or None)
-            if not results:
-                return f"暂无 {sym} 的研判结果" if sym else "暂无研判结果"
-            if sym:
-                return "A股研判 " + "; ".join(
-                    f"{r.symbol}({r.rating}, {float(r.score or 0):.2f}): {r.conclusion}"
-                    for r in results)   # 按标的：带因子明细
-            return "A股研判: " + "; ".join(
-                f"{r.symbol}({r.rating}, {float(r.score or 0):.2f})" for r in results)
+            if not sym:
+                return "请告诉我要研判的标的（如 603118 或 共进股份）"
+            try:
+                text = analyze_stock_text(sym, role=role, caller="im_astock_analysis")
+            except SymbolNotFound:
+                return f"未识别标的 {sym}"
+            except LLMUnavailable as e:
+                return f"研判暂不可用: {e}"
+            return text[:2000] + ("\n（完整分析见网页个股详情页）" if len(text) > 2000 else "")
         return f"工具 {name} 未实现"
     except Exception as e:
         return f"工具 {name} 执行失败: {e}"
@@ -151,7 +154,7 @@ def handle_incoming(provider: str, bot_id: int, im_user_id: str, text: str,
                         confirm_card(tc["name"], tc.get("arguments", {}))
                     has_operational = True
                 else:
-                    result = execute_read_tool(tc["name"], tc.get("arguments", {}), allowed=allowed_names)
+                    result = execute_read_tool(tc["name"], tc.get("arguments", {}), allowed=allowed_names, role=role)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             if has_operational:
                 if confirm_card is None:

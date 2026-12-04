@@ -58,7 +58,7 @@ def test_filter_viewer_read_only(gateway):
     names = [t["function"]["name"] for t in tools]
     assert "query_position" not in names   # 批207：财务工具收口到 live_control
     assert "query_pnl" not in names
-    assert "get_astock_analysis" in names  # 研判仍属普通读类
+    assert "get_astock_analysis" not in names  # 批211：研判收口到 strategy_control
     assert "emergency_halt" not in names
     assert "risk_resume" not in names
 
