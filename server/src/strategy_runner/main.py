@@ -488,8 +488,6 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                          enabled=True, factors=factors or [], aggregator=aggregator or {},
                          params=params or {}, drive_freq=drive_freq,
                          signal_freq=signal_freq or "", exec_freq=exec_freq or "",
-                         signal_trigger=signal_trigger or "pre_open",
-                         intent_ttl_min=int(intent_ttl_min or 240),
                          freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick))
     strategy = Strategy.from_config(cfg, adapter)
     # 批15：owner 经实例属性注入（不动构造签名——from_config 调用点含 backtest.py，

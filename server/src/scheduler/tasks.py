@@ -1922,9 +1922,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         params=merged_params,
         drive_freq=_drive_freq,
         signal_freq=(sc[4] if sc and len(sc) > 4 else "") or "",
-        exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
-        signal_trigger=(sc[6] if sc and len(sc) > 6 else "pre_open") or "pre_open",
-        intent_ttl_min=int((sc[7] if sc and len(sc) > 7 else 0) or 240))
+        exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "")
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),
