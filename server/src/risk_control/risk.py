@@ -71,6 +71,7 @@ DEFAULT_RULES = {
         "max_single_amount": 100000,  # 单笔金额上限（#29 风控覆写：超限截断 volume）
     },
     "crypto": {
+        "max_trades_per_day": 10,   # 批208：加密逐仓+5x杠杆，频次闸比场内更严
         "leverage_max": 5,
         "margin_mode": "isolated",
         "pin_protection": True,
@@ -437,6 +438,40 @@ class RiskControl:
             return self._check_etf_conv(order, account_id)
         return RiskDecision(approved=True, reason="通过")
 
+    # 批208：分市场频次闸 helper——实现单源，规则/计数按市场分层（非全局共用）
+    def _check_daily_trade_count(self, order: dict, rules: dict, market: str) -> RiskDecision | None:
+        """按 (market, strategy_id, 当日) 计已下委托数；超限拒单，计数失败 fail-closed。
+
+        阈值来自传入市场的 rules（etf_conv=20 / crypto=10 可各自在 Web 规则页改），
+        计数按 symbol 市场后缀分桶，两市场互不占额度。
+        """
+        strategy_id = order.get("strategy_id")
+        max_trades = rules.get("max_trades_per_day", 0)
+        if not strategy_id or not max_trades:
+            return None
+        try:
+            import datetime as _dt
+            today = _dt.datetime.now().strftime('%Y-%m-%d')
+            pat = [f"%{s}" for s in (".XBIN", ".XOKX", ".BINANCE", ".OKX", "PERP")]
+            clause = ("AND symbol LIKE ANY(%s::text[])" if market == "crypto"
+                      else "AND symbol NOT LIKE ALL(%s::text[])")
+            with get_conn() as conn:
+                cur = conn.execute(
+                    "SELECT COUNT(*) FROM order_log WHERE strategy_id=%s "
+                    "AND (ts AT TIME ZONE 'Asia/Shanghai')::date=%s "
+                    "AND status != 'send_failed' " + clause,
+                    (strategy_id, today, pat))
+                n = cur.fetchone()[0]
+            if n >= max_trades:
+                return RiskDecision(approved=False,
+                                    reason=f"当日已下 {n} 单达上限 {max_trades}（{market}/max_trades_per_day）",
+                                    severity="warn", rule="MAX_TRADES_PER_DAY")
+        except Exception as e:
+            logger.warning("%s max_trades_per_day 计数失败（fail-closed）: %s", market, e)
+            return RiskDecision(approved=False, reason=f"交易频次校验失败: {e}",
+                                severity="critical", rule="TRADE_COUNT_ERROR")
+        return None
+
     def _check_etf_conv(self, order: dict, account_id) -> RiskDecision:
         """场内（可转债/场内基金）风控。account_id 来自 _check_order_inner 形参（单一真源，勿用 order 键分叉）。"""
         rules = self._rules["etf_conv"]  # _merged_rules 保证存在（SB2-F-30）
@@ -447,29 +482,10 @@ class RiskControl:
             return RiskDecision(approved=False, reason=f"委托数量无效: {volume}", severity="critical", rule="INVALID_VOLUME")
         if price <= 0:
             return RiskDecision(approved=False, reason="委托价格无效（缺失则无法评估金额，fail-closed）", severity="critical", rule="INVALID_PRICE")
-        # SC3（F-28 频次护栏）：max_trades_per_day 实装——按 order_log 当日有效单计数
-        strategy_id = order.get("strategy_id")
-        max_trades = rules.get("max_trades_per_day", 0)
-        if strategy_id and max_trades:
-            try:
-                import datetime as _dt
-                today = _dt.datetime.now().strftime('%Y-%m-%d')
-                with get_conn() as conn:
-                    cur = conn.execute(
-                        # 批 68：语义=已下委托数（对状态推进免疫——回写上线后成交/撤单出旧 IN
-                        # 列表=击穿日频次闸；send_failed 前后都不计〔本地拒发未达柜台〕）
-                        "SELECT COUNT(*) FROM order_log WHERE strategy_id=%s AND (ts AT TIME ZONE 'Asia/Shanghai')::date=%s "
-                        "AND status != 'send_failed'",
-                        (strategy_id, today))
-                    n = cur.fetchone()[0]
-                if n >= max_trades:
-                    return RiskDecision(approved=False,
-                                        reason=f"当日已下 {n} 单达上限 {max_trades}（max_trades_per_day）",
-                                        severity="warn", rule="MAX_TRADES_PER_DAY")
-            except Exception as e:
-                # 计数失败 fail-closed（PG 故障时 _get_global_state 已先拒，这里是双保险）
-                logger.warning("max_trades_per_day 计数失败（fail-closed 拒单）: %s", e)
-                return RiskDecision(approved=False, reason=f"交易频次校验失败: {e}", severity="critical", rule="TRADE_COUNT_ERROR")
+        # 批208：分市场频次闸（helper 单实现，规则/计数按 etf_conv 分层）
+        _freq = self._check_daily_trade_count(order, rules, "etf_conv")
+        if _freq is not None:
+            return _freq
         # P2 修复（2026-08-20 双盲审计 F5.1）：single_position_pct 原只有默认值零判定——
         # 规则表展示存在但闸不存在（认知误导）。实装：BUY 后标的市值/账户总值 超限拒单。
         if str(order.get("action", "")).upper() == "BUY":
@@ -512,6 +528,10 @@ class RiskControl:
     def _check_crypto(self, order: dict, state) -> RiskDecision:
         """加密专属风控（P3-9 补全：杠杆+逐仓+日亏损+单笔金额）。state 复用 _check_order_inner 已算（免二次查库）。"""
         rules = self._rules["crypto"]
+        # 批208：加密独立频次闸（阈值取 crypto 规则段，计数按市场分桶）
+        _freq = self._check_daily_trade_count(order, rules, "crypto")
+        if _freq is not None:
+            return _freq
         leverage = order.get("leverage", 1)
         if leverage > rules["leverage_max"]:
             return RiskDecision(approved=False, reason=f"杠杆 {leverage}x 超上限 {rules['leverage_max']}x", severity="warn", rule="LEVERAGE_MAX")

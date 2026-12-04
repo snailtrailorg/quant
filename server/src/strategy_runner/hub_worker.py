@@ -73,7 +73,7 @@ def consume_risk_cmd(r, adapter, tid: str, account_id=None, td_api=None,
     if not raw:
         return None
     try:
-        cmd = json.loads(raw) if isinstance(raw, str) else {}
+        cmd = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
     except (ValueError, TypeError):
         cmd = {}
     item = {
@@ -808,6 +808,7 @@ def run(ctx: dict) -> None:
     def _drain_before_exit(where: str) -> None:
         """exit_process(0) 前置位 + 限时 drain；超时写 :final(interrupted) + _alert
         + order_log 标 interrupted（件四：不留半截平仓无痕、never-silent）。"""
+        risk_poller.stop()   # 批208：先停 GETDEL 线程，防 drain 后命令投递到无消费者队列
         req_id = emergency.current_req_id
         verb = emergency.current_verb
         closing.set()
@@ -948,7 +949,7 @@ def run(ctx: dict) -> None:
         if not raw:
             return
         try:
-            payload = json.loads(raw) if isinstance(raw, str) else {}
+            payload = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
         except (ValueError, TypeError):
             payload = {}
         operator = payload.get("operator") or "?"
@@ -1157,15 +1158,15 @@ def run(ctx: dict) -> None:
     loop.every("zombie-claim", 5.0, _zombie_claim)   # xautoclaim 僵尸认领（评审 S3）
     loop.every("unfreeze-poll", 5.0, _unfreeze_poll)  # 批 76 F2：人工解冻请求消费（Valkey 键）
 
-    def _risk_cmd_poll():
-        """批 171s：急停命令消费——主循环拍只 GETDEL→投递→立即返回（1s 注册保持）。"""
-        try:
-            consume_risk_cmd(r, adapter, tid, account_id=account_id, td_api=td_api,
-                             cmd_queue=emergency.cmd_queue)
-        except Exception as e:   # noqa: BLE001 —— 命令通道故障不伤主循环
-            logger.debug("急停命令轮询失败: %s", e)
+    # 批208：急停 GETDEL 移出主循环——独立线程，tick 发单等回执时仍秒级消费急停
+    from src.strategy_runner.risk_cmd_poller import RiskCmdPoller
 
-    loop.every("risk-cmd-poll", 1.0, _risk_cmd_poll)   # 批 171n：秒级响应（period=0.0 每步太密）
+    def _consume_risk_cmd(r):
+        consume_risk_cmd(r, adapter, tid, account_id=account_id, td_api=td_api,
+                         cmd_queue=emergency.cmd_queue)
+
+    risk_poller = RiskCmdPoller(consume=_consume_risk_cmd)
+    risk_poller.start()
 
     # 批203：DB cron 定时事件消费——主循环内 GETDEL→调固定回调（单一执行域）
     def _schedule_poll():
@@ -1173,7 +1174,7 @@ def run(ctx: dict) -> None:
             raw = r.getdel(f"sched:event:{tid}")
             if not raw:
                 return
-            ev = json.loads(raw) if isinstance(raw, str) else {}
+            ev = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
             cb = ev.get("callback") or ""
             if cb:
                 strategy.dispatch_schedule(cb, ev)
@@ -1187,6 +1188,7 @@ def run(ctx: dict) -> None:
     except KeyboardInterrupt:
         pass
     finally:   # 原生库拆除规避（同 hub/direct）；正常停止/NOGROUP 已在钩子/sleeper 内带码直达
+        risk_poller.stop()   # 批208：先停 GETDEL 线程，再排空急停队列
         # wd-20 §1.5 裁定②：崩溃退出留痕（finally 捕获在飞异常——os._exit 前最后窗口）
         import sys as _sys
         _exc = _sys.exc_info()[0]

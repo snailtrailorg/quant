@@ -159,7 +159,6 @@ class TestWiringMatrix:
         "snapshot": 60.0, "halt-edge": 0.0, "factor-recalc": 5.0,
         "td-reconnect": 0.0, "zombie-claim": 5.0,
         "unfreeze-poll": 5.0,   # 批 76 F2：人工解冻请求消费（Valkey 键）
-        "risk-cmd-poll": 1.0,   # 批 171n：急停命令消费（cancel-all/close-all GETDEL）
         "schedule-poll": 1.0,   # 批203：DB cron 定时事件消费
         "tick-feed": 1.0,       # 批203：tick 事件供给
         "daily-roll": 0.0,      # 批 119：daily_history 日界滚动（每步；不依赖 session 沿）

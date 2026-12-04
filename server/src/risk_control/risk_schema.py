@@ -49,6 +49,8 @@ RISK_PARAM_SCHEMA: dict[str, dict] = {
              "default": 0.05, "step": 0.01, "precision": 4, "percent": True},
             {"key": "max_single_amount", "dtype": "float", "lo": 0, "hi": 1e12, "lo_open": True,
              "default": 500000, "step": 10000, "precision": 0, "optional": True},   # DEFAULT 无键、:373 .get 消费
+            {"key": "max_trades_per_day", "dtype": "int", "lo": 0, "hi": 10000,
+             "default": 10, "step": 1, "precision": 0, "zero_note": True},   # 批208：加密独立频次闸，0=不限制
         ],
     },
     # —— registry 三类：存储未生效（load_rules_from_db 零调用——激活属另批裁定）——

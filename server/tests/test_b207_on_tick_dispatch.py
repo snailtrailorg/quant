@@ -64,7 +64,7 @@ def test_none_and_invalid_signal_no_emit():
         symbol="600000.XSHG", volume=100, price=10.2)
     dispatch_tick(st, store, {"_last_tick_ts": "2024-01-02 09:30:00"},
                   "md-xtp", "600000.XSHG")
-    assert st.emit_signal.call_count == 1   # HOLD 交给 emit_signal 过滤，不在分发层误判
+    assert st.emit_signal.call_count == 0   # HOLD 在分发层过滤，不占位冷却
 
 
 def test_empty_tick_no_dispatch():
@@ -73,3 +73,39 @@ def test_empty_tick_no_dispatch():
     store.tick_series.return_value = []
     dispatch_tick(st, store, {}, "md-xtp", "600000.XSHG")
     st.on_tick.assert_not_called()
+
+
+def test_sell_bypasses_throttle():
+    """止损 SELL 不能被 5s 冷却吞掉（双盲审 A-P0-1）。"""
+    import time
+    from src.strategy_framework.strategy import Action, Signal
+    st = _strategy()
+    st.on_tick.return_value = Signal(action=Action.SELL, symbol="600000.XSHG",
+                                     volume=100, price=10.2)
+    store = MagicMock()
+    store.tick_series.side_effect = [
+        [{"ts": "2024-01-02 09:30:01", "last_price": 10.2}],
+        [{"ts": "2024-01-02 09:30:02", "last_price": 10.1}],
+    ]
+    state = {"_last_tick_ts": "2024-01-02 09:30:00", "_last_emit_ts": time.time(),
+             "_last_emit_dir": "SELL"}
+    for _ in range(2):
+        dispatch_tick(st, store, state, "md-xtp", "600000.XSHG")
+    assert st.emit_signal.call_count == 2
+
+
+def test_buy_throttled_by_5s_and_same_direction():
+    import time
+    st = _strategy()
+    store = MagicMock()
+    store.tick_series.return_value = [{"ts": "2024-01-02 09:30:02", "last_price": 10.2}]
+    # 5s 内 BUY
+    dispatch_tick(st, store, {"_last_tick_ts": "2024-01-02 09:30:00",
+                              "_last_emit_ts": time.time(), "_last_emit_dir": "SELL"},
+                  "md-xtp", "600000.XSHG")
+    assert st.emit_signal.call_count == 0
+    # 同方向 BUY（已过 5s）
+    dispatch_tick(st, store, {"_last_tick_ts": "2024-01-02 09:30:00",
+                              "_last_emit_ts": 0, "_last_emit_dir": "BUY"},
+                  "md-xtp", "600000.XSHG")
+    assert st.emit_signal.call_count == 0

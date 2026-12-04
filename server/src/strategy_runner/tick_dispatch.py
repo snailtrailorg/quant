@@ -33,10 +33,23 @@ def dispatch_tick(strategy, store, state: dict, md_code: str, symbol: str) -> No
     sig = strategy.on_tick(tick)
     if sig is None:
         return
-    from src.strategy_framework.strategy import Signal
+    from src.strategy_framework.strategy import Action, Signal
     if not isinstance(sig, Signal):
         logger.warning("on_tick 返回非 Signal（忽略）: %r", type(sig).__name__)
         return
+    if getattr(sig, "action", None) == Action.HOLD:
+        return   # HOLD 不占位冷却
+    # 批208：tick 发单节流——5s 冷却 + 同方向不重发，降低主循环被回执占用概率
+    import time
+    now = time.time()
+    _dir = getattr(sig.action, "name", str(sig.action))
+    # SELL/减仓绕过节流：止损不能被冷却吞掉（双盲审 A-P0-1）
+    if _dir != "SELL" and (now - state.get("_last_emit_ts", 0) < 5.0
+                           or state.get("_last_emit_dir") == _dir):
+        return
     # 统一补齐 + 过滤 HOLD（与 on_bar 同口径）
     strategy.emit_signal(sig, float(tick.get("last_price") or 0))
+    # 只在确认发单后记状态：被风控拒的发单不占位冷却
+    state["_last_emit_ts"] = now
+    state["_last_emit_dir"] = _dir
     logger.debug("tick 分发 tid=%s symbol=%s ts=%s", getattr(strategy, "id", ""), symbol, ts)
