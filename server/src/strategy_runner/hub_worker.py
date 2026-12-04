@@ -1128,6 +1128,8 @@ def run(ctx: dict) -> None:
     loop.every("factor-recalc", 5.0, lambda: trading.recalc_hook(r, _rewarm, history))  # 因子重算+热重载
 
     # 批203：tick 事件供给（仅声明订阅 tick / tick_factor 的策略）
+    _tick_state: dict = {}
+
     def _tick_feed():
         try:
             needs = getattr(strategy, "needs", {}) or {}
@@ -1138,8 +1140,17 @@ def run(ctx: dict) -> None:
             store = getattr(strategy, "_factor_data", None)
             if store is not None and hasattr(store, "load_tick_events"):
                 store.load_tick_events(strategy.symbol, md_code, 500)
+            # 批207：声明订阅 tick 的策略，最新 tick 按 ts 去重后投递 on_tick；
+            # 返回的 Signal 走统一 place_order（与 on_bar 同一风控咽喉）。
+            from src.strategy_runner.tick_dispatch import dispatch_tick
+            dispatch_tick(strategy, store, _tick_state, md_code, strategy.symbol)
         except Exception as e:  # noqa: BLE001
-            logger.debug("tick 供给刷新跳过: %s", e)
+            _now = time.time()
+            if _now - _tick_state.get("_last_error_ts", 0) > 60:
+                _tick_state["_last_error_ts"] = _now
+                logger.warning("tick 供给/分发异常: %s", e)
+            else:
+                logger.debug("tick 供给/分发异常（节流）: %s", e)
 
     loop.every("tick-feed", 1.0, _tick_feed)
     loop.every("td-reconnect", 0.0, _td_reconnect)   # TD 重连沿对账：每步

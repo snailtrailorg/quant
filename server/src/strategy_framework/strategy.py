@@ -306,14 +306,23 @@ class Strategy:
                             drive_freq=drive)
         fv = self.compute_factors(ctx)
         sig = self._aggregator.aggregate(fv)
-        sig.symbol = self.symbol
-        if sig.action != Action.HOLD:
-            sig.price = sig.price or ctx.close
-            sig.volume = self._resolve_volume(sig, ctx.close)
-            sig.price_type = self._param("price_type", "LIMIT")
-            sig.order_validity = self._param("order_validity", "DAY")
-            self.place_order(sig)          # 唯一发单咽喉（风控/WAL/td_exec）
+        self.emit_signal(sig, ctx.close)   # 统一补齐 + 过滤 HOLD + 发单
         return sig
+
+    def emit_signal(self, sig, price: float) -> None:
+        """统一发单入口：补齐标的价格/数量/单别/有效期并过滤 HOLD——bar 与 tick 共用。
+
+        批207 双盲审 A-P1-2：tick 路径直连 place_order 会让 volume_type/price_type/
+        order_validity 配置静默失效；两种事件源统一走这里，唯一发单咽喉仍是 place_order。
+        """
+        if sig is None or getattr(sig, "action", None) == Action.HOLD:
+            return
+        sig.symbol = getattr(sig, "symbol", "") or self.symbol
+        sig.price = sig.price or price
+        sig.volume = self._resolve_volume(sig, price)
+        sig.price_type = self._param("price_type", "LIMIT")
+        sig.order_validity = self._param("order_validity", "DAY")
+        self.place_order(sig)
 
     def dispatch_bar(self, bar: dict, freq: str,
                      history: list[dict] | None = None):
