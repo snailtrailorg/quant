@@ -282,6 +282,13 @@ class LLMGateway:
         if perms is not None and "read" not in perms:
             return []   # 代码盲审 A-P1-3：无 read 键=零权限用户（Web 面同被拒）——IM 面不给读工具
         allowed = list(READ_TOOLS)
+        # 批207 双盲审 A-P1：持仓/盈亏是财务面数据，群聊钳 {"read"} 与 viewer/analyst
+        # 不应经 LLM 拿到——与 Web 实盘页 live_control 门同键；perms=None 走旧 role 档位。
+        _finance = {"query_position", "query_pnl"}
+        _may_finance = (("live_control" in perms) if perms is not None
+                        else role in ("trader", "admin"))
+        if not _may_finance:
+            allowed = [t for t in allowed if t.name not in _finance]
         if perms is not None:
             # ⚠️ 批 77 续：`emergency_halt` 挂 `halt` 键（**admin 独占**），**不再**由 `trade`
             # 连坐放行——修前条件 `"trade" in perms or "halt" in perms` 让任何能下单的角色

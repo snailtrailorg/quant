@@ -31,10 +31,12 @@ def _get_max_tool_turns() -> int:
     return 5
 
 
-def execute_read_tool(name: str, args: dict) -> str:
+def execute_read_tool(name: str, args: dict, allowed: set | None = None) -> str:
     """执行读类工具（直接查询，无副作用）。操作类走 execute_confirmed_tool（用户确认后）。
     （批13 自 feishu_client 随迁——内容平台无关，留原地会让通用层反向依赖平台实现，A-P2-4）"""
     try:
+        if allowed is not None and name not in allowed:
+            return f"工具 {name} 本轮未授权"
         if name == "query_risk_state":
             from src.risk_control import RiskControl
             rc = RiskControl.get()
@@ -50,12 +52,29 @@ def execute_read_tool(name: str, args: dict) -> str:
             return "策略状态: " + "; ".join(
                 f"{r[0]}({'启' if r[1] else '停'}/{'已验' if r[2] else '未验'})" for r in rows)
         if name == "query_position":
-            return "持仓查询需实盘对接（XTPAdapter），当前未接入实盘"
+            from src.data_platform.config_store import exposure_snapshots
+            snaps = exposure_snapshots()
+            if not snaps:
+                return "无持仓数据"
+            return "持仓市值（按交易账号）: " + "; ".join(
+                f"{acct}: {float(v.get('pos_value') or 0):.2f}"
+                for acct, v in sorted(snaps.items()))
         if name == "query_pnl":
-            return "盈亏查询需实盘对接，当前未接入实盘"
+            from src.data_platform.config_store import exposure_snapshots
+            snaps = exposure_snapshots()
+            items = [(acct, v["snap"]) for acct, v in sorted(snaps.items()) if v.get("snap")]
+            if not items:
+                return "无盈亏数据"
+            return "当日盈亏（按交易账号）: " + "; ".join(
+                f"{acct}: {float(pnl or 0):+.2f}（总资产 {float(tv or 0):.2f}）"
+                for acct, (tv, pnl, _ts) in items)
         if name == "get_astock_analysis":
-            sym = args.get("symbol", "")
-            return f"A股研判 {sym or '全部'}：待 astock_analysis 运行产出"
+            from src.astock_analysis import DailySelectionEngine
+            results = DailySelectionEngine(top_n=5).run()
+            if not results:
+                return "暂无研判结果"
+            return "A股研判: " + "; ".join(
+                f"{r.symbol}({r.rating}, {float(r.score or 0):.2f})" for r in results)
         return f"工具 {name} 未实现"
     except Exception as e:
         return f"工具 {name} 执行失败: {e}"
@@ -87,6 +106,9 @@ def handle_incoming(provider: str, bot_id: int, im_user_id: str, text: str,
         from src.llm_gateway.gateway import gateway
         from src.llm_gateway.gateway import OPERATIONAL_TOOLS
         operational_names = {t.name for t in OPERATIONAL_TOOLS}
+        # 本轮工具放行集（gateway 内部按 perms 过滤的同一份）—执行前校验，
+        # 防 LLM 幻觉造出未授权的工具调用（双盲审 A-P1-2）。
+        allowed_names = {t["function"]["name"] for t in gateway._filter_tools(role, None, perms)}
         messages = [{"role": "user", "content": text}]
         resp = None
         max_turns = _get_max_tool_turns()
@@ -114,7 +136,7 @@ def handle_incoming(provider: str, bot_id: int, im_user_id: str, text: str,
                         confirm_card(tc["name"], tc.get("arguments", {}))
                     has_operational = True
                 else:
-                    result = execute_read_tool(tc["name"], tc.get("arguments", {}))
+                    result = execute_read_tool(tc["name"], tc.get("arguments", {}), allowed=allowed_names)
                     messages.append({"role": "tool", "tool_call_id": tc["id"], "content": result})
             if has_operational:
                 if confirm_card is None:
