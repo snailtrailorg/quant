@@ -182,10 +182,18 @@ def reconcile_stale_orders(adapter, account_id: str, *, threshold_s: float = 120
         inflight: set[str] = set()
         if broker_query is not None:
             try:
-                for k in (broker_query() or {}):
-                    inflight.add(str(k).rsplit(".", 1)[-1])
+                _q = broker_query()
+                if _q is None:      # 批205：失败与空集分离——失败时不判超时，防误转 unknown
+                    logger.warning("券商在途查询失败（本轮跳过超时判定）")
+                    out["query_failed"] = 1
+                    return out
+                if isinstance(_q, dict):
+                    for k in _q:
+                        inflight.add(str(k).rsplit(".", 1)[-1])
             except Exception as e:  # noqa: BLE001
-                logger.warning("券商在途查询失败（本轮降级缓存判定）: %s", e)
+                logger.warning("券商在途查询失败（本轮跳过超时判定）: %s", e)
+                out["query_failed"] = 1
+                return out
         for oid, cid, vt, status, sym, err, last_ts in rows:
             out["scanned"] += 1
             if inflight and str(vt).rsplit(".", 1)[-1] in inflight:
@@ -491,18 +499,38 @@ def _cancel_working_orders(adapter, account_id: str | None = None, broker_query=
     逐单 result 保留 untranslatable（不塞 failed、不静默丢）。
     """
     out = {"requested": 0, "failed": 0, "untranslatable": 0,
-           "skipped_not_inflight": 0, "items": []}
+           "skipped_not_inflight": 0, "query_failed": 0, "items": []}
     _seen = set()
-    # 券商在途集合（可选）：非空才作为过滤依据；空/失败退回缓存判定
+    # 批205：券商在途查询三态——None=失败（不盲撤）、{}=成功无在途（全跳过）、
+    # 非空=在途集合（仅撤交集）。原「空/失败退回缓存判定」会盲撤 order_log 历史单。
     inflight: set[str] | None = None
+    query_ok = False
     _bq = broker_query or getattr(adapter, "query_unfinished", None)
-    if callable(_bq):
+    if not callable(_bq):
+        # 无查询能力（如 EMT）：保留原缓存/DB 回退语义，不视为查询失败——
+        # 否则熔断/急停在无此方法的 adapter 上会静默撤不出任何单。
+        query_ok = True
+        inflight = None
+    else:
         try:
             _q = _bq()
-            if isinstance(_q, dict) and _q:
+            if _q is None:
+                out["query_failed"] = 1
+                logger.warning("券商在途查询失败——跳过全部撤单（fail-closed 防盲撤）")
+                _alert("券商在途查询失败，撤单已跳过", "在场委托未撤销，请人工核对柜台在途单",
+                       code="risk.cancel-query-failed")
+            elif isinstance(_q, dict):
                 inflight = {str(k).rsplit(".", 1)[-1] for k in _q}
+                query_ok = True
+            else:
+                # 非 dict（测试桩/未来适配器非标准返回）：回退原缓存/DB 行为，不误判失败
+                query_ok = True
+                inflight = None
         except Exception as e:  # noqa: BLE001
-            logger.warning("撤单前券商在途查询失败（降级缓存）: %s", e)
+            out["query_failed"] = 1
+            logger.warning("撤单前券商在途查询失败（跳过全部撤单）: %s", e)
+            _alert("券商在途查询失败，撤单已跳过", str(e)[:120],
+                   code="risk.cancel-query-failed")
     try:
         working = {OrderStatus.SUBMITTED, OrderStatus.NOT_TRADED, OrderStatus.PARTIAL}
         for od in (adapter.query_orders() or []):
@@ -525,9 +553,10 @@ def _cancel_working_orders(adapter, account_id: str | None = None, broker_query=
                 logger.warning("在场委托缺 vt_orderid，跳过撤单")
                 continue
             _seen.add(str(vt))
-            if inflight is not None and str(vt).rsplit(".", 1)[-1] not in inflight:
+            if not query_ok or (inflight is not None and str(vt).rsplit(".", 1)[-1] not in inflight):
+                _skip = "query_failed" if not query_ok else "not_inflight"
                 out["skipped_not_inflight"] += 1
-                record_order_event(stage="cancel_skip", source="td_exec", status="not_inflight",
+                record_order_event(stage="cancel_skip", source="td_exec", status=_skip,
                                    detail={"symbol": _sym, "vt_orderid": str(vt), "via": "cache"})
                 continue
             out["requested"] += 1
@@ -564,9 +593,10 @@ def _cancel_working_orders(adapter, account_id: str | None = None, broker_query=
                 if vt in _seen:
                     continue
                 _seen.add(str(vt))
-                if inflight is not None and str(vt).rsplit(".", 1)[-1] not in inflight:
+                if not query_ok or (inflight is not None and str(vt).rsplit(".", 1)[-1] not in inflight):
+                    _skip = "query_failed" if not query_ok else "not_inflight"
                     out["skipped_not_inflight"] += 1
-                    record_order_event(stage="cancel_skip", source="td_exec", status="not_inflight",
+                    record_order_event(stage="cancel_skip", source="td_exec", status=_skip,
                                        detail={"symbol": sym, "vt_orderid": str(vt), "via": "db"})
                     continue
                 out["requested"] += 1

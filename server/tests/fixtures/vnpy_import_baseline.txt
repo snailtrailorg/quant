@@ -32,5 +32,5 @@ strategy_runner/main.py:19:4
 strategy_runner/main.py:357:4
 strategy_runner/main.py:380:4
 strategy_runner/main.py:389:4
-strategy_runner/trading.py:1128:4
+strategy_runner/trading.py:1158:4
 # count: 31

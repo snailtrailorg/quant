@@ -45,6 +45,7 @@ RUNBOOK: dict[str, dict] = {
     "reconcile.open-orders": {"label": "在场委托残留", "guide": "对账发现未成交在场委托——确认是否预期；非预期人工撤单。"},
     "reconcile.wal":    {"label": "WAL 残留", "guide": "订单时序日志残留未闭环——核对订单终态，处置台账。"},
     "risk.halt-edge":   {"label": "熔断沿撤单", "guide": "进入熔断瞬间已撤全部在场委托——查熔断归因（风控面板）。"},
+    "risk.cancel-query-failed": {"label": "券商在途查询失败（撤单跳过）", "guide": "在途查询 None/异常，批205 fail-closed 未盲撤；查券商会话与 queryUnfinishedOrdersEx，人工核对柜台在途单。"},
     # ——— 数据/同步 ———
     "data.disconn":     {"label": "数据断连", "guide": "行情/数据源连接断开——查 dataops 数据源页与适配器状态。"},
     "data.adj-degrade": {"label": "复权因子降级", "guide": "积分不足复权接口降级——跨除权日因子暂不可用；积分到账后触发回补。"},

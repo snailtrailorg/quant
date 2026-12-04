@@ -19,7 +19,7 @@ import time
 _LOCK = threading.Lock()
 
 
-def _ensure_hook(td_api) -> dict:
+def _ensure_hook(td_api) -> dict | None:
     st = getattr(td_api, "_qx_state", None)
     if isinstance(st, dict) and "pending" in st:
         return st
@@ -44,19 +44,25 @@ def _ensure_hook(td_api) -> dict:
         td_api.onQueryOrderEx = _cb
         td_api._qx_state = st
     except Exception:   # noqa: BLE001
-        return {"pending": {}, "lock": threading.Lock()}
+        return None
     return st
 
 
-def query_unfinished_orders(td_api, timeout_s: float = 3.0) -> dict[str, dict]:
-    """返回 {order_xtp_id: raw dict}；未登录/失败/超时返回已收部分。"""
+def query_unfinished_orders(td_api, timeout_s: float = 3.0) -> dict[str, dict] | None:
+    """三态返回：None=查询失败/未登录/超时；{}=成功且确实无在途；非空=在途集合。
+
+    批205：原用 `{}` 同时表示「无在途」与「失败」，撤单方据此退回 DB 历史状态
+    盲撤已成交单（11000305）。失败必须显式为 None，空结果才是可信的空集。
+    """
     if td_api is None or not hasattr(td_api, "queryUnfinishedOrdersEx"):
-        return {}
+        return None
     sid = int(getattr(td_api, "session_id", 0) or 0)
     if sid <= 0:
-        return {}   # 未登录：XTP 会话槽不存在，调用会越界崩溃
+        return None   # 未登录：XTP 会话槽不存在，调用会越界崩溃
     with _LOCK:
         st = _ensure_hook(td_api)
+        if st is None:
+            return None
         rid = int(time.time() * 1000) % 2_000_000_000
         ent = {"buf": {}, "event": threading.Event()}
         with st["lock"]:
@@ -64,10 +70,12 @@ def query_unfinished_orders(td_api, timeout_s: float = 3.0) -> dict[str, dict]:
         try:
             # session 在前、request_id 在后（见模块 docstring 反汇编证据）
             td_api.queryUnfinishedOrdersEx(sid, rid)
-            ent["event"].wait(max(0.1, float(timeout_s)))
-            return dict(ent["buf"])
+            complete = bool(ent["event"].wait(max(0.1, float(timeout_s))))
+            # 超时但未收 last：已收到部分视为不完整的在途集合（仍可撤已发现真单），
+            # 只有一条未收到才算查询失败——避免急停因 last 慢而全跳。
+            return dict(ent["buf"]) if (complete or ent["buf"]) else None
         except Exception:   # noqa: BLE001
-            return dict(ent["buf"])
+            return None
         finally:
             with st["lock"]:
                 st["pending"].pop(rid, None)   # 迟到回调按 reqid 丢弃，不碰方法

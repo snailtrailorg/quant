@@ -28,7 +28,7 @@ def test_query_uses_session_first_and_collects_until_last():
 def test_query_blocked_before_login():
     """session_id=0（未登录）绝不能调 XTP——无效会话查槽位会越界崩溃。"""
     f = _Fake(session_id=0)
-    assert query_unfinished_orders(f, timeout_s=0.05) == {}
+    assert query_unfinished_orders(f, timeout_s=0.05) is None
     assert f.calls == []
 
 
@@ -39,5 +39,23 @@ def test_late_callback_for_unknown_reqid_is_ignored():
     f.onQueryOrderEx({"order_xtp_id": "999"}, {}, 123456, True, 7)
 
 
-def test_query_unfinished_without_api_returns_empty():
-    assert query_unfinished_orders(None) == {}
+def test_query_unfinished_without_api_returns_none():
+    assert query_unfinished_orders(None) is None
+
+
+def test_query_success_with_no_inflight_returns_empty_dict():
+    """成功且无在途 → 空 dict（与失败 None 可区分，批205）。"""
+    class _Empty(_Fake):
+        def queryUnfinishedOrdersEx(self, sid, rid):
+            self.calls.append((sid, rid))
+            self.onQueryOrderEx({}, {}, rid, True, sid)
+    assert query_unfinished_orders(_Empty(), timeout_s=0.2) == {}
+
+
+def test_query_timeout_without_last_returns_partial():
+    """超时未收 last 但已收到在途 → 返回部分集合（急停仍能撤已发现真单，批205）。"""
+    class _NoLast(_Fake):
+        def queryUnfinishedOrdersEx(self, sid, rid):
+            self.calls.append((sid, rid))
+            self.onQueryOrderEx({"order_xtp_id": "111"}, {}, rid, False, sid)
+    assert query_unfinished_orders(_NoLast(), timeout_s=0.05) == {"111": {"order_xtp_id": "111"}}
