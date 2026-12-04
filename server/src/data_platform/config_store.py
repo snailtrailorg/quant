@@ -438,3 +438,61 @@ def upsert_account_permission(account: str, categories, exchanges, boards,
         except Exception:
             conn.rollback()
             raise
+
+
+# ——— 批203 B-P1-2：策略 cron 声明（strategy_schedule）数据访问（SQL 下沉，路由层零 SQL）———
+
+def strategy_exists(strategy_id: str) -> bool:
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT 1 FROM strategy_config WHERE id=%s", (strategy_id,)).fetchone() is not None
+
+
+def list_strategy_schedules(strategy_id: str) -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, strategy_id, tid, cron, tz, callback, enabled, last_fire "
+            "FROM strategy_schedule WHERE strategy_id=%s ORDER BY id", (strategy_id,)).fetchall()
+    return [{"id": r[0], "strategy_id": r[1], "tid": r[2], "cron": r[3], "tz": r[4],
+             "callback": r[5], "enabled": r[6], "last_fire": r[7]} for r in rows]
+
+
+def get_strategy_schedule(sch_id: int) -> dict | None:
+    with get_conn() as conn:
+        r = conn.execute(
+            "SELECT id, strategy_id, tid FROM strategy_schedule WHERE id=%s", (sch_id,)).fetchone()
+    return {"id": r[0], "strategy_id": r[1], "tid": r[2]} if r else None
+
+
+def create_strategy_schedule(strategy_id: str, tid: str, cron: str, tz: str,
+                             callback: str, enabled: bool) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO strategy_schedule (strategy_id, tid, cron, tz, callback, enabled) "
+            "VALUES (%s,%s,%s,%s,%s,%s) RETURNING id",
+            (strategy_id, tid, cron, tz, callback, bool(enabled)))
+        new_id = cur.fetchone()[0]
+        conn.commit()
+    return new_id
+
+
+def update_strategy_schedule(strategy_id: str, sch_id: int, tid: str, cron: str,
+                             tz: str, callback: str, enabled: bool) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE strategy_schedule SET tid=%s, cron=%s, tz=%s, callback=%s, enabled=%s "
+            "WHERE id=%s AND strategy_id=%s RETURNING id",
+            (tid, cron, tz, callback, bool(enabled), sch_id, strategy_id))
+        ok = cur.fetchone() is not None
+        conn.commit()
+    return ok
+
+
+def delete_strategy_schedule(strategy_id: str, sch_id: int) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "DELETE FROM strategy_schedule WHERE id=%s AND strategy_id=%s RETURNING id",
+            (sch_id, strategy_id))
+        ok = cur.fetchone() is not None
+        conn.commit()
+    return ok

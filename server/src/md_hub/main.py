@@ -288,6 +288,7 @@ def main() -> None:
         # md_only=True：MD 数据面空凭证，跳过 required_fields 校验
         iface = get_interface_row(row_id, md_only=True)
         market = iface["market"]   # 会话模型分支真源（crypto/astock）
+        _mf_agg.session_anchor = None if market == "crypto" else 570   # 批203：桶锚点随接口市场
         _iface_enabled = bool(iface.get("enabled", True))   # C4 心跳 enabled/working 真源
         import src.providers as _providers
         from src.registry import DOMAIN_MARKET, pick

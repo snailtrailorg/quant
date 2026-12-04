@@ -16,6 +16,7 @@ import numpy as np
 
 from .adapters import ExecutionAdapter, Order, Position
 from .strategy import Signal, Strategy, StrategyConfig
+from src.quant_common.markets import market_of_symbol   # 批203：多周期桶锚点市场派生
 
 logger = logging.getLogger("backtest")
 _patch_lock = threading.Lock()
@@ -261,7 +262,10 @@ class BacktestEngine:
             # 批203 通用多周期：每 freq 用真实聚合 bar + 独立 history（非广播）
             _freqs = list(getattr(config, "freqs", None) or [])
             from src.quant_common.multifreq import MultiFreqAggregator
-            _mf = MultiFreqAggregator(freqs=("5min", "15min", "30min", "1H", "4h"))
+            _bars_market = market_of_symbol(str(bars[0].get("symbol", ""))) if bars else ""
+            _mf = MultiFreqAggregator(
+                freqs=("5min", "15min", "30min", "1H", "4h"),
+                session_anchor=None if _bars_market == "crypto" else 570)
             _fhist: dict[str, list[dict]] = {}
             for i, bar in enumerate(bars):
                 adapter.set_bar(bar)

@@ -611,9 +611,18 @@ def run(ctx: dict) -> None:
     # ——— 消息处理（guard 保护，R-BR12；告警走 _alert——notify 自带 1min 同标题去重）———
     # 批203：每 freq 独立 history 缓冲（按 1min bar 收盘事件分桶，非广播同一份）
     from src.quant_common.multifreq import MultiFreqAggregator
-    _mf_agg_worker = MultiFreqAggregator(freqs=(
-        "5min", "15min", "30min", "1H", "4h"))   # 输出 freq token（5min/1H…）
+    _mf_agg_worker = MultiFreqAggregator(
+        freqs=("5min", "15min", "30min", "1H", "4h"),
+        session_anchor=None if market == "crypto" else 570)   # A 股 09:30 / 加密 UTC
     _freq_hist: dict[str, list[dict]] = {}        # freq token -> 已收盘 bar 列表
+    # 批203 §4.4 重启恢复：序列视图快照持久化到 Valkey（重启后增量补 bar 的基线）。
+    _freq_snap_key = f"freqview:{tid}"
+    try:
+        _snap = r.get(_freq_snap_key)
+        if _snap:
+            _freq_hist.update(json.loads(_snap))
+    except Exception:  # noqa: BLE001
+        logger.debug("多周期序列视图快照恢复跳过: %s", tid)
 
     @make_guard("hub.on_msg", _alert)
     def handle_msg(fields: dict) -> None:
@@ -740,6 +749,10 @@ def run(ctx: dict) -> None:
                     if ft in _freqs:
                         _freq_hist.setdefault(ft, []).append(fbar)
                         sig = strategy.dispatch_bar(fbar, ft, list(_freq_hist[ft]))
+                try:  # 重启恢复：每次多周期收盘后刷新快照
+                    r.set(_freq_snap_key, json.dumps(_freq_hist, default=str), ex=86400)
+                except Exception:  # noqa: BLE001
+                    logger.debug("多周期序列视图快照保存跳过: %s", tid)
             else:
                 sig = strategy.on_bar(bar, list(history))
         finally:

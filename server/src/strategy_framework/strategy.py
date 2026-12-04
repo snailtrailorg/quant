@@ -17,6 +17,8 @@ from .factor import BarContext, DSLFactor, Factor, _check_ast_blacklist, build_b
 
 logger = logging.getLogger("strategy")
 
+MAX_FREQS = 5   # 批203 §4.4 事件风暴防护：单策略声明的多周期 freq 数上限
+
 
 # ——— 信号定义 ———
 
@@ -217,6 +219,8 @@ class Strategy:
         if (_legacy_sig or _legacy_exec) and not self.freqs:
             self.freqs = [f for f in dict.fromkeys([_legacy_exec, _legacy_sig]) if f]
             logger.info("批202 MTF 旧配置映射为 freqs=%s（策略 %s）", self.freqs, self.id)
+        if len(self.freqs) > MAX_FREQS:
+            raise ValueError(f"freqs 最多 {MAX_FREQS} 个（事件风暴防护）：{self.freqs}")
         self.subscribes_tick = bool(getattr(config, "subscribes_tick", False))
         self.adapter = adapter
         self.account_id = None   # D2：account 身份（runner 注入；None=读方 fail-closed 不混仓）

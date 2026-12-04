@@ -79,7 +79,7 @@
         </el-form-item>
         <el-form-item :label="t('strategy.freqs')">
           <el-select v-model="editForm.freqs" multiple style="width: 260px">
-            <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h']" :key="f" :label="f" :value="f" />
+            <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('strategy.subTick')">

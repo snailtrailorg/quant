@@ -8,9 +8,14 @@ import subprocess
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from src.data_platform.config_store import (
+    create_strategy_schedule, delete_strategy_schedule, get_strategy_schedule,
+    list_strategy_schedules, strategy_exists, update_strategy_schedule,
+)
 from src.data_platform.db import get_conn
 from src.data_platform.factor_store import factor_clone_source, factor_exists, factor_read_only
 from src.data_platform.jsonb import jsonb
+from src.strategy_framework.strategy import MAX_FREQS
 
 from ..auth import audit_log, require_perm
 from ..errors import ApiError
@@ -64,6 +69,14 @@ def _int_or(v, default: int, lo: int = None, hi: int = None) -> int:
         return hi
     return n
 
+def _valid_freqs(freqs) -> list[str]:
+    """批203 §4.4：freq 白名单 + 数上限（事件风暴防护，写侧拒）。"""
+    out = [f for f in (freqs or []) if f in ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h", "bar_minute")]
+    if len(out) > MAX_FREQS:
+        raise ApiError(400, "TOO_MANY_FREQS", f"多周期频率最多 {MAX_FREQS} 个")
+    return out
+
+
 @router.get("/api/strategy")
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
@@ -116,7 +129,7 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_minute")]),
+             jsonb(_valid_freqs(req.freqs)),
              bool(req.subscribes_tick)))
         conn.commit()
     audit_log(payload["username"], "create_strategy", req.id, json.dumps({"name": req.name}))
@@ -183,7 +196,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
              req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             jsonb([f for f in (req.freqs or []) if f in ("bar_1min","bar_5min","bar_15min","bar_1h","bar_minute")]),
+             jsonb(_valid_freqs(req.freqs)),
              bool(req.subscribes_tick), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
@@ -485,3 +498,77 @@ def delete_factor_api(name: str,
 
 # D2：strategy_account 表已退役（迁移 0101 DROP）——「策略-账户绑定」三端点随之移除。
 # 账户绑定语义收编为 live_task.account_id（建任务选源，见 trading.py create_live_task）。
+
+
+# ——— 批203 B-P1-2：DB cron 声明 CRUD（tid 与 quant-strategy@{sid} 对齐）———
+# SQL 全量下沉 data_platform/config_store（守门 test_no_sql_in_new_routes：本文件 SQL 计数不增）。
+
+def _validate_schedule(sid: str, tid: str, cron_expr: str,
+                       tz_name: str, callback: str) -> None:
+    """写侧校验：策略存在 / tid 对齐 / cron 合法 / tz 可解析 / callback 固定标识符。"""
+    import re
+    from croniter import croniter
+    from zoneinfo import ZoneInfo
+
+    if not strategy_exists(sid):
+        raise ApiError(404, "STRATEGY_NOT_FOUND", "策略不存在")
+    # tid = 实盘 systemd 实例名（quant-strategy@{tid}）；默认等于 strategy_id，
+    # 显式填时也必须是已存在的策略 id，否则 scan 投递无人消费。
+    if tid != sid and not strategy_exists(tid):
+        raise ApiError(400, "SCHED_TID_MISMATCH", "tid 必须是已存在的策略 id（与实盘任务对齐）")
+    if not cron_expr or not croniter.is_valid(cron_expr):
+        raise ApiError(400, "SCHED_BAD_CRON", "cron 表达式非法")
+    try:
+        ZoneInfo(tz_name or "Asia/Shanghai")
+    except Exception as exc:  # noqa: BLE001
+        raise ApiError(400, "SCHED_BAD_TZ", f"时区非法: {exc}") from exc
+    if (not callback or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", callback)
+            or callback.startswith("__")):
+        raise ApiError(400, "SCHED_BAD_CALLBACK", "callback 须为策略固定方法名（标识符）")
+
+
+@router.get("/api/strategy/{sid}/schedule")
+def list_schedule(sid: str, payload: dict = Depends(require_perm("read"))):
+    """列策略的 cron 声明。"""
+    return list_strategy_schedules(sid)
+
+
+@router.post("/api/strategy/{sid}/schedule")
+def create_schedule(sid: str, req: dict = Body(...),
+                    payload: dict = Depends(require_perm("strategy_control"))):
+    """新增 cron 声明；tid 缺省=strategy_id（与 quant-strategy@{sid} 对齐）。"""
+    tid = str(req.get("tid") or sid)
+    _validate_schedule(sid, tid, req.get("cron"), req.get("tz", "Asia/Shanghai"),
+                       req.get("callback"))
+    new_id = create_strategy_schedule(
+        sid, tid, req["cron"], req.get("tz") or "Asia/Shanghai",
+        req["callback"], bool(req.get("enabled", True)))
+    audit_log(payload.get("username", ""), "schedule_create", sid, json.dumps({"tid": tid}))
+    return {"id": new_id, "strategy_id": sid, "tid": tid, "status": "created"}
+
+
+@router.put("/api/strategy/{sid}/schedule/{sch_id}")
+def update_schedule(sid: str, sch_id: int, req: dict = Body(...),
+                    payload: dict = Depends(require_perm("strategy_control"))):
+    """修改 cron 声明（须属于该策略）。"""
+    row = get_strategy_schedule(sch_id)
+    if not row or row["strategy_id"] != sid:
+        raise ApiError(404, "SCHEDULE_NOT_FOUND", "定时声明不存在")
+    tid = str(req.get("tid") or row["tid"] or sid)
+    _validate_schedule(sid, tid, req.get("cron"), req.get("tz", "Asia/Shanghai"),
+                       req.get("callback"))
+    update_strategy_schedule(
+        sid, sch_id, tid, req["cron"], req.get("tz") or "Asia/Shanghai",
+        req["callback"], bool(req.get("enabled", True)))
+    audit_log(payload.get("username", ""), "schedule_update", sid, json.dumps({"id": sch_id}))
+    return {"id": sch_id, "tid": tid, "status": "updated"}
+
+
+@router.delete("/api/strategy/{sid}/schedule/{sch_id}")
+def delete_schedule(sid: str, sch_id: int,
+                    payload: dict = Depends(require_perm("strategy_control"))):
+    """删除 cron 声明（须属于该策略）。"""
+    if not delete_strategy_schedule(sid, sch_id):
+        raise ApiError(404, "SCHEDULE_NOT_FOUND", "定时声明不存在")
+    audit_log(payload.get("username", ""), "schedule_delete", sid, json.dumps({"id": sch_id}))
+    return {"id": sch_id, "status": "deleted"}

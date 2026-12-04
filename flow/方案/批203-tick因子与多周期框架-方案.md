@@ -44,7 +44,7 @@
 
 **时态拼接门面**：`get_series(freq, symbol, upto_ts, n)` = 历史段（bar_{freq} 表已收盘）∪ 实时段（流 `hub:bars:{account}:{symbol}:{freq}` 已收盘），按 ts 排序去重（盘中先出、盘后权威回补覆盖）。`Subscription` 增 freq 字段，md_hub msg_of 带 freq。回测 upto_ts 走历史 bar ts，实盘走当前时刻。
 
-**实时多周期供给**：hub 从 1min bar **正确二次聚合**各周期（high=max(highs)、low=min(lows)、volume=sum，等价于从 tick 直接聚合，保住高低价）。「5min 不能由 5 根 1min 拼」指的是取最后一根的 high/第一根的 low 这种错误拼法；max/min/sum 聚合等价且成本更低。桶按自然分钟整除对齐，A 股 9:30 开盘首桶为 [09:30,09:35)，加密按 UTC 边界；ts 取该桶最后一根 1min bar 的 ts（周期结束语义）。与 vnpy BarGenerator 二次合成同构。
+**实时多周期供给**：hub 从 1min bar **正确二次聚合**各周期（high=max(highs)、low=min(lows)、volume=sum，等价于从 tick 直接聚合，保住高低价）。「5min 不能由 5 根 1min 拼」指的是取最后一根的 high/第一根的 low 这种错误拼法；max/min/sum 聚合等价且成本更低。A 股按 09:30 交易分钟序号对齐：1h=09:30/10:30/13:00/14:00 四根、4h=全天一根（早午盘同桶）；加密按 UTC 自然分钟整除。分桶用 bar 开始分钟（ts-1min），ts 取末根 1min bar 的分钟末标注 = 周期结束时刻。与 vnpy BarGenerator 二次合成同构。
 
 **统一回调**：`on_bar(self, bar, freq, ctx)` —— 单回调 + 显式 freq；`ctx` 是编排层不可变快照（任意 freq 已收盘序列）。编排层读策略声明 `freqs=[...]` 建序列视图，bar 收盘打包投递；所有事件在 **worker 主循环单线程串行**执行（无竞态，无专用线程——删「复用 risk:cmd」表述）。
 
@@ -65,11 +65,11 @@
 |---|---|---|
 | 复权基准不一致 | **钉死**：全链不做复权，历史与实时同为原始价；D16 复权因子链仅用于离线研究，不作为在线因子输入。撤销「adj_factor 旁挂随行」表述（实时段无此列） | 跨除权日同一因子历史段与实时段同口径断言 |
 | 合成 bar 收盘定义 | 聚合器按交易时段边界判收盘，不按根数；加密 UTC 边界 | 午休/停牌/24×7 三种边界各一条断言 |
-| 多频率信号冲突 | 各频率回调共用 `place_order` 与同一套风控（每日次数/持仓上限本就按 strategy_id+symbol 累计，天然跨频率）；策略自行决定只在特定频率下单，框架不提供额外合并原语 | 风控按 strategy_id+symbol 累计跨频率生效；多频率回调都经 place_order |
-| 事件风暴 | 同 ts 多频率事件批量投递 + 背压；freq 数上限可配 | 声明 5 freq 的事件批量断言 |
-| 数据缺口降级 | 统一规则：声明 freq 历史不足——够老降级告警、太新/新标的拒启 | 两种场景各一条断言 |
-| 重启恢复 | 编排层序列视图快照持久化（Valkey），恢复增量补 bar | 模拟重启后视图恢复断言 |
-| cron 与 ts 偏移 | bar ts = 周期结束时刻；cron 以此为锚 | 回测/实盘触发时刻一致断言 |
+| 多频率信号冲突 | 各频率回调共用 `place_order` 与同一套风控（`max_trades_per_day` 按 strategy_id 累计当日委托，天然跨频率，比按 symbol 更严）；策略自行决定只在特定频率下单，框架不提供额外合并原语 | 风控预算按 strategy_id 跨频率生效；基类/Python 模式共用同一 place_order 咽喉 |
+| 事件风暴 | freq 数上限 `MAX_FREQS=5`（API 写侧拒 + 策略构造 fail-fast）；主循环串行消费，无并发风暴 | 超 5 freq 写侧 TOO_MANY_FREQS、构造 ValueError 断言 |
+| 数据缺口降级 | 暖机够老→degraded（因子照算、None/异常跳过聚合不填 0）；太新/新标的→拒启 | degraded 时 None 跳过、非 degraded 保留原语义断言 |
+| 重启恢复 | 序列视图快照持久化到 Valkey `freqview:{tid}`（每根多周期收盘刷新、TTL 24h）；重启读回作基线，后续新收盘 bar 增量累积（不主动补拉历史缺口） | 快照 set/get 往返 + worker 键字面量断言 |
+| cron 与 ts 偏移 | bar ts = 周期结束时刻（上游 1min bar 分钟末标注，分桶按 bar 开始分钟）；cron 以此为锚 | 回测/实盘 dispatch 不改写 ts + 周期结束断言 |
 
 ### 4.5 迁移与回滚
 
