@@ -319,7 +319,14 @@ class TdExec:
         """形态X 共同路径下单（check_order→WAL→合规→send_order→回执）。"""
         from src.strategy_runner import trading
         req_id = cmd.get("req_id") or ""
-        o = cmd.get("order") or {}
+        o = dict(cmd.get("order") or {})
+        # 批204 全链测试修复：Strategy.place_order 把 operator/operator_uid 放在 cmd 顶层，
+        # 而 RiskControl.check_order 从 order 读取——须在此显式注入，否则策略自动单
+        # 恒被 OPERATOR_MISSING 拒（手动单路径自带 operator，不受影响）。
+        if not o.get("operator"):
+            o["operator"] = cmd.get("operator", "")
+        if o.get("operator_uid") is None:
+            o["operator_uid"] = cmd.get("operator_uid")
         result = trading.execute_place_order(
             self._adapter, account_id=self.td_code, order=o,
             signal_id=cmd.get("signal_id"), bar_fingerprint=cmd.get("bar_fingerprint"),
