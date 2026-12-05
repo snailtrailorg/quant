@@ -190,6 +190,7 @@ import { ref, computed, onMounted, onUnmounted, watch , provide } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { pickLocalized } from '../utils/localized'
 import { getMe, meOnce, resetMeCache, getSystemAlerts, getOpenFreezeEvents, getRiskState } from '../api'
 import api, { getStrategies, getFactorList } from '../api'
 import { setLang as i18nSetLang, LANGUAGES } from '../i18n'   // 批167：注册表驱动语言菜单
@@ -374,14 +375,14 @@ const loadDynamicIndex = async () => {
     const [strategies, factors] = await Promise.all([getStrategies(), getFactorList()])
     dynamicIndex.value = [
       ...(strategies || []).map(s => ({ label: `▸ ${s.name}`, path: `/strategy` })),
-      ...(factors?.items || factors || []).map(f => ({ label: `ƒ ${f.name}`, path: `/factors` })),
+      ...(factors?.items || factors || []).map(f => ({ label: `ƒ ${pickLocalized(f.display_name_json, locale.value, f.name)}`, path: `/factors`, id: f.name })),
     ]
   } catch { dynamicIndex.value = [] }
 }
 const filterCmdk = () => {
   const q = cmdkQuery.value.toLowerCase()
   const pool = [...searchIndex.value, ...dynamicIndex.value]   // 批27-25：computed 消费 .value
-  cmdkResults.value = q ? pool.filter(i => i.label.toLowerCase().includes(q) || i.path.includes(q)) : pool
+  cmdkResults.value = q ? pool.filter(i => i.label.toLowerCase().includes(q) || i.path.includes(q) || (i.id || '').toLowerCase().includes(q)) : pool
   cmdkActive.value = 0
 }
 const onKeydown = (e) => {

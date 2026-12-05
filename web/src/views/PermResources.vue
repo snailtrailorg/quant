@@ -25,6 +25,7 @@
             <template #default="{ row }">
               <span>{{ row.label?.zh || labelOf(row.id) }}</span>
               <span v-if="row.label?.en && row.label.zh" style="color: var(--text-secondary)"> / {{ row.label.en }}</span>
+              <span v-if="row.label?.['zh-tw']" style="color: var(--text-secondary)"> / {{ row.label['zh-tw'] }}</span>
             </template>
           </el-table-column>
           <el-table-column :label="t('permRes.colStatus')" width="90">
@@ -108,6 +109,7 @@
         <el-form-item :label="t('permRes.fOrder')"><el-input-number v-model="editing.sort_order" :min="0" :step="1" /></el-form-item>
         <el-form-item :label="t('permRes.fLabelZh')"><el-input v-model="editing.label_zh" :placeholder="labelOf(editing.id)" /></el-form-item>
         <el-form-item :label="t('permRes.fLabelEn')"><el-input v-model="editing.label_en" :placeholder="labelEnOf(editing.id)" /></el-form-item>
+        <el-form-item :label="t('permRes.fLabelZhtw')"><el-input v-model="editing.label_zhtw" :placeholder="labelOf(editing.id)" /></el-form-item>
         <el-form-item :label="t('permRes.fEnabled')"><el-switch v-model="editing.enabled_on" /></el-form-item>
       </el-form>
       <template #footer>
@@ -158,6 +160,7 @@ onMounted(load)
 const openEdit = (row) => {
   editing.value = { id: row.id, group_key: row.group, sort_order: row.order,
                     label_zh: row.label?.zh || '', label_en: row.label?.en || '',
+                    label_zhtw: row.label?.['zh-tw'] || '',
                     enabled_on: row.enabled !== false }
   editDlg.value = true
 }
@@ -166,8 +169,9 @@ const save = async () => {
   saving.value = true
   try {
     const e = editing.value
-    const label_json = (e.label_zh || e.label_en)
-      ? { zh: e.label_zh || undefined, en: e.label_en || undefined } : null
+    const label_json = (e.label_zh || e.label_en || e.label_zhtw)
+      ? { zh: e.label_zh || undefined, en: e.label_en || undefined,
+          'zh-tw': e.label_zhtw || undefined } : null
     await api.patch(`/perm-resources/nav/${e.id}`, {
       group_key: e.group_key || null, sort_order: e.sort_order ?? null,
       label_json, enabled: e.enabled_on })

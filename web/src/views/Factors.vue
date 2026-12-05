@@ -8,7 +8,12 @@
     </template>
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
     <TableShell :data="factors" storage-key="factors-main">
-      <el-table-column prop="name" :label="t('common.name')" width="200" show-overflow-tooltip />   <!-- 批53:固定,Description 独占 flex -->
+      <el-table-column :label="t('common.name')" width="240" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span>{{ pickLocalized(row.display_name_json, locale, row.name) }}</span>
+          <span style="color:var(--text-secondary);font-size:var(--fs-foot);margin-left:var(--sp-1)">{{ row.name }}</span>
+        </template>
+      </el-table-column>   <!-- 批53:固定,Description 独占 flex -->
       <el-table-column prop="category" :label="t('factors.category')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
         <template #default="{ row }"><el-tag>{{ row.category }}</el-tag></template>
       </el-table-column>
@@ -73,6 +78,10 @@
         </el-form-item>
         <el-form-item :label="t('factors.factorName')">
           <el-input v-model="form.name" :disabled="isEditing" />
+        </el-form-item>
+        <el-form-item :label="t('factors.displayName')">
+          <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
+          <span style="color:var(--text-secondary);font-size:var(--fs-foot)">{{ t('factors.displayNameHint') }}</span>
         </el-form-item>
         <el-form-item :label="t('factors.adaptCategory')">
           <el-select v-model="form.category" style="width: 100%">
@@ -170,6 +179,7 @@
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { useI18n } from 'vue-i18n'
+import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode , apiErr } from '../api'
 import JsonInput from '../components/JsonInput.vue'
@@ -180,7 +190,7 @@ import TableShell from '../components/TableShell.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Plus, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const factors = ref([])
 const dialogVisible = ref(false)
 const isEditing = ref(false)
@@ -204,7 +214,7 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
 `
 
 const form = ref({
-  name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0,
+  name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, displayName: '',
 })
 
 const hasCustom = computed(() => factors.value.some(f => f.is_custom))
@@ -219,7 +229,7 @@ const load = async () => {
 const openCreate = () => {
   isEditing.value = false
   editingRow.value = null
-  form.value = { name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, ftype: 'bar_factor' }
+  form.value = { name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, ftype: 'bar_factor', displayName: '' }
   codeValid.value = null
   codeError.value = ''
   dialogVisible.value = true
@@ -236,6 +246,9 @@ const openEdit = (row) => {
     paramsStr: JSON.stringify(row.params || {}, null, 2),
     needsHistory: row.needs_history || 0,
     ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
+    displayName: (row.display_name_json && row.display_name_json[locale.value]) || '',
+    displayNameLocale: locale.value,   // 冻结打开弹窗时的语言——切界面语言后不串写
+    displayNameJson: row.display_name_json || {},   // 保留其他语言键，提交时合并
   }
   codeValid.value = null
   codeError.value = ''
@@ -314,8 +327,14 @@ const save = async () => {
     let params = {}
     try { params = JSON.parse(form.value.paramsStr || '{}') }
     catch { ElMessage.error(t('factors.paramsInvalid')); saving.value = false; return }
+    // 批212：只覆盖当前语言键，保留其他语言；空串=删除该键
+    const dn = { ...(form.value.displayNameJson || {}) }
+    const _dl = form.value.displayNameLocale || locale.value
+    if (form.value.displayName && form.value.displayName.trim()) dn[_dl] = form.value.displayName.trim()
+    else delete dn[_dl]
     const data = {
       name: form.value.name,
+      display_name_json: Object.keys(dn).length ? dn : null,
       category: form.value.category,
       description: form.value.description,
       code: form.value.code,

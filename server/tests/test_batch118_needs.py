@@ -137,7 +137,7 @@ class TestSugarMapping:
 
     def test_load_side_sugar_upgrade(self):
         """DB load 侧：needs 列 NULL（存量行）⇒ 升格 {"bar_minute": int 列值}。"""
-        rows = [("z118a", "custom", "", _TEST_PY_CODE, "{}", 30, "python", None, None, False, None)]
+        rows = [("z118a", "custom", "", _TEST_PY_CODE, "{}", 30, "python", None, None, False, None, None)]
         loaded = _load_with_rows(rows)
         assert loaded == ["z118a"]
         entry = get_factor("z118a")
@@ -147,14 +147,14 @@ class TestSugarMapping:
     def test_load_side_dict_passthrough(self):
         """DB load 侧：needs 列非 NULL（JSONB dict）⇒ 透传合并。"""
         rows = [("z118b", "custom", "", _TEST_PY_CODE, "{}", 30, "python",
-                 {"bar_minute": 250, "bar_daily": 60}, None, False, None)]
+                 {"bar_minute": 250, "bar_daily": 60}, None, False, None, None)]
         _load_with_rows(rows)
         entry = get_factor("z118b")
         assert entry["needs"] == {"bar_minute": 250, "bar_daily": 60}
 
     def test_load_side_bad_needs_skipped(self):
         """DB 手改脏行（非法键）⇒ warning 跳过该因子，不炸进程（与坏代码同档）。"""
-        rows = [("z118c", "custom", "", _TEST_PY_CODE, "{}", 0, "python", {"bar_1d": 5}, None, False, None)]
+        rows = [("z118c", "custom", "", _TEST_PY_CODE, "{}", 0, "python", {"bar_1d": 5}, None, False, None, None)]
         loaded = _load_with_rows(rows)
         assert loaded == []
         assert get_factor("z118c") is None
@@ -168,7 +168,7 @@ class TestSugarMapping:
         bar_minute。撤修（回写 merge_needs(None,n)）⇒ 本钉红。
         """
         rows = [("z118d", "custom", "", "mean(close,20)", "{}", 20, "dsl",
-                 {"bar_minute": 20, "bar_daily": 30}, None, False, None)]
+                 {"bar_minute": 20, "bar_daily": 30}, None, False, None, None)]
         _load_with_rows(rows)
         entry = get_factor("z118d")
         assert entry is not None

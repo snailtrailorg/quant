@@ -99,7 +99,7 @@
           <div v-for="(f, i) in editForm.factors" :key="i" style="margin-bottom: var(--sp-3)">
             <div style="display: flex; gap: 8px; align-items: center">
               <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 180px" @change="onFactorChange(f)">
-                <el-option v-for="fac in availableFactors" :key="fac.name" :label="`${fac.name} (${fac.category})`" :value="fac.name" />
+                <el-option v-for="fac in availableFactors" :key="fac.name" :label="`${pickLocalized(fac.display_name_json, locale, fac.name)} (${fac.category})`" :value="fac.name" />
               </el-select>
               <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 120px" />
               <el-button type="danger" @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
@@ -212,6 +212,7 @@
 <script setup>
 import { ref, onMounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { pickLocalized } from '../utils/localized'
 import { useRouter } from 'vue-router'
 const router = useRouter()
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -225,7 +226,7 @@ import TableShell from '../components/TableShell.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Plus, VideoPlay, CopyDocument, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
 const strategies = ref([])
 const availableFactors = ref([])
