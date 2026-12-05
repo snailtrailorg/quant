@@ -8,12 +8,10 @@
     </template>
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
     <TableShell :data="factors" storage-key="factors-main">
-      <el-table-column :label="t('common.name')" width="240" show-overflow-tooltip>
-        <template #default="{ row }">
-          <span>{{ pickLocalized(row.display_name_json, locale, row.name) }}</span>
-          <span style="color:var(--text-secondary);font-size:var(--fs-foot);margin-left:var(--sp-1)">{{ row.name }}</span>
-        </template>
-      </el-table-column>   <!-- 批53:固定,Description 独占 flex -->
+      <el-table-column :label="t('factors.colDisplayName')" width="200" show-overflow-tooltip>
+        <template #default="{ row }">{{ pickLocalized(row.display_name_json, locale, row.name) }}</template>
+      </el-table-column>   <!-- 批212:名字列在前 -->
+      <el-table-column prop="name" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
       <el-table-column prop="category" :label="t('factors.category')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
         <template #default="{ row }"><el-tag>{{ row.category }}</el-tag></template>
       </el-table-column>
