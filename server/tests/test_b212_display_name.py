@@ -46,7 +46,7 @@ def test_register_writes_display_name_json(monkeypatch):
     dn = {'zh': '均线偏离', 'en': 'MA Deviation'}
     register_custom_factor('b212_probe', 'custom', 'def compute(ctx):\n    return 1.0',
                            ftype='bar_factor', display_name_json=dn)
-    assert 'display_name_json' in seen['sql'] and 'jsonb(' in seen['sql']
+    assert 'display_name_json' in seen['sql'] and '::jsonb' in seen['sql']
     assert json.loads(seen['params'][-1]) == dn
     assert fmod.get_factor('b212_probe')['display_name_json'] == dn
     fmod._FACTOR_REGISTRY.pop('b212_probe', None)

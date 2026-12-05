@@ -742,7 +742,7 @@ def register_custom_factor(name: str, category: str, code: str,
             else:
                 conn.execute(
                     "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
-                    "needs_history=%s, type=%s, needs=%s, display_name_json=jsonb(%s), "
+                    "needs_history=%s, type=%s, needs=%s, display_name_json=%s::jsonb, "
                     "updated_at=now() WHERE name=%s",
                     (category, description, code, params_json, needs_history, ftype, needs_json,
                      json.dumps(display_name_json) if display_name_json else None, name),
@@ -763,7 +763,7 @@ def register_custom_factor(name: str, category: str, code: str,
                 "INSERT INTO factor_def (name, category, description, code, params, "
                 "needs_history, type, needs, template_key, derived_from, owner_user_id, "
                 "display_name_json) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,jsonb(%s)) RETURNING id",
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id",
                 (name, category, description, code, params_json, needs_history, ftype,
                  needs_json, template_key, derived_from, owner_user_id,
                  json.dumps(display_name_json) if isinstance(display_name_json, dict)
