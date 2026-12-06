@@ -10,4 +10,4 @@ def test_list_factors_api():
     assert isinstance(result["items"], list)
     # 因子注册表有预置因子（ma_dev/rsi 等）
     if result["items"]:
-        assert "name" in result["items"][0]
+        assert "identifier" in result["items"][0]
