@@ -240,8 +240,15 @@ def verify_factor_templates(*, strict: bool = True) -> list[str]:
     return issues
 
 
+_LIST_DATA_KEYS = frozenset({
+    "name", "category", "params", "code", "description", "is_custom",
+    "needs_history", "needs", "type", "read_only", "template_key",
+    "derived_from", "display_name_json", "selectable",
+})
+
+
 def list_factors(category: str | None = None, static_only: bool = False) -> list[dict]:
-    """列出已注册的因子。
+    """列出已注册的因子（只返数据字段——cls 是 Python 类对象，不得下发）。
 
     category: 按 category 过滤
     static_only: True 只返回静态因子（needs_history=0），用于标的筛选引擎
@@ -251,7 +258,7 @@ def list_factors(category: str | None = None, static_only: bool = False) -> list
         items = [i for i in items if i["category"] == category]
     if static_only:
         items = [i for i in items if i.get("needs_history", 0) == 0]
-    return items
+    return [{k: v for k, v in i.items() if k in _LIST_DATA_KEYS} for i in items]
 
 
 def get_factor(name: str) -> dict | None:
@@ -403,6 +410,9 @@ def load_factors_from_db() -> list[str]:
         for name, category, description, code, params, needs_history, ftype, needs_raw, \
                 template_key, read_only, derived_from, display_name_json in rows:
             import json
+            # 批213：读取层归一——未迁移/回滚环境残留 python 一律当 bar_factor
+            if ftype == "python":
+                ftype = "bar_factor"
             try:
                 params_dict = json.loads(params) if isinstance(params, str) else (params or {})
                 # 糖映射 load 侧：NULL needs 列 ≡ {"bar_minute": int 列值}
@@ -415,7 +425,7 @@ def load_factors_from_db() -> list[str]:
                 else:
                     raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
                 needs_history = final_needs.get("bar_minute", 0)
-                if ftype in ("python", "bar_factor"):
+                if ftype == "bar_factor":
                     _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
                     _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
                 # 批212：预装因子显示名取代码底座（只读无 DB 写入路径，单真源）
@@ -675,7 +685,9 @@ def register_custom_factor(name: str, category: str, code: str,
     if display_name_json is not _DN_UNSET and display_name_json is not None \
             and not isinstance(display_name_json, dict):
         raise ValueError("display_name_json 须为对象（per-locale 显示名）")
-    if ftype not in ("python", "bar_factor", "dsl", "tick_factor", None):
+    if ftype == "python":   # 批213：显式遗留别名也归一（clone 存量 python 行）
+        ftype = "bar_factor"
+    if ftype not in ("bar_factor", "dsl", "tick_factor", None):
         raise ValueError(f"未知因子类型: {ftype}（bar_factor|dsl|tick_factor）")
     if ftype is None:
         # 调用方不带 type 时读存量行，避免 DSL 因子被误当 python 编译
@@ -684,6 +696,8 @@ def register_custom_factor(name: str, category: str, code: str,
             with _gc() as _conn:
                 _r = _conn.execute("SELECT type FROM factor_def WHERE name=%s", (name,)).fetchone()
             ftype = (_r[0] if _r else None) or "bar_factor"
+            if ftype == "python":   # 批213：存量 python 行归一
+                ftype = "bar_factor"
         except Exception:
             ftype = "bar_factor"
 
@@ -698,7 +712,7 @@ def register_custom_factor(name: str, category: str, code: str,
     # 糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
     final_needs = merge_needs(needs, int(needs_history or 0))
     validate_supplied_needs(final_needs)
-    if ftype in ("python", "bar_factor"):
+    if ftype == "bar_factor":
         _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
         _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)

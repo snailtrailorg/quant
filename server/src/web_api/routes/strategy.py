@@ -325,8 +325,8 @@ def preview_factor_api(body: dict = Body(...),
     n = max(10, min(int(body.get("bars", 60)), 500))
     params = body.get("params") or {}
     ftype = body.get("type", "bar_factor")
-    if ftype not in ("python", "bar_factor", "dsl", "tick_factor"):   # 批203：type 前置
-        raise ApiError(400, "FACTOR_PREVIEW_TYPE", "type 仅支持 python/dsl")
+    if ftype not in ("bar_factor", "dsl", "tick_factor"):   # 批213：三分法，python 已退役
+        raise ApiError(400, "FACTOR_PREVIEW_TYPE", "type 仅支持 bar_factor/dsl/tick_factor")
     if freq not in ("1D", "1min", "5min"):
         raise ApiError(400, "FACTOR_PREVIEW_FREQ", "freq 仅支持 1D/1min/5min")
     # 批200：试算 freq 映射（5min 无供给 token，显式拒）

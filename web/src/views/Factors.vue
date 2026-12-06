@@ -12,15 +12,13 @@
         <template #default="{ row }">{{ pickLocalized(row.display_name_json, locale, row.name) }}</template>
       </el-table-column>   <!-- 批212:名字列在前 -->
       <el-table-column prop="name" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
-      <el-table-column prop="category" :label="t('factors.category')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
-        <template #default="{ row }"><el-tag>{{ row.category }}</el-tag></template>
+      <el-table-column prop="category" :label="t('factors.adaptDomain')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
+        <template #default="{ row }"><el-tag>{{ domainLabel(row.category) }}</el-tag></template>
       </el-table-column>
-      <el-table-column prop="type" :label="t('common.type')" width="90">
+      <el-table-column prop="type" :label="t('common.type')" width="110">
         <template #default="{ row }">
-          <el-tag v-if="row.read_only" type="info">{{ t('factors.readonly') }}</el-tag>
-          <el-tag v-else-if="row.type === 'dsl'" type="success">{{ t('factors.typeDsl') }}</el-tag>
-          <el-tag v-else-if="row.is_custom" type="warning">{{ t('factors.custom') }}</el-tag>
-          <el-tag v-else type="info">{{ t('factors.preset') }}</el-tag>
+          <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
+          <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
         </template>
       </el-table-column>
       <el-table-column prop="needs_history" :label="t('factors.staticFactor') + '/' + t('factors.dynamicFactor')" width="130">
@@ -32,14 +30,14 @@
       <el-table-column prop="used_by" :label="t('factors.usedBy')" width="100">
         <template #default="{ row }">
           <el-link v-if="usedByCount(row.name)" type="primary" @click="showRefs(row.name)">{{ usedByCount(row.name) }} ↗</el-link>
-          <span v-else>—</span>
+          <span v-else>0</span>
         </template>
       </el-table-column>
       <el-table-column prop="description" :label="t('common.description')" show-overflow-tooltip />
       <el-table-column prop="params" :label="t('factors.paramsCol')" width="240">
         <template #default="{ row }">
           <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
-          <span v-if="!row.params || !Object.keys(row.params).length">—</span>
+          <span v-if="!row.params || !Object.keys(row.params).length"></span>
         </template>
       </el-table-column>
       <el-table-column prop="actions" :label="t('common.action')" width="110" fixed="right">
@@ -69,9 +67,9 @@
       <el-form :model="form" label-width="100px" v-loading="saving">
         <el-form-item :label="t('factors.factorType')">
           <el-radio-group v-model="form.ftype" :disabled="isEditing">
-            <el-radio value="bar_factor">{{ t('factors.typePython') }}</el-radio>
+            <el-radio value="bar_factor">{{ t('factors.typeBarFactor') }}</el-radio>
             <el-radio value="dsl">{{ t('factors.typeDsl') }}</el-radio>
-            <el-radio value="tick_factor">{{ t('factors.typeTick') }}</el-radio>
+            <el-radio value="tick_factor">{{ t('factors.typeTickFactor') }}</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item :label="t('factors.factorName')">
@@ -177,6 +175,7 @@
 import { ref, computed, onMounted, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { useI18n } from 'vue-i18n'
+import { Lock } from '@element-plus/icons-vue'
 import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode , apiErr } from '../api'
@@ -189,6 +188,15 @@ import IconBtn from '../components/IconBtn.vue'
 import { Plus, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
 const { t, locale } = useI18n()
+
+// 批213：固定词表显式映射（复用现有 cat* 词条；未收录回退原值）
+const DOMAIN_LABEL_KEY = {
+  trend: 'catTrend', meanrev: 'catMeanrev', convertible: 'catConvertible',
+  crypto: 'catCrypto', custom: 'catCustom', fundamental: 'domainFundamental',
+}
+const domainLabel = v => DOMAIN_LABEL_KEY[v] ? t('factors.' + DOMAIN_LABEL_KEY[v]) : v
+const TYPE_LABEL_KEY = { bar_factor: 'typeBarFactor', tick_factor: 'typeTickFactor', dsl: 'typeDsl' }
+const typeLabel = v => TYPE_LABEL_KEY[v] ? t('factors.' + TYPE_LABEL_KEY[v]) : v
 const factors = ref([])
 const dialogVisible = ref(false)
 const isEditing = ref(false)
