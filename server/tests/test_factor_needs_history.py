@@ -23,8 +23,8 @@ class TestNeedsHistory:
         load_factors_from_db()
         expected = {
             "ma_dev": 20,       # 不含 ctx.history，迁移未改写
-            "rsi": 100,         # 批200：迁移 0200 改写 ctx.history → series，按 WARMUP_BASELINE 写回 N
-            "volume_ratio": 5,  # 用 ctx.sma，未改写
+            "rsi": 14,          # 合并为 DSL：rsi(close,14) 窗口自动推导
+            "volume_ratio": 20, # 合并为 DSL：avevol(volume,20) 窗口自动推导
             "double_low": 0,
             "funding_rate": 0,
             "dsl": 0,

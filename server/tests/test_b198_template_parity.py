@@ -23,9 +23,10 @@ def _ctx():
                       symbol="600000.XSHG")
 
 
+# ma_dev/rsi/volume_ratio 已按文档合并为 DSL 模板（0208），不再与旧 python 参考类 parity。
+# 未变更的 funding_rate 仍与旧实现逐值对照。
 @pytest.mark.parametrize("name,ref_cls", [
-    ("ma_dev", MADevFactor), ("rsi", RSIFactor),
-    ("volume_ratio", VolumeRatioFactor), ("funding_rate", FundingRateFactor),
+    ("funding_rate", FundingRateFactor),
 ])
 def test_template_matches_legacy_reference(name, ref_cls):
     entry = get_factor(name)
@@ -37,6 +38,21 @@ def test_template_matches_legacy_reference(name, ref_cls):
     templated = entry["cls"]()
     templated.params = entry["params"]
     assert templated.compute(_ctx()) == pytest.approx(ref.compute(_ctx()), abs=1e-9)
+
+
+def test_merged_templates_are_dsl():
+    """0208 合并的 3 个同名因子：DSL 类型 + 表达式 + needs 一致。"""
+    expected = {
+        "ma_dev": "close / mean(close, 20) - 1",
+        "rsi": "rsi(close, 14)",
+        "volume_ratio": "volume / (avevol(volume, 20) + 0.0001)",
+    }
+    for name, expr in expected.items():
+        entry = get_factor(name)
+        assert entry["type"] == "dsl"
+        assert entry["code"] == expr
+        assert entry["params"] == {"expr": expr}
+        assert entry["read_only"] is True
 
 
 def test_funding_rate_template_is_honest_placeholder():
