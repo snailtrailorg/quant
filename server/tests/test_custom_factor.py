@@ -55,7 +55,7 @@ class TestCustomFactor:
         """预置因子不回归（double_low 已迁 DB 预装模板，需先加载）。"""
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
-        names = [f['name'] for f in list_factors()]
+        names = [f['identifier'] for f in list_factors()]
         assert 'ma_dev' in names
         assert 'rsi' in names
         assert 'volume_ratio' in names
@@ -69,11 +69,11 @@ class TestCustomFactor:
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
         for f in list_factors():
-            if f['name'] == 'dsl':
+            if f['identifier'] == 'dsl':
                 assert f['is_custom'] is False
-            elif f['name'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'double_low'):
+            elif f['identifier'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'double_low'):
                 assert f['is_custom'] is True and f['read_only'] is True
-                assert f['template_key'] == "builtin." + f['name']
+                assert f['template_key'] == "builtin." + f['identifier']
 
 
 class TestPythonModeGetFactor:
@@ -272,7 +272,7 @@ class TestCustomFactorParamsAndCategory:
         """Web 新建默认品类 custom——全市场可用（此前被判不兼容，策略保存 400）。"""
         from src.strategy_framework.factor import filter_factors_by_category
         _FACTOR_REGISTRY['zz_custom_cat'] = {
-            'cls': None, 'name': 'zz_custom_cat', 'category': 'custom', 'params': {},
+            'cls': None, 'identifier': 'zz_custom_cat', 'domain': 'custom', 'params': {},
             'description': '', 'is_custom': True, 'needs_history': 0, 'needs': {},
         }
         try:
@@ -336,7 +336,7 @@ class TestNeedsSupplyValidation:
         from src.web_api.errors import ApiError
         from src.web_api.routes.strategy import _validate_needs_supported
         _FACTOR_REGISTRY['zz_fund'] = {
-            'cls': None, 'name': 'zz_fund', 'category': 'fundamental',
+            'cls': None, 'identifier': 'zz_fund', 'domain': 'fundamental',
             'params': {}, 'description': '', 'is_custom': True,
             'needs_history': 0, 'needs': {'fundamental_daily': 1},
         }
@@ -350,4 +350,4 @@ class TestNeedsSupplyValidation:
     def test_strategy_save_helper_allows_dsl_and_unknown(self):
         from src.web_api.routes.strategy import _validate_needs_supported
         _validate_needs_supported([{'name': 'dsl:mean(close,20)', 'weight': 1}])
-        _validate_needs_supported([{'name': 'not_registered_yet', 'weight': 1}])
+        _validate_needs_supported([{'identifier': 'not_registered_yet', 'weight': 1}])

@@ -99,7 +99,7 @@
           <div v-for="(f, i) in editForm.factors" :key="i" style="margin-bottom: var(--sp-3)">
             <div style="display: flex; gap: 8px; align-items: center">
               <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 180px" @change="onFactorChange(f)">
-                <el-option v-for="fac in availableFactors" :key="fac.name" :label="`${pickLocalized(fac.display_name_json, locale, fac.name)} (${fac.category})`" :value="fac.name" />
+                <el-option v-for="fac in availableFactors" :key="fac.identifier" :label="`${pickLocalized(fac.name_json, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
               </el-select>
               <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 120px" />
               <el-button type="danger" @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
@@ -363,12 +363,12 @@ const openEdit = (row) => {
 
 const addFactor = () => { editForm.value.factors.push({ name: '', weight: 0.5, params: {} }) }
 const onFactorChange = (f) => {
-  const fac = availableFactors.value.find(x => x.name === f.name)
+  const fac = availableFactors.value.find(x => x.identifier === f.name)
   if (fac) f.params = { ...fac.params }
 }
 // #9：因子参数 schema（数值型 params 展开为可编辑项）
 const factorSchema = (name) => {
-  const fac = availableFactors.value.find(x => x.name === name)
+  const fac = availableFactors.value.find(x => x.identifier === name)
   if (!fac || !fac.params) return []
   return Object.entries(fac.params)
     .filter(([, v]) => typeof v === 'number')

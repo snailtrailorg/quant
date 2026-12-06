@@ -132,7 +132,7 @@ class TestSugarMapping:
     def test_preset_factors_have_needs(self):
         """预置因子注册 entry 全部带 needs 键（糖升格形态）。"""
         for f in factor_mod.list_factors():
-            assert "needs" in f, f"{f['name']} 缺 needs 键"
+            assert "needs" in f, f"{f['identifier']} 缺 needs 键"
             assert isinstance(f["needs"], dict)
 
     def test_load_side_sugar_upgrade(self):
@@ -217,7 +217,7 @@ class TestAggregateNeeds:
 
     def test_registered_custom_factor_aggregated(self):
         factor_mod._FACTOR_REGISTRY["__t118_agg"] = {
-            "cls": None, "name": "__t118_agg", "category": "t", "params": {},
+            "cls": None, "identifier": "__t118_agg", "domain": "t", "params": {},
             "description": "", "is_custom": True,
             "needs_history": 0, "needs": {"bar_daily": 30},
         }
@@ -475,7 +475,7 @@ class TestPersistenceRoundtrip:
     def teardown_method(self):
         from src.data_platform.db import get_conn
         with get_conn() as conn:
-            conn.execute("DELETE FROM factor_def WHERE name=%s", (self.NAME,))
+            conn.execute("DELETE FROM factor_def WHERE identifier=%s", (self.NAME,))
             conn.commit()
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
 
@@ -502,7 +502,7 @@ class TestPersistenceRoundtrip:
             code="def compute(ctx, n=20):\n    return ctx.close\n",
             needs_history=30)
         with get_conn() as conn:
-            conn.execute("UPDATE factor_def SET needs=NULL WHERE name=%s", (self.NAME,))
+            conn.execute("UPDATE factor_def SET needs=NULL WHERE identifier=%s", (self.NAME,))
             conn.commit()
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
         factor_mod.load_factors_from_db()
@@ -517,5 +517,5 @@ class TestPersistenceRoundtrip:
                 name=self.NAME, category="custom", code=_TEST_PY_CODE,
                 needs={"bar_1d": 5})
         with get_conn() as conn:
-            n = conn.execute("SELECT COUNT(*) FROM factor_def WHERE name=%s", (self.NAME,)).fetchone()[0]
+            n = conn.execute("SELECT COUNT(*) FROM factor_def WHERE identifier=%s", (self.NAME,)).fetchone()[0]
         assert n == 0

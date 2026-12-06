@@ -9,12 +9,12 @@ def test_list_factors_strips_cls_but_keeps_required_keys():
     load_factors_from_db()
     items = list_factors()
     assert items, "注册表不应为空"
-    required = {"name", "category", "type", "display_name_json", "needs",
+    required = {"identifier", "domain", "type", "name_json", "needs",
                 "read_only", "params"}
     for item in items:
         assert "cls" not in item
         assert required <= set(item), f"缺键: {required - set(item)}"
-    assert "cls" in get_factor(items[0]["name"])
+    assert "cls" in get_factor(items[0]["identifier"])
 
 
 def test_read_layer_normalizes_python_to_bar_factor(monkeypatch):
@@ -26,7 +26,7 @@ def test_read_layer_normalizes_python_to_bar_factor(monkeypatch):
         def execute(self, sql, params=None):
             if 'information_schema.columns' in sql:
                 return SimpleNamespace(fetchone=lambda: (1,))
-            if 'FROM factor_def' in sql and 'display_name_json' in sql:
+            if 'FROM factor_def' in sql and 'name_json' in sql:
                 return SimpleNamespace(fetchall=lambda: [
                     ('b213_py', 'custom', '', 'def compute(ctx):\n    return 1.0',
                      '{}', 0, 'python', None, None, False, None, None)])

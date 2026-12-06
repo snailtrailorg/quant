@@ -268,12 +268,12 @@ class TestProdNoop:
         banned = {"bar_daily", "static_list", "fundamental_daily"}
         entries = list_factors()
         assert {"ma_dev", "rsi", "volume_ratio", "funding_rate"} <= {
-            e["name"] for e in entries if e.get("template_key")}
+            e["identifier"] for e in entries if e.get("template_key")}
         for e in entries:
             if e.get("template_key"):
                 # 批198：模板 needs 必须落在供给词表内（不再因 template_key 跳过）
-                assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["name"]
+                assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["identifier"]
                 continue
-            if e.get("category") == "custom":
+            if e.get("domain") == "custom":
                 continue
-            assert not (set(e.get("needs") or {}) & banned), e["name"]
+            assert not (set(e.get("needs") or {}) & banned), e["identifier"]

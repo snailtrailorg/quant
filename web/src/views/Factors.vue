@@ -9,11 +9,11 @@
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
     <TableShell :data="factors" storage-key="factors-main">
       <el-table-column :label="t('factors.colDisplayName')" width="200" show-overflow-tooltip>
-        <template #default="{ row }">{{ pickLocalized(row.display_name_json, locale, row.name) }}</template>
+        <template #default="{ row }">{{ pickLocalized(row.name_json, locale, row.identifier) }}</template>
       </el-table-column>   <!-- 批212:名字列在前 -->
-      <el-table-column prop="name" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
+      <el-table-column prop="identifier" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
       <el-table-column prop="category" :label="t('factors.adaptDomain')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
-        <template #default="{ row }"><el-tag>{{ domainLabel(row.category) }}</el-tag></template>
+        <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
       </el-table-column>
       <el-table-column prop="type" :label="t('common.type')" width="110">
         <template #default="{ row }">
@@ -29,7 +29,7 @@
       </el-table-column>
       <el-table-column prop="used_by" :label="t('factors.usedBy')" width="100">
         <template #default="{ row }">
-          <el-link v-if="usedByCount(row.name)" type="primary" @click="showRefs(row.name)">{{ usedByCount(row.name) }} ↗</el-link>
+          <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
           <span v-else>0</span>
         </template>
       </el-table-column>
@@ -245,16 +245,16 @@ const openEdit = (row) => {
   isEditing.value = true
   editingRow.value = row
   form.value = {
-    name: row.name,
-    category: row.category || 'custom',
+    name: row.identifier,
+    category: row.domain || 'custom',
     description: row.description || '',
     code: row.code || '',
     paramsStr: JSON.stringify(row.params || {}, null, 2),
     needsHistory: row.needs_history || 0,
     ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
-    displayName: (row.display_name_json && row.display_name_json[locale.value]) || '',
+    displayName: (row.name_json && row.name_json[locale.value]) || '',
     displayNameLocale: locale.value,   // 冻结打开弹窗时的语言——切界面语言后不串写
-    displayNameJson: row.display_name_json || {},   // 保留其他语言键，提交时合并
+    displayNameJson: row.name_json || {},   // 保留其他语言键，提交时合并
   }
   codeValid.value = null
   codeError.value = ''
@@ -339,9 +339,9 @@ const save = async () => {
     if (form.value.displayName && form.value.displayName.trim()) dn[_dl] = form.value.displayName.trim()
     else delete dn[_dl]
     const data = {
-      name: form.value.name,
-      display_name_json: Object.keys(dn).length ? dn : null,
-      category: form.value.category,
+      identifier: form.value.name,
+      name_json: Object.keys(dn).length ? dn : null,
+      domain: form.value.category,
       description: form.value.description,
       code: form.value.code,
       params,
@@ -379,7 +379,7 @@ const onClone = async (row) => {
     const { value } = await ElMessageBox.prompt(t('factors.cloneHint'), t('factors.clone'), {
       inputPattern: /^[A-Za-z_][A-Za-z0-9_]*$/, inputErrorMessage: t('factors.nameInvalid'),
     })
-    await cloneFactor(row.name, { name: value })
+    await cloneFactor(row.identifier, { identifier: value })
     ElMessage.success(t('common.createSuccess'))
     dialogVisible.value = false
     await load()

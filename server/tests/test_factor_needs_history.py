@@ -15,7 +15,7 @@ class TestNeedsHistory:
     def test_preset_factors_have_needs_history(self):
         """预置因子都标注了 needs_history。"""
         for f in list_factors():
-            assert "needs_history" in f, f"{f['name']} 缺 needs_history 字段"
+            assert "needs_history" in f, f"{f['identifier']} 缺 needs_history 字段"
 
     def test_preset_factors_correct_needs_history(self):
         """预置因子 needs_history 值正确（double_low 已迁 DB 模板）。"""
@@ -40,8 +40,8 @@ class TestNeedsHistory:
         load_factors_from_db()          # double_low 已迁 DB 预装模板
         static = list_factors(static_only=True)
         for f in static:
-            assert f["needs_history"] == 0, f"{f['name']} 不是静态因子但被 static_only 返回"
-        names = [f["name"] for f in static]
+            assert f["needs_history"] == 0, f"{f['identifier']} 不是静态因子但被 static_only 返回"
+        names = [f["identifier"] for f in static]
         assert "double_low" in names
         assert "funding_rate" in names
         assert "dsl" not in names        # 批197：DSL 驱动器不可选
@@ -49,15 +49,15 @@ class TestNeedsHistory:
     def test_static_only_excludes_dynamic(self):
         """static_only=True 不含动态因子。"""
         static = list_factors(static_only=True)
-        names = [f["name"] for f in static]
+        names = [f["identifier"] for f in static]
         assert "ma_dev" not in names
         assert "rsi" not in names
         assert "volume_ratio" not in names
 
     def test_dynamic_factors_have_positive_needs_history(self):
         """动态因子 needs_history > 0（模板必须在册，防空跑）。"""
-        dynamic = {f["name"]: f["needs_history"] for f in list_factors()
-                   if f["name"] in ("ma_dev", "rsi", "volume_ratio")}
+        dynamic = {f["identifier"]: f["needs_history"] for f in list_factors()
+                   if f["identifier"] in ("ma_dev", "rsi", "volume_ratio")}
         assert {"ma_dev", "rsi", "volume_ratio"} <= set(dynamic)
         for name, nh in dynamic.items():
             assert nh > 0, f"{name} 应是动态因子"
@@ -66,7 +66,7 @@ class TestNeedsHistory:
         """category + static_only 组合过滤。"""
         static_trend = list_factors(category="trend", static_only=True)
         for f in static_trend:
-            assert f["category"] == "trend"
+            assert f["domain"] == "trend"
             assert f["needs_history"] == 0
 
 

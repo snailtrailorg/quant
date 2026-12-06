@@ -11,18 +11,18 @@ from ..data_platform.db import get_conn
 def factor_read_only(name: str) -> bool | None:
     """返回该因子是否只读；不存在返回 None。"""
     with get_conn() as conn:
-        row = conn.execute("SELECT read_only FROM factor_def WHERE name=%s", (name,)).fetchone()
+        row = conn.execute("SELECT read_only FROM factor_def WHERE identifier=%s", (name,)).fetchone()
     return None if row is None else bool(row[0])
 
 
 def factor_exists(name: str) -> bool:
     with get_conn() as conn:
-        return conn.execute("SELECT 1 FROM factor_def WHERE name=%s", (name,)).fetchone() is not None
+        return conn.execute("SELECT 1 FROM factor_def WHERE identifier=%s", (name,)).fetchone() is not None
 
 
 def factor_clone_source(name: str):
     """克隆源行：category, description, code, params, needs_history, type, needs, template_key。"""
     with get_conn() as conn:
         return conn.execute(
-            "SELECT category, description, code, params, needs_history, type, needs, "
-            "template_key, display_name_json FROM factor_def WHERE name=%s", (name,)).fetchone()
+            "SELECT domain, description, code, params, needs_history, type, needs, "
+            "template_key, name_json FROM factor_def WHERE identifier=%s", (name,)).fetchone()

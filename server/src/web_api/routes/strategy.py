@@ -291,14 +291,14 @@ def create_factor_api(req: dict = Body(...),
         raise ApiError(409, "FACTOR_NAME_EXISTS", f"因子 {new_name} 已存在")
     try:
         result = register_custom_factor(
-            name=new_name,
-            category=req.get("category", "custom"),
+            name=req.get("identifier") or new_name,
+            category=req.get("domain") or req.get("category", "custom"),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type", "bar_factor"),
-            display_name_json=req.get("display_name_json", _DN_UNSET),
+            display_name_json=req.get("name_json", req.get("display_name_json", _DN_UNSET)),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
             upsert=False,
         )
@@ -428,13 +428,13 @@ def update_factor_api(name: str, req: dict = Body(...),
     try:
         result = register_custom_factor(
             name=name,
-            category=req.get("category", "custom"),
+            category=req.get("domain") or req.get("category", "custom"),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type"),   # 批209：缺 type 时走存量读取，保住 tick_factor 类型
-            display_name_json=req.get("display_name_json", _DN_UNSET),   # 批212：缺键哨兵=保留存量
+            display_name_json=req.get("name_json", req.get("display_name_json", _DN_UNSET)),   # 批212：缺键哨兵=保留存量
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
         )
         audit_log(payload["username"], "update_factor", name)

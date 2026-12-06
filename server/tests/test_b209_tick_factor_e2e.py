@@ -30,7 +30,7 @@ def test_tick_factor_end_to_end():
         # 3) DB 行核对
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT type, needs FROM factor_def WHERE name=%s", (NAME,)).fetchone()
+                "SELECT type, needs FROM factor_def WHERE identifier=%s", (NAME,)).fetchone()
         assert row[0] == "tick_factor"
         assert "tick_orderbook" in (row[1] or "")
 
@@ -54,7 +54,7 @@ def test_tick_factor_end_to_end():
         assert get_factor(NAME)["type"] == "tick_factor"
     finally:
         with get_conn() as conn:
-            conn.execute("DELETE FROM factor_def WHERE name=%s", (NAME,))
+            conn.execute("DELETE FROM factor_def WHERE identifier=%s", (NAME,))
             conn.commit()
         fmod._FACTOR_REGISTRY.clear()
         fmod._FACTOR_REGISTRY.update(snapshot)

@@ -46,9 +46,9 @@ def test_register_writes_display_name_json(monkeypatch):
     dn = {'zh': '均线偏离', 'en': 'MA Deviation'}
     register_custom_factor('b212_probe', 'custom', 'def compute(ctx):\n    return 1.0',
                            ftype='bar_factor', display_name_json=dn)
-    assert 'display_name_json' in seen['sql'] and '::jsonb' in seen['sql']
+    assert 'name_json' in seen['sql'] and '::jsonb' in seen['sql']
     assert json.loads(seen['params'][-1]) == dn
-    assert fmod.get_factor('b212_probe')['display_name_json'] == dn
+    assert fmod.get_factor('b212_probe')['name_json'] == dn
     fmod._FACTOR_REGISTRY.pop('b212_probe', None)
 
 
@@ -64,10 +64,10 @@ def test_display_name_unset_preserves_existing(monkeypatch):
     class _Conn:
         def execute(self, sql, params=None):
             if 'SELECT id, read_only' in sql: return _Cur()
-            if 'SELECT display_name_json' in sql:
+            if 'SELECT name_json' in sql:
                 return SimpleNamespace(fetchone=lambda: (existing_dn,))
             if 'UPDATE factor_def' in sql:
-                assert 'display_name_json' not in sql   # 哨兵不写列
+                assert 'name_json' not in sql   # 哨兵不写列
                 return SimpleNamespace()
             return SimpleNamespace(fetchone=lambda: None)
         def commit(self): pass
@@ -76,7 +76,7 @@ def test_display_name_unset_preserves_existing(monkeypatch):
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     register_custom_factor('b212_probe2', 'custom', 'def compute(ctx):\n    return 1.0',
                            ftype='bar_factor', display_name_json=_DN_UNSET)
-    assert fmod.get_factor('b212_probe2')['display_name_json'] == existing_dn
+    assert fmod.get_factor('b212_probe2')['name_json'] == existing_dn
     fmod._FACTOR_REGISTRY.pop('b212_probe2', None)
 
 
@@ -91,7 +91,7 @@ def test_clone_source_includes_display_name(monkeypatch):
         def __exit__(self, *a): return False
     monkeypatch.setattr(fs, 'get_conn', lambda: _Conn())
     fs.factor_clone_source('x')
-    assert 'display_name_json' in seen['sql']
+    assert 'name_json' in seen['sql']
 
 
 def test_clone_preset_falls_back_to_label_base(monkeypatch):
@@ -108,7 +108,7 @@ def test_clone_preset_falls_back_to_label_base(monkeypatch):
             if 'information_schema.columns' in sql: return SimpleNamespace(fetchone=lambda: (1,))
             if 'SELECT 1 FROM factor_def' in sql: return SimpleNamespace(fetchone=lambda: None)
             if 'SELECT id, read_only' in sql: return SimpleNamespace(fetchone=lambda: None)
-            if 'FROM factor_def WHERE name' in sql and 'SELECT category' in sql:
+            if 'FROM factor_def WHERE identifier' in sql and 'SELECT domain' in sql:
                 return SimpleNamespace(fetchone=lambda: (
                     'custom', '', 'def compute(ctx):\n    return 1.0', '{}', 0, 'bar_factor', '{}', None, None))
             if 'INSERT INTO factor_def' in sql:
@@ -124,7 +124,7 @@ def test_clone_preset_falls_back_to_label_base(monkeypatch):
     monkeypatch.setattr(sr, 'audit_log', lambda *a, **kw: None)
     monkeypatch.setattr(sr, 'factor_exists', lambda name: False)
     monkeypatch.setattr(sr, 'factor_read_only', lambda name: True)
-    sr.clone_factor_api('ma_dev', {'name': 'ma_dev_copy'}, payload={'username': 'u'})
+    sr.clone_factor_api('ma_dev', {'name': 'ma_dev_copy','identifier': 'ma_dev_copy'}, payload={'username': 'u'})
     assert json.loads(seen['dn']) == FACTOR_LABEL_BASE['ma_dev']
 
 
@@ -138,7 +138,7 @@ def test_load_injects_preset_label_base(monkeypatch):
         def execute(self, sql, params=None):
             if 'information_schema.columns' in sql:
                 return SimpleNamespace(fetchone=lambda: (1,))
-            if 'FROM factor_def' in sql and 'display_name_json' in sql:
+            if 'FROM factor_def' in sql and 'name_json' in sql:
                 return SimpleNamespace(fetchall=lambda: [
                     ('ma_dev', 'custom', '', 'def compute(ctx):\n    return 1.0', '{}', 0,
                      'bar_factor', None, None, True, None, None)])
@@ -148,5 +148,5 @@ def test_load_injects_preset_label_base(monkeypatch):
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     fmod._FACTOR_REGISTRY.pop('ma_dev', None)
     fmod.load_factors_from_db()
-    assert fmod.get_factor('ma_dev')['display_name_json'] == FACTOR_LABEL_BASE['ma_dev']
+    assert fmod.get_factor('ma_dev')['name_json'] == FACTOR_LABEL_BASE['ma_dev']
     fmod._FACTOR_REGISTRY.pop('ma_dev', None)
