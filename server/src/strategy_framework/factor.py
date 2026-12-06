@@ -729,6 +729,11 @@ def register_custom_factor(name: str, category: str, code: str,
             "SELECT 1 FROM information_schema.columns "
             "WHERE table_name='factor_def' AND column_name='display_name_json'"
         ).fetchone())
+        # 批214 expand：新列可能未迁移——缺列时回退旧列 SQL（保住 0204 环境兼容）
+        has_id = bool(conn.execute(
+            "SELECT 1 FROM information_schema.columns "
+            "WHERE table_name='factor_def' AND column_name='identifier'"
+        ).fetchone())
         cur = conn.execute(
             "SELECT id, read_only FROM factor_def WHERE name=%s", (name,)
         )
@@ -740,10 +745,15 @@ def register_custom_factor(name: str, category: str, code: str,
         if existing:
             if display_name_json is _DN_UNSET:
                 conn.execute(
-                    "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
-                    "needs_history=%s, type=%s, needs=%s, updated_at=now() WHERE name=%s",
-                    (category, description, code, params_json, needs_history, ftype,
-                     needs_json, name),
+                    ("UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
+                     "needs_history=%s, type=%s, needs=%s, updated_at=now() WHERE name=%s"
+                     if not has_id else
+                     "UPDATE factor_def SET category=%s, domain=%s, description=%s, code=%s, params=%s, "
+                     "needs_history=%s, type=%s, needs=%s, identifier=%s, updated_at=now() WHERE name=%s"),
+                    ((category, description, code, params_json, needs_history, ftype,
+                      needs_json, name) if not has_id else
+                     (category, category, description, code, params_json, needs_history, ftype,
+                      needs_json, name, name)),
                 )
             elif not has_dn:
                 _logger.warning("factor_def 缺 display_name_json 列——显示名写跳过，请跑迁移 0204")
@@ -754,13 +764,38 @@ def register_custom_factor(name: str, category: str, code: str,
                      needs_json, name),
                 )
             else:
-                conn.execute(
-                    "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
-                    "needs_history=%s, type=%s, needs=%s, display_name_json=%s::jsonb, "
-                    "updated_at=now() WHERE name=%s",
-                    (category, description, code, params_json, needs_history, ftype, needs_json,
-                     json.dumps(display_name_json) if display_name_json else None, name),
-                )
+                # 双写：旧列权威 + 新列影子写（同值同源）；name_json 未传时不动（保留存量）
+                if display_name_json is _DN_UNSET:
+                    conn.execute(
+                        "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
+                        "needs_history=%s, type=%s, needs=%s, updated_at=now() WHERE name=%s"
+                        if not has_id else
+                        "UPDATE factor_def SET category=%s, domain=%s, description=%s, code=%s, "
+                        "params=%s, needs_history=%s, type=%s, needs=%s, identifier=%s, "
+                        "updated_at=now() WHERE name=%s",
+                        (category, description, code, params_json, needs_history, ftype,
+                         needs_json, name) if not has_id else
+                        (category, category, description, code, params_json, needs_history,
+                         ftype, needs_json, name, name),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE factor_def SET category=%s, description=%s, code=%s, params=%s, "
+                        "needs_history=%s, type=%s, needs=%s, display_name_json=%s::jsonb, "
+                        "updated_at=now() WHERE name=%s"
+                        if not has_id else
+                        "UPDATE factor_def SET category=%s, domain=%s, description=%s, code=%s, "
+                        "params=%s, needs_history=%s, type=%s, needs=%s, identifier=%s, "
+                        "display_name_json=%s::jsonb, name_json=%s::jsonb, "
+                        "updated_at=now() WHERE name=%s",
+                        (category, description, code, params_json, needs_history, ftype, needs_json,
+                         json.dumps(display_name_json) if display_name_json else None, name)
+                        if not has_id else
+                        (category, category, description, code, params_json, needs_history,
+                         ftype, needs_json, name,
+                         json.dumps(display_name_json) if display_name_json else None,
+                         json.dumps(display_name_json) if display_name_json else None, name),
+                    )
             fid = existing[0]
         elif not has_dn:
             _logger.warning("factor_def 缺 display_name_json 列——显示名写跳过，请跑迁移 0204")
@@ -774,14 +809,25 @@ def register_custom_factor(name: str, category: str, code: str,
             fid = cur.fetchone()[0]
         else:
             cur = conn.execute(
-                "INSERT INTO factor_def (name, category, description, code, params, "
-                "needs_history, type, needs, template_key, derived_from, owner_user_id, "
-                "display_name_json) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id",
-                (name, category, description, code, params_json, needs_history, ftype,
-                 needs_json, template_key, derived_from, owner_user_id,
-                 json.dumps(display_name_json) if isinstance(display_name_json, dict)
-                 and display_name_json else None),
+                ("INSERT INTO factor_def (name, category, description, code, params, "
+                 "needs_history, type, needs, template_key, derived_from, owner_user_id, "
+                 "display_name_json) "
+                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb) RETURNING id"
+                 if not has_id else
+                 "INSERT INTO factor_def (name, identifier, category, domain, description, code, "
+                 "params, needs_history, type, needs, template_key, derived_from, owner_user_id, "
+                 "display_name_json, name_json) "
+                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb) RETURNING id"),
+                ((name, category, description, code, params_json, needs_history, ftype,
+                  needs_json, template_key, derived_from, owner_user_id,
+                  json.dumps(display_name_json) if isinstance(display_name_json, dict)
+                  and display_name_json else None) if not has_id else
+                 (name, name, category, category, description, code, params_json, needs_history,
+                  ftype, needs_json, template_key, derived_from, owner_user_id,
+                  json.dumps(display_name_json) if isinstance(display_name_json, dict)
+                  and display_name_json else None,
+                  json.dumps(display_name_json) if isinstance(display_name_json, dict)
+                  and display_name_json else None)),
             )
             fid = cur.fetchone()[0]
         conn.commit()
