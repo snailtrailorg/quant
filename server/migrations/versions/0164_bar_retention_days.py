@@ -41,7 +41,8 @@ def upgrade() -> None:
     from sqlalchemy import text as _text
     has_col = bind.execute(_text(
         "SELECT 1 FROM information_schema.columns "
-        "WHERE table_name='sync_config' AND column_name='retention_days'")).fetchone()
+        "WHERE table_schema = current_schema() "
+        "AND table_name='sync_config' AND column_name='retention_days'")).fetchone()
     if not has_col:
         op.add_column("sync_config", sa.Column("retention_days", sa.Integer(), nullable=True))
     for sid, days in _DEFAULTS:

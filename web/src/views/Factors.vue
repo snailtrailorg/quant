@@ -9,7 +9,7 @@
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
     <TableShell :data="factors" storage-key="factors-main">
       <el-table-column :label="t('factors.colDisplayName')" width="200" show-overflow-tooltip>
-        <template #default="{ row }">{{ pickLocalized(row.name_json, locale, row.identifier) }}</template>
+        <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
       </el-table-column>   <!-- 批212:名字列在前 -->
       <el-table-column prop="identifier" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
       <el-table-column prop="category" :label="t('factors.adaptDomain')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
@@ -252,9 +252,9 @@ const openEdit = (row) => {
     paramsStr: JSON.stringify(row.params || {}, null, 2),
     needsHistory: row.needs_history || 0,
     ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
-    displayName: (row.name_json && row.name_json[locale.value]) || '',
+    displayName: (row.name && row.name[locale.value]) || '',
     displayNameLocale: locale.value,   // 冻结打开弹窗时的语言——切界面语言后不串写
-    displayNameJson: row.name_json || {},   // 保留其他语言键，提交时合并
+    nameVal: row.name || {},   // 保留其他语言键，提交时合并
   }
   codeValid.value = null
   codeError.value = ''
@@ -334,13 +334,13 @@ const save = async () => {
     try { params = JSON.parse(form.value.paramsStr || '{}') }
     catch { ElMessage.error(t('factors.paramsInvalid')); saving.value = false; return }
     // 批212：只覆盖当前语言键，保留其他语言；空串=删除该键
-    const dn = { ...(form.value.displayNameJson || {}) }
+    const dn = { ...(form.value.nameVal || {}) }
     const _dl = form.value.displayNameLocale || locale.value
     if (form.value.displayName && form.value.displayName.trim()) dn[_dl] = form.value.displayName.trim()
     else delete dn[_dl]
     const data = {
       identifier: form.value.name,
-      name_json: Object.keys(dn).length ? dn : null,
+      name: Object.keys(dn).length ? dn : null,
       domain: form.value.category,
       description: form.value.description,
       code: form.value.code,

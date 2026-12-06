@@ -283,7 +283,7 @@ def create_factor_api(req: dict = Body(...),
                        payload: dict = Depends(require_perm("strategy_control"))):
     """创建自定义因子（因子平台化）。预装模板不可同名覆盖。"""
     from src.strategy_framework.factor import _DN_UNSET, register_custom_factor
-    new_name = req.get("name", "")
+    new_name = req.get("identifier", "")
     _ro = factor_read_only(new_name)
     if _ro:
         raise ApiError(403, "FACTOR_READONLY", "预装因子不可修改，请复制后编辑")
@@ -298,7 +298,7 @@ def create_factor_api(req: dict = Body(...),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type", "bar_factor"),
-            display_name_json=req.get("name_json", req.get("display_name_json", _DN_UNSET)),
+            name_val=req.get("name", _DN_UNSET),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
             upsert=False,
         )
@@ -434,7 +434,7 @@ def update_factor_api(name: str, req: dict = Body(...),
             params=req.get("params", {}),
             needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type"),   # 批209：缺 type 时走存量读取，保住 tick_factor 类型
-            display_name_json=req.get("name_json", req.get("display_name_json", _DN_UNSET)),   # 批212：缺键哨兵=保留存量
+            name_val=req.get("name", _DN_UNSET),   # 批212：缺键哨兵=保留存量
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
         )
         audit_log(payload["username"], "update_factor", name)
@@ -448,7 +448,7 @@ def clone_factor_api(name: str, body: dict = Body(...),
                      payload: dict = Depends(require_perm("strategy_control"))):
     """复制因子（预装模板只能复制后编辑）。"""
     from src.strategy_framework.factor import FACTOR_LABEL_BASE, register_custom_factor
-    new_name = body.get("name", "")
+    new_name = body.get("identifier", "")
     if not new_name or new_name.startswith("dsl:") or new_name == "dsl":
         raise ApiError(400, "MISSING_FIELDS", "新因子名缺失或使用保留名")
     src = factor_clone_source(name)
@@ -464,7 +464,7 @@ def clone_factor_api(name: str, body: dict = Body(...),
             params=_json.loads(src[3]) if isinstance(src[3], str) else (src[3] or {}),
             needs_history=src[4], ftype=src[5],
             needs=_json.loads(src[6]) if isinstance(src[6], str) else (src[6] or None),
-            display_name_json=(src[8] if isinstance(src[8], dict) else (
+            name_val=(src[8] if isinstance(src[8], dict) else (
                 _json.loads(src[8]) if isinstance(src[8], str) and src[8] else None))
                 or FACTOR_LABEL_BASE.get(name, {}),   # 预装因子 DB 列为 NULL，clone 带回底座
             derived_from=src[7] or name, owner_user_id=payload["username"], upsert=False)

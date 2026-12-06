@@ -375,7 +375,7 @@ const loadDynamicIndex = async () => {
     const [strategies, factors] = await Promise.all([getStrategies(), getFactorList()])
     dynamicIndex.value = [
       ...(strategies || []).map(s => ({ label: `▸ ${s.name}`, path: `/strategy` })),
-      ...(factors?.items || factors || []).map(f => ({ label: `ƒ ${pickLocalized(f.name_json, locale.value, f.identifier)}`, path: `/factors`, id: f.identifier })),
+      ...(factors?.items || factors || []).map(f => ({ label: `ƒ ${pickLocalized(f.name, locale.value, f.identifier)}`, path: `/factors`, id: f.identifier })),
     ]
   } catch { dynamicIndex.value = [] }
 }

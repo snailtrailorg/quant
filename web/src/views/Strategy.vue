@@ -99,7 +99,7 @@
           <div v-for="(f, i) in editForm.factors" :key="i" style="margin-bottom: var(--sp-3)">
             <div style="display: flex; gap: 8px; align-items: center">
               <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 180px" @change="onFactorChange(f)">
-                <el-option v-for="fac in availableFactors" :key="fac.identifier" :label="`${pickLocalized(fac.name_json, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
+                <el-option v-for="fac in availableFactors" :key="fac.identifier" :label="`${pickLocalized(fac.name, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
               </el-select>
               <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 120px" />
               <el-button type="danger" @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>

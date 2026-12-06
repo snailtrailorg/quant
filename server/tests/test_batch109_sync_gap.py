@@ -98,7 +98,7 @@ class TestTableShape:
     @needs_db
     def test_columns_in_order(self):
         cols = [r[0] for r in _q(
-            "SELECT column_name FROM information_schema.columns WHERE table_name='sync_gap' "
+            "SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='sync_gap' "
             "ORDER BY ordinal_position")]
         assert cols == self.EXPECTED_COLS
 

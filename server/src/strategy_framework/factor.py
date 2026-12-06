@@ -136,7 +136,7 @@ FACTOR_LABEL_BASE = {
     "funding_rate": {"zh": "资金费率",   "en": "Funding Rate",           "zh-tw": "資金費率"},
 }
 
-_DN_UNSET = object()   # 批212：display_name_json 未传哨兵——与显式 None(清空) 区分
+_DN_UNSET = object()   # 批212：name_val 未传哨兵——与显式 None(清空) 区分
 
 # 其余 DataKind（fundamental_daily / funding_rate / adj_factor 等）能通过词表校验但
 # 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸。
@@ -243,7 +243,7 @@ def verify_factor_templates(*, strict: bool = True) -> list[str]:
 _LIST_DATA_KEYS = frozenset({
     "identifier", "domain", "params", "code", "description", "is_custom",
     "needs_history", "needs", "type", "read_only", "template_key",
-    "derived_from", "name_json", "selectable",
+    "derived_from", "name", "selectable",
 })
 
 
@@ -391,12 +391,12 @@ def load_factors_from_db() -> list[str]:
             # （外层 except 吞掉→所有因子静默消失）。缺列时走 11 列兼容分支并显式告警。
             rows = conn.execute(
                 "SELECT identifier, domain, description, code, params, needs_history, type, "
-                "needs, template_key, read_only, derived_from, name_json FROM factor_def"
+                "needs, template_key, read_only, derived_from, name FROM factor_def"
             ).fetchall()
         import functools
         import json as _json
         for identifier, domain, description, code, params, needs_history, ftype, needs_raw, \
-                template_key, read_only, derived_from, name_json in rows:
+                template_key, read_only, derived_from, name in rows:
             import json
             # 批213：读取层归一——未迁移/回滚环境残留 python 一律当 bar_factor
             if ftype == "python":
@@ -417,13 +417,13 @@ def load_factors_from_db() -> list[str]:
                     _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
                     _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
                 # 批212：预装因子显示名取代码底座（只读无 DB 写入路径，单真源）
-                if isinstance(name_json, str):
+                if isinstance(name, str):
                     try:
-                        name_json = _json.loads(name_json)
+                        name = _json.loads(name)
                     except (ValueError, TypeError):
-                        name_json = {}
-                if not name_json and identifier in FACTOR_LABEL_BASE:
-                    name_json = dict(FACTOR_LABEL_BASE[identifier])
+                        name = {}
+                if not name and identifier in FACTOR_LABEL_BASE:
+                    name = dict(FACTOR_LABEL_BASE[identifier])
                 if ftype == "dsl":
                     # DSL 因子：静态校验（坏表达式启动期跳过并 warning，不炸进程）
                     # + partial 注册（entry["cls"]() 保持零参调用语义）
@@ -444,7 +444,7 @@ def load_factors_from_db() -> list[str]:
                         "type": "dsl",
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from,
-                        "name_json": name_json or {}, "selectable": True,
+                        "name": name or {}, "selectable": True,
                     }
                 else:
                     factor_cls = _make_factor_class(identifier, code, params_dict)
@@ -461,7 +461,7 @@ def load_factors_from_db() -> list[str]:
                         "type": ftype,          # 批203：type 与 DB 同源（bar_factor/tick_factor）
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from,
-                        "name_json": name_json or {}, "selectable": True,
+                        "name": name or {}, "selectable": True,
                     }
                 loaded.append(identifier)
             except Exception as e:
@@ -657,7 +657,7 @@ def register_custom_factor(name: str, category: str, code: str,
                             template_key: str | None = None,
                             derived_from: str | None = None,
                             owner_user_id: str | None = None,
-                            display_name_json: dict | None | object = _DN_UNSET,
+                            name_val: dict | None | object = _DN_UNSET,
                             upsert: bool = True) -> dict:
     """创建或更新自定义因子：编译代码 → 写 DB → 进注册表。
 
@@ -670,9 +670,9 @@ def register_custom_factor(name: str, category: str, code: str,
     """
     if name.startswith("dsl:") or name == "dsl":
         raise ValueError("因子名禁用 dsl: 前缀与 dsl 本名（内联 DSL 路径保留字/内置注册键）")
-    if display_name_json is not _DN_UNSET and display_name_json is not None \
-            and not isinstance(display_name_json, dict):
-        raise ValueError("display_name_json 须为对象（per-locale 显示名）")
+    if name_val is not _DN_UNSET and name_val is not None \
+            and not isinstance(name_val, dict):
+        raise ValueError("name_val 须为对象（per-locale 显示名）")
     if ftype == "python":   # 批213：显式遗留别名也归一（clone 存量 python 行）
         ftype = "bar_factor"
     if ftype not in ("bar_factor", "dsl", "tick_factor", None):
@@ -705,14 +705,14 @@ def register_custom_factor(name: str, category: str, code: str,
         _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
     needs_history = final_needs.get("bar_minute", 0)
 
-    # 2. 写 DB（终态 schema：只有 identifier/name_json/domain）
+    # 2. 写 DB（终态 schema：只有 identifier/name/domain）
     import json
 
     from ..data_platform.db import get_conn
     params_json = json.dumps(params or {})
     needs_json = json.dumps(final_needs) if final_needs else None
-    dn_json = json.dumps(display_name_json) if isinstance(display_name_json, dict) \
-        and display_name_json else None
+    dn_json = json.dumps(name_val) if isinstance(name_val, dict) \
+        and name_val else None
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, read_only FROM factor_def WHERE identifier=%s", (name,))
@@ -725,8 +725,8 @@ def register_custom_factor(name: str, category: str, code: str,
             sets = ["identifier=%s", "domain=%s", "description=%s", "code=%s",
                     "params=%s", "needs_history=%s", "type=%s", "needs=%s", "updated_at=now()"]
             vals = [name, category, description, code, params_json, needs_history, ftype, needs_json]
-            if display_name_json is not _DN_UNSET:
-                sets += ["name_json=%s::jsonb"]
+            if name_val is not _DN_UNSET:
+                sets += ["name=%s::jsonb"]
                 vals += [dn_json]
             vals += [name]
             conn.execute(f"UPDATE factor_def SET {', '.join(sets)} WHERE identifier=%s", vals)
@@ -734,25 +734,25 @@ def register_custom_factor(name: str, category: str, code: str,
         else:
             cols_sql = ["identifier", "domain", "description", "code", "params",
                         "needs_history", "type", "needs", "template_key", "derived_from",
-                        "owner_user_id", "name_json"]
+                        "owner_user_id", "name"]
             vals = [name, category, description, code, params_json, needs_history, ftype,
                     needs_json, template_key, derived_from, owner_user_id, dn_json]
-            ph = ",".join(["%s::jsonb" if c == "name_json" else "%s" for c in cols_sql])
+            ph = ",".join(["%s::jsonb" if c == "name" else "%s" for c in cols_sql])
             cur = conn.execute(
                 f"INSERT INTO factor_def ({', '.join(cols_sql)}) VALUES ({ph}) RETURNING id", vals)
             fid = cur.fetchone()[0]
         conn.commit()
 
-    # display_name_json 未传 → 读存量（缺键=保留，与 ftype=None 同范式）
-    if display_name_json is _DN_UNSET:
+    # name_val 未传 → 读存量（缺键=保留，与 ftype=None 同范式）
+    if name_val is _DN_UNSET:
         try:
             from ..data_platform.db import get_conn as _gc2
             with _gc2() as _c2:
                 _r2 = _c2.execute(
-                    "SELECT name_json FROM factor_def WHERE identifier=%s", (name,)).fetchone()
-            display_name_json = (_r2[0] if _r2 else None) or {}
+                    "SELECT name FROM factor_def WHERE identifier=%s", (name,)).fetchone()
+            name_val = (_r2[0] if _r2 else None) or {}
         except Exception:
-            display_name_json = {}
+            name_val = {}
 
     # 3. 更新注册表（dsl=partial 零参调用，与 load_factors_from_db 同形——POST 后
     # 同进程立即可用，不等重启）
@@ -766,7 +766,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "needs_history": needs_history, "type": "dsl",
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
-            "name_json": display_name_json or {}, "selectable": True,
+            "name": name_val or {}, "selectable": True,
         }
     else:
         _FACTOR_REGISTRY[name] = {
@@ -777,7 +777,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "needs_history": needs_history, "type": ftype,   # 批209 修：与 DB/重载同源
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
-            "name_json": display_name_json or {}, "selectable": True,
+            "name": name_val or {}, "selectable": True,
         }
     return {"id": fid, "name": name, "category": category, "is_custom": True,
             "needs_history": needs_history, "needs": final_needs,

@@ -37,24 +37,24 @@ def test_dual_write_insert_includes_new_columns(monkeypatch):
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     dn = {'zh': '测试'}
     register_custom_factor('b214_probe', 'custom', 'def compute(ctx):\n    return 1.0',
-                           ftype='bar_factor', display_name_json=dn)
+                           ftype='bar_factor', name_val=dn)
     sql = seen['sql']
-    assert 'identifier' in sql and 'domain' in sql and 'name_json' in sql
+    assert 'identifier' in sql and 'domain' in sql and 'name' in sql
     params = seen['params']
-    # name/identifier 同值；category/domain 同值；display_name_json/name_json 同值
+    # name/identifier 同值；category/domain 同值；name_val/name 同值
     assert params[0] == 'b214_probe'   # identifier
     assert params[1] == 'custom'       # domain
-    assert params[-1]  # name_json 非空
+    assert params[-1]  # name 非空
     fmod._FACTOR_REGISTRY.pop('b214_probe', None)
 
 
 def test_legacy_read_path_unchanged():
-    """代码仍读旧列：entry 键与 list_factors 白名单仍是 name/category/display_name_json。"""
+    """代码仍读旧列：entry 键与 list_factors 白名单仍是 name/category/name_val。"""
     from src.strategy_framework.factor import _LIST_DATA_KEYS, list_factors, load_factors_from_db
-    assert {'identifier', 'domain', 'name_json'} <= set(_LIST_DATA_KEYS)
+    assert {'identifier', 'domain', 'name'} <= set(_LIST_DATA_KEYS)
     load_factors_from_db()
     item = list_factors()[0]
-    assert 'identifier' in item and 'domain' in item and 'name_json' in item
+    assert 'identifier' in item and 'domain' in item and 'name' in item
 
 
 def test_real_db_dual_write_roundtrip():
@@ -67,19 +67,19 @@ def test_real_db_dual_write_roundtrip():
     dn = {'zh': '往返测试'}
     try:
         register_custom_factor(name, 'custom', 'def compute(ctx):\n    return 1.0',
-                               ftype='bar_factor', display_name_json=dn)
+                               ftype='bar_factor', name_val=dn)
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT identifier, domain, name_json FROM factor_def WHERE identifier=%s", (name,)
+                "SELECT identifier, domain, name FROM factor_def WHERE identifier=%s", (name,)
             ).fetchone()
         assert row[0] == name and row[1] == 'custom'
         assert row[2] == dn
         # update 也双写
         register_custom_factor(name, 'trend', 'def compute(ctx):\n    return 2.0',
-                               ftype='bar_factor', display_name_json={'zh': '改后'})
+                               ftype='bar_factor', name_val={'zh': '改后'})
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT identifier, domain, name_json FROM factor_def WHERE identifier=%s", (name,)
+                "SELECT identifier, domain, name FROM factor_def WHERE identifier=%s", (name,)
             ).fetchone()
         assert row[0] == name and row[1] == 'trend'
         assert row[2] == {'zh': '改后'}

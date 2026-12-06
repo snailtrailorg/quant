@@ -25,4 +25,4 @@ def factor_clone_source(name: str):
     with get_conn() as conn:
         return conn.execute(
             "SELECT domain, description, code, params, needs_history, type, needs, "
-            "template_key, name_json FROM factor_def WHERE identifier=%s", (name,)).fetchone()
+            "template_key, name FROM factor_def WHERE identifier=%s", (name,)).fetchone()
