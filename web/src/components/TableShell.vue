@@ -105,8 +105,10 @@ const loadWidths = () => {
 const saveWidths = (m) => localStorage.setItem(storeId, JSON.stringify(m))
 const isResizableCol = c => !c.type || c.type === 'default'   // selection/expand 不记忆
 const cols = () => {
-  const cs = tableRef.value?.store?.states?.columns
-  return Array.isArray(cs) ? cs : []   // 迭代十六 hotfix：EP 内部结构异常/HMR 版本错乱时防御——不可迭代即空
+  // EP store.states.columns 是 Vue ref，必须解 .value 才是列数组。
+  // 漏解时 Array.isArray(ref)=false 被吞成空数组，存档宽永不回放、声明宽快照/列变化监听全失效。
+  const cs = tableRef.value?.store?.states?.columns?.value
+  return Array.isArray(cs) ? cs : []
 }
 const colKey = c => c.property || c.label
 
@@ -151,8 +153,13 @@ const onDbl = (e) => {
   delete widths[k]
   saveWidths(widths)
   const snap = declaredWidths.get(col)
-  const w = snap ? (snap.width ?? snap.minWidth) : (col.minWidth || col.width)
-  if (Number.isFinite(w) && w >= 40) { col.width = w; col.realWidth = w }
+  if (snap) {
+    col.width = snap.width          // 声明 width 的列恢复固定宽；声明 min-width 的列清空 width 回到弹性分配
+    col.minWidth = snap.minWidth
+  } else {
+    col.width = undefined
+  }
+  col.realWidth = Number(col.width ?? col.minWidth ?? 80)
   tableRef.value?.doLayout?.()
 }
 

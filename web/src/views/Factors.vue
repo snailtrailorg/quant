@@ -8,41 +8,42 @@
     </template>
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
     <TableShell :data="factors" storage-key="factors-main">
-      <el-table-column :label="t('factors.colDisplayName')" width="200" show-overflow-tooltip>
+      <!-- 列宽用 min-width：EP 按各列最小宽比例自动分配剩余空间，宽屏铺满、窄屏收缩到下限后滚动。
+           下限依据：内容实测 + 三语言表头（英文最长），超长内容由 show-overflow-tooltip 兜底。 -->
+      <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
         <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
-      </el-table-column>   <!-- 批212:名字列在前 -->
-      <el-table-column prop="identifier" :label="t('factors.colIdentifier')" width="200" show-overflow-tooltip />
-      <el-table-column prop="category" :label="t('factors.adaptDomain')" width="110">   <!-- 批53:固定型退出弹性,Description 独占 flex -->
+      </el-table-column>
+      <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
+      <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="115">
         <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
       </el-table-column>
-      <el-table-column prop="type" :label="t('common.type')" width="110">
+      <el-table-column prop="type" :label="t('common.type')" min-width="125">
         <template #default="{ row }">
           <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
           <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column prop="needs_history" :label="t('factors.staticFactor') + '/' + t('factors.dynamicFactor')" width="130">
+      <el-table-column prop="needs_history" :label="t('factors.staticFactor') + '/' + t('factors.dynamicFactor')" min-width="130">
         <template #default="{ row }">
           <el-tag v-if="row.needs_history === 0" type="success">{{ t('factors.staticFactor') }}</el-tag>
           <el-tag v-else type="danger">{{ t('factors.dynamicFactor') }}({{ row.needs_history }})</el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="used_by" :label="t('factors.usedBy')" width="100">
+      <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="75">
         <template #default="{ row }">
           <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
           <span v-else>0</span>
         </template>
       </el-table-column>
-      <el-table-column prop="description" :label="t('common.description')" show-overflow-tooltip />
-      <el-table-column prop="params" :label="t('factors.paramsCol')" width="240">
+      <el-table-column prop="description" :label="t('common.description')" min-width="160" show-overflow-tooltip />
+      <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="120">
         <template #default="{ row }">
           <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
           <span v-if="!row.params || !Object.keys(row.params).length"></span>
         </template>
       </el-table-column>
-      <el-table-column prop="actions" :label="t('common.action')" width="110" fixed="right">
+      <el-table-column prop="actions" :label="t('common.action')" min-width="70" fixed="right">
         <template #default="{ row }">
-          <!-- 批16：操作收编——行内只留「编辑」（预置因子=只读详情）；试算/删除进编辑弹窗内 -->
           <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
         </template>
       </el-table-column>
