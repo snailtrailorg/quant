@@ -24,10 +24,7 @@ def _ctx():
 
 
 # ma_dev/rsi/volume_ratio 已按文档合并为 DSL 模板（0208），不再与旧 python 参考类 parity。
-# 未变更的 funding_rate 仍与旧实现逐值对照。
-@pytest.mark.parametrize("name,ref_cls", [
-    ("funding_rate", FundingRateFactor),
-])
+@pytest.mark.parametrize("name,ref_cls", [])
 def test_template_matches_legacy_reference(name, ref_cls):
     entry = get_factor(name)
     assert entry is not None and entry["read_only"] is True
@@ -55,15 +52,7 @@ def test_merged_templates_are_dsl():
         assert entry["read_only"] is True
 
 
-def test_funding_rate_template_is_honest_placeholder():
-    entry = get_factor("funding_rate")
-    f = entry["cls"]()
-    f.params = entry["params"]
-    assert f.compute(_ctx()) == 0.0
-    assert "占位" in entry["description"]
-
-
-def test_gate_all_five_templates_present():
+def test_gate_all_templates_present():
     assert verify_factor_templates(strict=False) == []
 
 

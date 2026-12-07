@@ -267,7 +267,7 @@ class TestProdNoop:
         load_factors_from_db()          # 显式加载模板，防单文件运行时循环空转
         banned = {"bar_daily", "static_list", "fundamental_daily"}
         entries = list_factors()
-        assert {"ma_dev", "rsi", "volume_ratio", "funding_rate"} <= {
+        assert {"ma_dev", "rsi", "volume_ratio"} <= {
             e["identifier"] for e in entries if e.get("template_key")}
         for e in entries:
             if e.get("template_key"):

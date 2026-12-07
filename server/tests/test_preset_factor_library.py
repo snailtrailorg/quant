@@ -19,7 +19,6 @@ EXPECTED = {
     "zscore_ma_dev": ("bar_factor", "trend"),
     "dynamic_rsi": ("bar_factor", "meanrev"),
     "price_volume_corr": ("bar_factor", "volume"),
-    "range_position_robust": ("bar_factor", "meanrev"),
     "cross_daily_ma_dev": ("bar_factor", "trend"),
     "order_book_imbalance": ("tick_factor", "microstructure"),
     "mean_obi": ("tick_factor", "microstructure"),

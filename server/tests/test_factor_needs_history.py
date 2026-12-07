@@ -26,7 +26,6 @@ class TestNeedsHistory:
             "rsi": 14,
             "volume_ratio": 20,
             "double_low": 0,
-            "funding_rate": 0,
             "dsl": 0,
         }
         for name, n in expected.items():

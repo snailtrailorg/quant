@@ -194,7 +194,7 @@ def register_factor(name: str, *, category: str = "custom",
 
 
 REQUIRED_TEMPLATES: frozenset[str] = frozenset({
-    "double_low", "ma_dev", "rsi", "volume_ratio", "funding_rate",
+    "double_low", "ma_dev", "rsi", "volume_ratio",
 })
 
 

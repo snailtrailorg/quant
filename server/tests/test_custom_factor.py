@@ -60,7 +60,6 @@ class TestCustomFactor:
         assert 'rsi' in names
         assert 'volume_ratio' in names
         assert 'double_low' in names
-        assert 'funding_rate' in names
         assert 'dsl' not in names          # 批197：dsl 是引擎，不作为可选因子
         assert get_factor('dsl') is not None
 
@@ -71,7 +70,7 @@ class TestCustomFactor:
         for f in list_factors():
             if f['identifier'] == 'dsl':
                 assert f['is_custom'] is False
-            elif f['identifier'] in ('ma_dev', 'rsi', 'volume_ratio', 'funding_rate', 'double_low'):
+            elif f['identifier'] in ('ma_dev', 'rsi', 'volume_ratio', 'double_low'):
                 assert f['is_custom'] is True and f['read_only'] is True
                 assert f['template_key'] == "builtin." + f['identifier']
 
