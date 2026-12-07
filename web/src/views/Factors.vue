@@ -23,20 +23,14 @@
           <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
         </template>
       </el-table-column>
-      <el-table-column prop="needs_history" :label="t('factors.staticFactor') + '/' + t('factors.dynamicFactor')" min-width="130">
-        <template #default="{ row }">
-          <el-tag v-if="row.needs_history === 0" type="success">{{ t('factors.staticFactor') }}</el-tag>
-          <el-tag v-else type="danger">{{ t('factors.dynamicFactor') }}({{ row.needs_history }})</el-tag>
-        </template>
-      </el-table-column>
       <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="75">
         <template #default="{ row }">
           <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
           <span v-else>0</span>
         </template>
       </el-table-column>
-      <el-table-column prop="description" :label="t('common.description')" min-width="160" show-overflow-tooltip />
-      <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="120">
+      <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
+      <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="130">
         <template #default="{ row }">
           <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
           <span v-if="!row.params || !Object.keys(row.params).length"></span>
@@ -94,12 +88,6 @@
         </el-form-item>
         <el-form-item :label="t('factors.defaultParams')">
           <JsonInput v-model="form.paramsStr" :rows="2" :placeholder="t('factors.phParams')" />   <!-- 批36b-β：JSON 校验组件（dsl 禁用态由提交侧守卫） -->
-        </el-form-item>
-        <el-form-item :label="t('factors.historyWindow')">
-          <el-input-number v-model="form.needsHistory" :min="0" :step="1" :disabled="form.ftype === 'dsl'" />
-          <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin-top: var(--sp-1)">
-            {{ form.ftype === 'dsl' ? t('factors.dslHistoryHint') : t('factors.historyHint') }}
-          </div>
         </el-form-item>
         <el-form-item :label="t('factors.pvParams')">
           <el-input v-model="preview.symbol" style="width: 150px" placeholder="600000.XSHG" />
@@ -252,7 +240,6 @@ const openEdit = (row) => {
     description: row.description || '',
     code: row.code || '',
     paramsStr: JSON.stringify(row.params || {}, null, 2),
-    needsHistory: row.needs_history || 0,
     ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
     displayName: (row.name && row.name[locale.value]) || '',
     displayNameLocale: locale.value,   // 冻结打开弹窗时的语言——切界面语言后不串写
@@ -347,7 +334,6 @@ const save = async () => {
       description: form.value.description,
       code: form.value.code,
       params,
-      needs_history: form.value.needsHistory,
       type: form.value.ftype,
     }
     if (isEditing.value) {

@@ -156,26 +156,16 @@ def validate_supplied_needs(needs: dict | None) -> None:
             f"{sorted(SUPPLIED_NEEDS)}；其余类型声明了也不会被填充）")
 
 
-def merge_needs(needs: dict | None, needs_history: int) -> dict[str, int]:
-    """装饰器/DB load 双侧统一的糖映射：needs_history: int 糖＝needs={"bar_minute": N}。
-
-    显式 needs 优先——同名键 bar_minute 以 needs 为准（needs_history 兜底 0=不加键）。
-    """
-    merged: dict[str, int] = {}
-    if needs_history:
-        merged["bar_minute"] = int(needs_history)
-    merged.update(validate_needs(needs))
-    return merged
+def merge_needs(needs: dict | None) -> dict[str, int]:
+    """规整 needs 声明（词表校验）——唯一真源=needs 字典。"""
+    return validate_needs(needs)
 
 
-def register_factor(name: str, *, category: str = "custom", needs_history: int = 0,
+def register_factor(name: str, *, category: str = "custom",
                     needs: dict[str, int] | None = None,
                     selectable: bool = True, **kwargs):
     """装饰器：将因子类注册到全局注册表。
 
-    needs_history: 需要的历史窗口大小。0=静态因子（只用当前 bar，可用于标的筛选+策略）；
-                   >0=动态因子（需要历史窗口，只能用于策略，不能用于标的筛选）。
-                   等价糖：needs={"bar_minute": N}（显式 needs 优先）。
     needs: 多维数据依赖声明。键 ∈ DATA_KINDS（contract.py 唯一词表），
            非法键/L2 占位键抛 NeedsError（fail-fast——启动期响亮失败，不静默不供给）。
 
@@ -185,9 +175,7 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
         class DSLFactor(Factor):
             ...
     """
-    final_needs = merge_needs(needs, needs_history)
-    # 糖值回写：web/标的筛前面消费 needs_history（静态/动态档），以合并结果为准
-    needs_history = final_needs.get("bar_minute", 0)
+    final_needs = merge_needs(needs)
 
     def wrapper(cls):
         _SOURCE_REGISTERED.add(name)
@@ -198,7 +186,6 @@ def register_factor(name: str, *, category: str = "custom", needs_history: int =
             "params": kwargs.get("params", {}),
             "description": kwargs.get("description", cls.__doc__ or ""),
             "is_custom": False,
-            "needs_history": needs_history,
             "needs": final_needs,
             "selectable": selectable,
         }
@@ -242,22 +229,19 @@ def verify_factor_templates(*, strict: bool = True) -> list[str]:
 
 _LIST_DATA_KEYS = frozenset({
     "identifier", "domain", "params", "code", "description", "is_custom",
-    "needs_history", "needs", "type", "read_only", "template_key",
+    "needs", "type", "read_only", "template_key",
     "derived_from", "name", "selectable",
 })
 
 
-def list_factors(category: str | None = None, static_only: bool = False) -> list[dict]:
+def list_factors(category: str | None = None) -> list[dict]:
     """列出已注册的因子（只返数据字段——cls 是 Python 类对象，不得下发）。
 
     category: 按 category 过滤
-    static_only: True 只返回静态因子（needs_history=0），用于标的筛选引擎
     """
     items = [e for e in _FACTOR_REGISTRY.values() if e.get("selectable", True)]
     if category:
         items = [i for i in items if i["domain"] == category]
-    if static_only:
-        items = [i for i in items if i.get("needs_history", 0) == 0]
     return [{k: v for k, v in i.items() if k in _LIST_DATA_KEYS} for i in items]
 
 
@@ -271,7 +255,6 @@ def aggregate_needs(strategy) -> dict[str, int]:
     入参=Strategy 实例（含 config.factors / _factors）。三条取 needs 通道按序回退：
       ① 因子注册表 entry["needs"]（装饰器注册/load 闭环写入——含 DSL）；
       ② DSLFactor 实例自身（内联 dsl: 因子不进注册表，validate_dsl_expr 现算）；
-      ③ needs_history 糖升格（旧 entry 无 needs 键的兜底）。
     策略 Python 代码模式（PythonStrategy 不走因子注册表）⇒ 空声明（暖机落基线窗，
     其窗口需求由用户代码 get_history(n) 自理）。
     """
@@ -290,10 +273,7 @@ def aggregate_needs(strategy) -> dict[str, int]:
         entry = _FACTOR_REGISTRY.get(name)
         if entry is None:
             continue
-        needs = entry.get("needs")
-        if not needs:
-            needs = merge_needs(None, entry.get("needs_history", 0))
-        for k, v in needs.items():
+        for k, v in (entry.get("needs") or {}).items():
             agg[k] = max(agg.get(k, 0), int(v))
     return agg
 
@@ -379,9 +359,8 @@ def _make_factor_class(name: str, code: str, default_params: dict) -> type:
 def load_factors_from_db() -> list[str]:
     """从 factor_def 表加载自定义因子到注册表。返回加载的因子名列表。
 
-    needs JSONB 列读侧——NULL≡旧 int 糖自动升格
-    {"bar_minute": int(needs_history)}；非 NULL 走 merge_needs 规整（非法键
-    warning 跳过该因子不炸进程——与坏代码因子同档处理，写侧已拦）。
+    needs JSONB 列读侧——走 merge_needs 规整（非法键 warning 跳过该因子
+    不炸进程——与坏代码因子同档处理，写侧已拦）。
     """
     loaded = []
     try:
@@ -390,12 +369,12 @@ def load_factors_from_db() -> list[str]:
             # 批212 P1：列存在性探测——未迁移库/降级 schema 下 SELECT 12 列会整表加载失败
             # （外层 except 吞掉→所有因子静默消失）。缺列时走 11 列兼容分支并显式告警。
             rows = conn.execute(
-                "SELECT identifier, domain, description, code, params, needs_history, type, "
+                "SELECT identifier, domain, description, code, params, type, "
                 "needs, template_key, read_only, derived_from, name FROM factor_def"
             ).fetchall()
         import functools
         import json as _json
-        for identifier, domain, description, code, params, needs_history, ftype, needs_raw, \
+        for identifier, domain, description, code, params, ftype, needs_raw, \
                 template_key, read_only, derived_from, name in rows:
             import json
             # 批213：读取层归一——未迁移/回滚环境残留 python 一律当 bar_factor
@@ -403,16 +382,14 @@ def load_factors_from_db() -> list[str]:
                 ftype = "bar_factor"
             try:
                 params_dict = json.loads(params) if isinstance(params, str) else (params or {})
-                # 糖映射 load 侧：NULL needs 列 ≡ {"bar_minute": int 列值}
                 if needs_raw is None:
-                    final_needs = merge_needs(None, int(needs_history or 0))
+                    final_needs = merge_needs(None)
                 elif isinstance(needs_raw, str):
-                    final_needs = merge_needs(_json.loads(needs_raw), int(needs_history or 0))
+                    final_needs = merge_needs(_json.loads(needs_raw))
                 elif isinstance(needs_raw, dict):
-                    final_needs = merge_needs(needs_raw, int(needs_history or 0))
+                    final_needs = merge_needs(needs_raw)
                 else:
                     raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
-                needs_history = final_needs.get("bar_minute", 0)
                 if ftype == "bar_factor":
                     _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
                     _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
@@ -436,7 +413,6 @@ def load_factors_from_db() -> list[str]:
                         "code": code,   # 行内试算读取原始 code
                         "description": description or "",
                         "is_custom": True,
-                        "needs_history": n,
                         # DSL 窗口=表达式静态校验（bar_minute 真源），
                         # 但 DB needs 列的其余键（bar_daily 等）不得丢——以 final_needs
                         # 为底、n 覆盖 bar_minute（表达式是分钟窗唯一真源）。
@@ -456,7 +432,6 @@ def load_factors_from_db() -> list[str]:
                         "code": code,   # 行内试算读取原始 code
                         "description": description or "",
                         "is_custom": True,
-                        "needs_history": int(needs_history or 0),
                         "needs": final_needs,   # 多维声明（NULL 列=糖升格结果）
                         "type": ftype,          # 批203：type 与 DB 同源（bar_factor/tick_factor）
                         "read_only": bool(read_only), "template_key": template_key,
@@ -652,7 +627,7 @@ def _enforce_series_needs(code: str, needs: dict) -> None:
 
 def register_custom_factor(name: str, category: str, code: str,
                             description: str = "", params: dict | None = None,
-                            needs_history: int = 0, ftype: str = "bar_factor",
+                            ftype: str = "bar_factor",
                             needs: dict | None = None, *,
                             template_key: str | None = None,
                             derived_from: str | None = None,
@@ -661,11 +636,10 @@ def register_custom_factor(name: str, category: str, code: str,
                             upsert: bool = True) -> dict:
     """创建或更新自定义因子：编译代码 → 写 DB → 进注册表。
 
-    ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr）+needs_history=最大窗口 n；
+    ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr），窗口写入 needs.bar_minute；
     不走 python 编译。
     needs：多维数据依赖声明，键 ∈ DATA_KINDS——非法键/L2 占位键抛
-    NeedsError（ValueError 子类，路由 400 链零改动收编）。与 needs_history 糖
-    合并（显式 needs 优先）后写 needs JSONB 列——重启 load 不丢。
+    NeedsError（ValueError 子类，路由 400 链零改动收编），写 needs JSONB 列——重启 load 不丢。
     Returns: {"id": int, "name": str, ...}
     """
     if name.startswith("dsl:") or name == "dsl":
@@ -691,19 +665,20 @@ def register_custom_factor(name: str, category: str, code: str,
 
     # 1. 校验（python=编译安全 / dsl=表达式静态校验）
     if ftype == "dsl":
-        needs_history = validate_dsl_expr(code)
+        n = validate_dsl_expr(code)
         params = {"expr": code}
         factor_cls = None
     else:
+        n = 0
         factor_cls = _make_factor_class(name, code, params or {})
 
-    # 糖合并（DSL 的窗口 n 也并进来；显式 needs 优先）+ 词表校验
-    final_needs = merge_needs(needs, int(needs_history or 0))
+    final_needs = merge_needs(needs)
+    if n:
+        final_needs["bar_minute"] = n
     validate_supplied_needs(final_needs)
     if ftype == "bar_factor":
         _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
         _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
-    needs_history = final_needs.get("bar_minute", 0)
 
     # 2. 写 DB（终态 schema：只有 identifier/name/domain）
     import json
@@ -723,8 +698,8 @@ def register_custom_factor(name: str, category: str, code: str,
             raise ValueError("FACTOR_NAME_EXISTS：因子名已存在")
         if existing:
             sets = ["identifier=%s", "domain=%s", "description=%s", "code=%s",
-                    "params=%s", "needs_history=%s", "type=%s", "needs=%s", "updated_at=now()"]
-            vals = [name, category, description, code, params_json, needs_history, ftype, needs_json]
+                    "params=%s", "type=%s", "needs=%s", "updated_at=now()"]
+            vals = [name, category, description, code, params_json, ftype, needs_json]
             if name_val is not _DN_UNSET:
                 sets += ["name=%s::jsonb"]
                 vals += [dn_json]
@@ -733,9 +708,9 @@ def register_custom_factor(name: str, category: str, code: str,
             fid = existing[0]
         else:
             cols_sql = ["identifier", "domain", "description", "code", "params",
-                        "needs_history", "type", "needs", "template_key", "derived_from",
+                        "type", "needs", "template_key", "derived_from",
                         "owner_user_id", "name"]
-            vals = [name, category, description, code, params_json, needs_history, ftype,
+            vals = [name, category, description, code, params_json, ftype,
                     needs_json, template_key, derived_from, owner_user_id, dn_json]
             ph = ",".join(["%s::jsonb" if c == "name" else "%s" for c in cols_sql])
             cur = conn.execute(
@@ -763,7 +738,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "identifier": name, "domain": category, "params": {"expr": code},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
-            "needs_history": needs_history, "type": "dsl",
+            "type": "dsl",
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "name": name_val or {}, "selectable": True,
@@ -774,13 +749,13 @@ def register_custom_factor(name: str, category: str, code: str,
             "identifier": name, "domain": category, "params": params or {},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
-            "needs_history": needs_history, "type": ftype,   # 批209 修：与 DB/重载同源
+            "type": ftype,   # 批209 修：与 DB/重载同源
             "needs": final_needs,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "name": name_val or {}, "selectable": True,
         }
     return {"id": fid, "name": name, "category": category, "is_custom": True,
-            "needs_history": needs_history, "needs": final_needs,
+            "needs": final_needs,
             "read_only": False, "derived_from": derived_from}
 
 
@@ -1227,7 +1202,7 @@ def validate_dsl_expr(expr: str) -> int:
 
     坏表达式须在 register/load 期 ValueError（route 400 化），不得静默入库实盘才爆。
     与 DSLFactor 构造共享 _preprocess_dsl_tree 单源。返回最大窗口 n
-    （DSL 因子 needs_history 由此定，补 0 会误标静态因子）。
+    （DSL 因子的 bar_minute 窗口由此定）。
     """
     try:
         tree = ast.parse(expr, mode="eval")
@@ -1237,7 +1212,7 @@ def validate_dsl_expr(expr: str) -> int:
 
 
 @register_factor("dsl", category="custom", description="受限 DSL 表达式因子（引擎，不作为可选因子）",
-                 needs_history=0, selectable=False)
+                 selectable=False)
 class DSLFactor(Factor):
     """DSL 表达式因子：Web 端写受限表达式，如 'mean(close,20) / close - 1'。"""
 

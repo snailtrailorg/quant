@@ -47,7 +47,7 @@ def _validate_needs_supported(factors: list) -> None:
         entry = get_factor(name)
         if not entry:
             continue   # 未知因子由启动期/其它校验兜底
-        needs = entry.get("needs") or merge_needs(None, entry.get("needs_history", 0))
+        needs = entry.get("needs") or merge_needs(None)
         try:
             validate_supplied_needs(needs)
         except ValueError as e:
@@ -272,10 +272,10 @@ def verify_strategy(sid: str, body: dict = Body(default={}), payload: dict = Dep
 # --- 因子 + 三账对账（#2 + #7） ---
 
 @router.get("/api/factors")
-def list_factors_api(category: str | None = None, static_only: bool = False,
+def list_factors_api(category: str | None = None,
                      payload: dict = Depends(require_perm("read"))):
     from src.strategy_framework.factor import list_factors
-    return {"items": list_factors(category, static_only=static_only)}
+    return {"items": list_factors(category)}
 
 
 @router.post("/api/factors")
@@ -296,7 +296,6 @@ def create_factor_api(req: dict = Body(...),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
-            needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type", "bar_factor"),
             name_val=req.get("name", _DN_UNSET),
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
@@ -432,7 +431,6 @@ def update_factor_api(name: str, req: dict = Body(...),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
-            needs_history=_int_or(req.get("needs_history", 0), 0, lo=0, hi=5000),   # 批36b-α：非数字原 500+值域
             ftype=req.get("type"),   # 批209：缺 type 时走存量读取，保住 tick_factor 类型
             name_val=req.get("name", _DN_UNSET),   # 批212：缺键哨兵=保留存量
             needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
@@ -462,12 +460,12 @@ def clone_factor_api(name: str, body: dict = Body(...),
         result = register_custom_factor(
             name=new_name, category=src[0], description=src[1], code=src[2],
             params=_json.loads(src[3]) if isinstance(src[3], str) else (src[3] or {}),
-            needs_history=src[4], ftype=src[5],
-            needs=_json.loads(src[6]) if isinstance(src[6], str) else (src[6] or None),
-            name_val=(src[8] if isinstance(src[8], dict) else (
-                _json.loads(src[8]) if isinstance(src[8], str) and src[8] else None))
+            ftype=src[4],
+            needs=_json.loads(src[5]) if isinstance(src[5], str) else (src[5] or None),
+            name_val=(src[7] if isinstance(src[7], dict) else (
+                _json.loads(src[7]) if isinstance(src[7], str) and src[7] else None))
                 or FACTOR_LABEL_BASE.get(name, {}),   # 预装因子 DB 列为 NULL，clone 带回底座
-            derived_from=src[7] or name, owner_user_id=payload["username"], upsert=False)
+            derived_from=src[6] or name, owner_user_id=payload["username"], upsert=False)
     except ValueError as e:
         raise HTTPException(400, str(e))
     audit_log(payload["username"], "clone_factor", f"{name}->{new_name}")

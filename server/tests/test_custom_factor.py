@@ -152,23 +152,22 @@ class TestDslFactorRegister:
             register_custom_factor("bad_dsl", "custom", "not an expression!", ftype="dsl")
 
     def test_load_dsl_registers_partial(self):
-        """load_factors_from_db 的 dsl 分流：partial 注册零参可调+needs_history=窗口 n。
-        批 118：行加 needs 列（8 列）——NULL 走 int 糖升格。"""
+        """load_factors_from_db 的 dsl 分流：partial 注册零参可调 + needs.bar_minute=窗口 n。"""
         from unittest.mock import patch, MagicMock
         from src.strategy_framework.factor import load_factors_from_db, _FACTOR_REGISTRY
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
-            ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", 0, "dsl", None, None, False, None, None),
-            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", 5, "bar_factor", None, None, False, None, None),
-            ("baddsl", "custom", "d", "oops(", "{}", 0, "dsl", None, None, False, None, None),
+            ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", "dsl", None, None, False, None, None),
+            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", "bar_factor", {"bar_minute": 5}, None, False, None, None),
+            ("baddsl", "custom", "d", "oops(", "{}", "dsl", None, None, False, None, None),
         ]
         with patch("src.data_platform.db.get_conn", return_value=conn):
             loaded = load_factors_from_db()
         assert set(loaded) == {"dslma", "pyma"}          # 坏表达式跳过不炸
         e = _FACTOR_REGISTRY["dslma"]
-        assert e["type"] == "dsl" and e["needs_history"] == 20
-        assert e["needs"] == {"bar_minute": 20}          # DSL 窗口糖升格
+        assert e["type"] == "dsl"
+        assert e["needs"] == {"bar_minute": 20}          # DSL 窗口写入 needs
         inst = e["cls"]()                                  # 零参调用语义（strategy.py 消费面）
         assert inst.expr == "mean(close,20) / close - 1"
         assert _FACTOR_REGISTRY["pyma"]["type"] == "bar_factor"
@@ -273,7 +272,7 @@ class TestCustomFactorParamsAndCategory:
         from src.strategy_framework.factor import filter_factors_by_category
         _FACTOR_REGISTRY['zz_custom_cat'] = {
             'cls': None, 'identifier': 'zz_custom_cat', 'domain': 'custom', 'params': {},
-            'description': '', 'is_custom': True, 'needs_history': 0, 'needs': {},
+            'description': '', 'is_custom': True, 'needs': {},
         }
         try:
             for mkt in ('astock', 'convertible', 'etf', 'crypto'):
@@ -338,7 +337,7 @@ class TestNeedsSupplyValidation:
         _FACTOR_REGISTRY['zz_fund'] = {
             'cls': None, 'identifier': 'zz_fund', 'domain': 'fundamental',
             'params': {}, 'description': '', 'is_custom': True,
-            'needs_history': 0, 'needs': {'fundamental_daily': 1},
+            'needs': {'fundamental_daily': 1},
         }
         try:
             with pytest.raises(ApiError) as ei:

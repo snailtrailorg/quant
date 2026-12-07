@@ -1,4 +1,4 @@
-"""因子静态/动态区分单测（needs_history）。"""
+"""因子 needs 字典单测（bar_minute 窗口是唯一真源）。"""
 
 import pytest
 from src.strategy_framework.factor import list_factors, get_factor, register_factor
@@ -12,62 +12,38 @@ def _load_templates():
 
 
 class TestNeedsHistory:
-    def test_preset_factors_have_needs_history(self):
-        """预置因子都标注了 needs_history。"""
+    def test_preset_factors_have_needs(self):
+        """预置因子都带 needs 字典（数据依赖唯一真源）。"""
         for f in list_factors():
-            assert "needs_history" in f, f"{f['identifier']} 缺 needs_history 字段"
+            assert "needs" in f, f"{f['identifier']} 缺 needs 字段"
 
-    def test_preset_factors_correct_needs_history(self):
-        """预置因子 needs_history 值正确（double_low 已迁 DB 模板）。"""
+    def test_preset_factors_correct_bar_minute(self):
+        """预置因子 needs.bar_minute 值正确。"""
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
         expected = {
-            "ma_dev": 20,       # 不含 ctx.history，迁移未改写
-            "rsi": 14,          # 合并为 DSL：rsi(close,14) 窗口自动推导
-            "volume_ratio": 20, # 合并为 DSL：avevol(volume,20) 窗口自动推导
+            "ma_dev": 20,
+            "rsi": 14,
+            "volume_ratio": 20,
             "double_low": 0,
             "funding_rate": 0,
             "dsl": 0,
         }
-        for name, nh in expected.items():
+        for name, n in expected.items():
             entry = get_factor(name)
             assert entry is not None, f"因子 {name} 未注册"
-            assert entry["needs_history"] == nh, f"{name}: expected needs_history={nh}, got {entry['needs_history']}"
+            assert (entry.get("needs") or {}).get("bar_minute", 0) == n, \
+                f"{name}: expected bar_minute={n}, got {entry.get('needs')}"
 
-    def test_static_only_filter(self):
-        """static_only=True 只返回 needs_history=0 的因子。"""
-        from src.strategy_framework.factor import load_factors_from_db
-        load_factors_from_db()          # double_low 已迁 DB 预装模板
-        static = list_factors(static_only=True)
-        for f in static:
-            assert f["needs_history"] == 0, f"{f['identifier']} 不是静态因子但被 static_only 返回"
-        names = [f["identifier"] for f in static]
-        assert "double_low" in names
-        assert "funding_rate" in names
-        assert "dsl" not in names        # 批197：DSL 驱动器不可选
-
-    def test_static_only_excludes_dynamic(self):
-        """static_only=True 不含动态因子。"""
-        static = list_factors(static_only=True)
-        names = [f["identifier"] for f in static]
-        assert "ma_dev" not in names
-        assert "rsi" not in names
-        assert "volume_ratio" not in names
-
-    def test_dynamic_factors_have_positive_needs_history(self):
-        """动态因子 needs_history > 0（模板必须在册，防空跑）。"""
-        dynamic = {f["identifier"]: f["needs_history"] for f in list_factors()
-                   if f["identifier"] in ("ma_dev", "rsi", "volume_ratio")}
+    def test_dynamic_factors_have_positive_bar_minute(self):
+        """动态因子 needs.bar_minute > 0（模板必须在册，防空跑）。"""
+        dynamic = {
+            f["identifier"]: (f.get("needs") or {}).get("bar_minute", 0)
+            for f in list_factors() if f["identifier"] in ("ma_dev", "rsi", "volume_ratio")
+        }
         assert {"ma_dev", "rsi", "volume_ratio"} <= set(dynamic)
-        for name, nh in dynamic.items():
-            assert nh > 0, f"{name} 应是动态因子"
-
-    def test_category_filter_combined_with_static_only(self):
-        """category + static_only 组合过滤。"""
-        static_trend = list_factors(category="trend", static_only=True)
-        for f in static_trend:
-            assert f["domain"] == "trend"
-            assert f["needs_history"] == 0
+        for name, n in dynamic.items():
+            assert n > 0, f"{name} 应有分钟历史窗"
 
 
 class TestSelectionEngineStaticOnly:

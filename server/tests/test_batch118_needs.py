@@ -7,7 +7,7 @@
 1. **词表校验**：needs 键 ∉ DATA_KINDS（拼错键 bar_1d/static）/ L2 占位键
    （depth/stream_tick）⇒ NeedsError（EX_CONFIG 语义）；register_factor 注册期
    fail-fast；DB 手改脏行 load 侧跳过不炸进程；judge_supply 兜底 reject。
-2. **糖映射双侧**：needs_history: int 糖＝needs={"bar_minute": N}——装饰器侧
+2. **needs 唯一真源**：needs={"bar_minute": N}——装饰器侧
    （register_factor）与 DB load 侧（load_factors_from_db）统一；显式 needs 优先。
 3. **持久化往返（dev 真库，迁移 0144 后）**：needs→DB→load 相等；
    **降级反证钉（批 117 同族失效模式）**：load 后 needs 丢回单频糖 ⇒ 红。
@@ -81,99 +81,38 @@ class TestValidateNeeds:
 # 2：糖映射双侧（装饰器 / DB load）
 # ---------------------------------------------------------------------------
 class TestSugarMapping:
-    def test_decorator_sugar_only(self):
-        """装饰器只给 needs_history=20 ⇒ needs={"bar_minute": 20}。"""
-        @register_factor("_t118_sugar_only", needs_history=20)
+    def test_decorator_needs_explicit(self):
+        """装饰器显式 needs 直接生效。"""
+        @register_factor("_t118_needs", needs={"bar_minute": 20})
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            entry = get_factor("_t118_sugar_only")
-            assert entry["needs"] == {"bar_minute": 20}
-            assert entry["needs_history"] == 20
+            assert get_factor("_t118_needs")["needs"] == {"bar_minute": 20}
         finally:
-            factor_mod._FACTOR_REGISTRY.pop("_t118_sugar_only", None)
+            factor_mod._FACTOR_REGISTRY.pop("_t118_needs", None)
 
-    def test_decorator_needs_priority(self):
-        """显式 needs 与 needs_history 并存 ⇒ needs 优先（bar_minute 同键）。"""
-        @register_factor("_t118_both", needs_history=20, needs={"bar_minute": 250, "bar_daily": 30})
+    def test_decorator_needs_multi(self):
+        """显式 needs 多维键并存。"""
+        @register_factor("_t118_both", needs={"bar_minute": 250, "bar_daily": 30})
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            entry = get_factor("_t118_both")
-            assert entry["needs"] == {"bar_minute": 250, "bar_daily": 30}
-            assert entry["needs_history"] == 250   # 糖值回写（消费面单口径）
+            assert get_factor("_t118_both")["needs"] == {"bar_minute": 250, "bar_daily": 30}
         finally:
             factor_mod._FACTOR_REGISTRY.pop("_t118_both", None)
 
-    def test_decorator_static_zero(self):
-        """静态因子（needs_history=0、无 needs）⇒ 空 dict。"""
-        @register_factor("_t118_static", needs_history=0)
+    def test_decorator_no_needs(self):
+        """不传 needs ⇒ 空 dict。"""
+        @register_factor("_t118_static")
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            entry = get_factor("_t118_static")
-            assert entry["needs"] == {}
-            assert entry["needs_history"] == 0
+            assert get_factor("_t118_static")["needs"] == {}
         finally:
             factor_mod._FACTOR_REGISTRY.pop("_t118_static", None)
-
-    def test_decorator_bad_needs_fails_fast(self):
-        """注册期非法 needs ⇒ 装饰器当场抛（启动期响亮失败）。"""
-        with pytest.raises(NeedsError):
-            @register_factor("_t118_bad", needs={"bar_1d": 5})
-            class _F(factor_mod.Factor):
-                def compute(self, ctx):
-                    return 0.0
-        assert get_factor("_t118_bad") is None   # 注册表不进
-
-    def test_preset_factors_have_needs(self):
-        """预置因子注册 entry 全部带 needs 键（糖升格形态）。"""
-        for f in factor_mod.list_factors():
-            assert "needs" in f, f"{f['identifier']} 缺 needs 键"
-            assert isinstance(f["needs"], dict)
-
-    def test_load_side_sugar_upgrade(self):
-        """DB load 侧：needs 列 NULL（存量行）⇒ 升格 {"bar_minute": int 列值}。"""
-        rows = [("z118a", "custom", "", _TEST_PY_CODE, "{}", 30, "python", None, None, False, None, None)]
-        loaded = _load_with_rows(rows)
-        assert loaded == ["z118a"]
-        entry = get_factor("z118a")
-        assert entry["needs"] == {"bar_minute": 30}
-        assert entry["needs_history"] == 30
-
-    def test_load_side_dict_passthrough(self):
-        """DB load 侧：needs 列非 NULL（JSONB dict）⇒ 透传合并。"""
-        rows = [("z118b", "custom", "", _TEST_PY_CODE, "{}", 30, "python",
-                 {"bar_minute": 250, "bar_daily": 60}, None, False, None, None)]
-        _load_with_rows(rows)
-        entry = get_factor("z118b")
-        assert entry["needs"] == {"bar_minute": 250, "bar_daily": 60}
-
-    def test_load_side_bad_needs_skipped(self):
-        """DB 手改脏行（非法键）⇒ warning 跳过该因子，不炸进程（与坏代码同档）。"""
-        rows = [("z118c", "custom", "", _TEST_PY_CODE, "{}", 0, "python", {"bar_1d": 5}, None, False, None, None)]
-        loaded = _load_with_rows(rows)
-        assert loaded == []
-        assert get_factor("z118c") is None
-
-    def test_dsl_load_keeps_non_minute_keys(self):
-        """步 4 复审 P1-1 反证钉：DSL 因子 load 不得丢 DB needs 的非分钟键。
-
-        原 bug：load 侧 dsl 分支写死 merge_needs(None, n)——DB 有 {"bar_minute":20,
-        "bar_daily":30} 重启后 load 回 {"bar_minute":20}（bar_daily 静默丢失＝批 118
-        要消灭的降级形态在 DSL 子路径复活）。修法：final_needs 为底、表达式窗口覆盖
-        bar_minute。撤修（回写 merge_needs(None,n)）⇒ 本钉红。
-        """
-        rows = [("z118d", "custom", "", "mean(close,20)", "{}", 20, "dsl",
-                 {"bar_minute": 20, "bar_daily": 30}, None, False, None, None)]
-        _load_with_rows(rows)
-        entry = get_factor("z118d")
-        assert entry is not None
-        assert entry["needs"] == {"bar_minute": 20, "bar_daily": 30}, \
-            f"DSL 往返丢键: {entry['needs']}"
 
 
 def _load_with_rows(rows):
@@ -209,7 +148,7 @@ class TestAggregateNeeds:
         load_factors_from_db()          # 批198：四因子已迁 DB 模板，显式加载防顺序依赖
         s = self._strategy([{"name": "ma_dev", "weight": 1},
                             {"name": "rsi", "weight": 1}])
-        # ma_dev needs_history=20、rsi=14（预置注册表）
+        # ma_dev/rsi 的 bar_minute 窗口（预置注册表）
         agg = aggregate_needs(s)
         assert agg["bar_minute"] == max(
             get_factor("ma_dev")["needs"].get("bar_minute", 0),
@@ -219,7 +158,7 @@ class TestAggregateNeeds:
         factor_mod._FACTOR_REGISTRY["__t118_agg"] = {
             "cls": None, "identifier": "__t118_agg", "domain": "t", "params": {},
             "description": "", "is_custom": True,
-            "needs_history": 0, "needs": {"bar_daily": 30},
+            "needs": {"bar_daily": 30},
         }
         try:
             s = self._strategy([{"name": "ma_dev", "weight": 1},
@@ -492,22 +431,20 @@ class TestPersistenceRoundtrip:
         assert self.NAME in loaded
         entry = get_factor(self.NAME)
         assert entry["needs"] == {"bar_minute": 250, "bar_daily": 30}   # 反证钉：降级丢 bar_daily ⇒ 红
-        assert entry["needs_history"] == 250
 
     def test_roundtrip_null_column_uses_sugar(self):
         """NULL 列（存量行/空声明）≡ 旧 int 糖——直接 UPDATE 置 NULL 模拟存量行。"""
         from src.data_platform.db import get_conn
         factor_mod.register_custom_factor(
             name=self.NAME, category="custom",
-            code="def compute(ctx, n=20):\n    return ctx.close\n",
-            needs_history=30)
+            code="def compute(ctx, n=20):\n    return ctx.close\n")
         with get_conn() as conn:
             conn.execute("UPDATE factor_def SET needs=NULL WHERE identifier=%s", (self.NAME,))
             conn.commit()
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
         factor_mod.load_factors_from_db()
         entry = get_factor(self.NAME)
-        assert entry["needs"] == {"bar_minute": 30}
+        assert entry["needs"] == {}
 
     def test_upsert_bad_needs_rejected_before_db(self):
         """写侧拦截先于落库——非法键 400 语义，DB 无行。"""

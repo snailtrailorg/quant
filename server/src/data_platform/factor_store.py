@@ -21,8 +21,8 @@ def factor_exists(name: str) -> bool:
 
 
 def factor_clone_source(name: str):
-    """克隆源行：category, description, code, params, needs_history, type, needs, template_key。"""
+    """克隆源行：domain, description, code, params, type, needs, template_key, name。"""
     with get_conn() as conn:
         return conn.execute(
-            "SELECT domain, description, code, params, needs_history, type, needs, "
+            "SELECT domain, description, code, params, type, needs, "
             "template_key, name FROM factor_def WHERE identifier=%s", (name,)).fetchone()

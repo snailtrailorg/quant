@@ -27,7 +27,7 @@ def test_read_layer_normalizes_python_to_bar_factor(monkeypatch):
             if 'FROM factor_def' in sql:
                 return SimpleNamespace(fetchall=lambda: [
                     ('b213_py', 'custom', '', 'def compute(ctx):\n    return 1.0',
-                     '{}', 0, 'python', None, None, False, None, None)])
+                     '{}', 'python', None, None, False, None, None)])
             return SimpleNamespace(fetchone=lambda: None)
         def __enter__(self): return self
         def __exit__(self, *a): return False

@@ -110,7 +110,7 @@ def test_clone_preset_falls_back_to_label_base(monkeypatch):
             if 'SELECT id, read_only' in sql: return SimpleNamespace(fetchone=lambda: None)
             if 'FROM factor_def WHERE identifier' in sql and 'SELECT domain' in sql:
                 return SimpleNamespace(fetchone=lambda: (
-                    'custom', '', 'def compute(ctx):\n    return 1.0', '{}', 0, 'bar_factor', '{}', None, None))
+                    'custom', '', 'def compute(ctx):\n    return 1.0', '{}', 'bar_factor', '{}', None, None))
             if 'INSERT INTO factor_def' in sql:
                 seen['dn'] = params[-1]
                 return SimpleNamespace(fetchone=lambda: (1,))
@@ -140,7 +140,7 @@ def test_load_injects_preset_label_base(monkeypatch):
                 return SimpleNamespace(fetchone=lambda: (1,))
             if 'FROM factor_def' in sql and 'name' in sql:
                 return SimpleNamespace(fetchall=lambda: [
-                    ('ma_dev', 'custom', '', 'def compute(ctx):\n    return 1.0', '{}', 0,
+                    ('ma_dev', 'custom', '', 'def compute(ctx):\n    return 1.0', '{}',
                      'bar_factor', None, None, True, None, None)])
             return SimpleNamespace(fetchone=lambda: None)
         def __enter__(self): return self
