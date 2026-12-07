@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 const routes = [
   { path: '/login', name: 'login', component: () => import('./views/Login.vue') },
   { path: '/register', name: 'register', component: () => import('./views/Register.vue') },
+  { path: '/help', name: 'help', component: () => import('./views/Help.vue') },
   { path: '/forgot-password', name: 'forgot-password', component: () => import('./views/ForgotPassword.vue') },
   { path: '/reset-password', name: 'reset-password', component: () => import('./views/ResetPassword.vue') },
   { path: '/email-confirm', name: 'email-confirm', component: () => import('./views/EmailConfirm.vue') },   // 批20：改邮箱确认（免登录）

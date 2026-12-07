@@ -69,6 +69,7 @@
               <el-dropdown-menu>
                 <el-dropdown-item command="profile"><el-icon><User /></el-icon>{{ t('profile.title') }}</el-dropdown-item>
                 <el-dropdown-item command="ai"><el-icon><ChatDotRound /></el-icon>{{ t('nav.aiChat') }}</el-dropdown-item>
+                <el-dropdown-item command="help"><el-icon><QuestionFilled /></el-icon>{{ t('nav.help') }}</el-dropdown-item>
                 <el-dropdown-item command="logout" divided><el-icon><Back /></el-icon>{{ t('user.logout') }}</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -245,6 +246,7 @@ getMe().then(me => { username.value = me.username; role.value = me.role; nicknam
 const onSystemCommand = (cmd) => {
   if (cmd === 'profile') { profileTab.value = 'basic'; profileDlg.value = true }
   else if (cmd === 'ai') router.push('/chat')
+  else if (cmd === 'help') window.open('/help', '_blank', 'noopener,noreferrer')
   else if (cmd === 'logout') logout()
 }
 

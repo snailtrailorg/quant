@@ -178,7 +178,7 @@ mail: '邮件 SMTP',
     },
     nav: {
       gData: '数据运维', gIntegrations: '集成中心', gObserve: '可观测性',   // 批33a：permissions 死键清（菜单从无此项）
-      userMgmt: '用户管理', aiChat: 'AI 助手',
+      userMgmt: '用户管理', aiChat: 'AI 助手', help: '帮助文档',
       healthLogs: '系统监控',   // 批87：dataCenter 死键清——菜单/⌘K 统一用 nav.dataops（双键并存=存量债）
       stockPool: '自选标的', dailyInsight: '每日研判',   // 批89：四字统一+去股（多市场心智：池可装转债/ETF/crypto 标的）
       tradingDesk: '交易看板', liveTasks: '策略交易',
@@ -242,7 +242,9 @@ mail: '邮件 SMTP',
     },
 
     help: {
-      },
+      title: '帮助文档', empty: '暂无内容', index: '总览', factors: '因子手册', strategy: '策略手册',
+      backtest: '回测手册', live: '实盘手册', programming: '因子与策略编程', loadFailed: '帮助加载失败',
+    },
     emg: {   // 批 171o：紧急处置页（171p 终版：无状态区/无全选）
       scope: '处置范围', working: '在场委托', posValue: '持仓市值', unknown: '未知',
       resumeWait: '熔断未满 5 分钟，还需 {time}',
@@ -1687,7 +1689,7 @@ mail: 'Email SMTP',
     },
     nav: {
       gData: 'Data Ops', gIntegrations: 'Integrations', gObserve: 'Observability',   // 批33a：permissions dead key removed
-      userMgmt: 'User Management', aiChat: 'AI Assistant',
+      userMgmt: 'User Management', aiChat: 'AI Assistant', help: 'Help',
       healthLogs: 'System Monitor',   // batch87: dead key dataCenter removed — menu/⌘K use nav.dataops
       stockPool: 'Stock Pool', dailyInsight: 'Daily Insight',
       tradingDesk: 'Trading Board', liveTasks: 'Strategy Trading',
@@ -1751,7 +1753,9 @@ mail: 'Email SMTP',
     },
 
     help: {
-      },
+      title: 'Help', empty: 'No content', index: 'Overview', factors: 'Factors', strategy: 'Strategies',
+      backtest: 'Backtest', live: 'Live Trading', programming: 'Programming', loadFailed: 'Failed to load help',
+    },
     emg: {
       scope: 'Dispatch Scope', working: 'Working Orders', posValue: 'Position Value', unknown: 'unknown',
       resumeWait: 'Halt younger than 5 minutes — {time} left',
@@ -3231,6 +3235,7 @@ mail: 'Email SMTP',
         "gObserve": "可觀測性",
         "userMgmt": "使用者管理",
         "aiChat": "AI 助手",
+        "help": "說明文件",
         "healthLogs": "系統監控",
         "stockPool": "自選標的",
         "dailyInsight": "每日研判",
@@ -4501,6 +4506,10 @@ mail: 'Email SMTP',
       user: {
         "role": "角色",
         "logout": "登出",
+      },
+      help: {
+        title: '說明文件', empty: '暫無內容', index: '總覽', factors: '因子手冊', strategy: '策略手冊',
+        backtest: '回測手冊', live: '實盤手冊', programming: '因子與策略程式設計', loadFailed: '說明載入失敗'
       },
       profile: {
         "title": "個人中心",
