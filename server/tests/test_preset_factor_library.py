@@ -13,19 +13,19 @@ from src.strategy_framework.factor import (
 EXPECTED = {
     "ma_dev": ("dsl", "trend"),
     "rsi": ("dsl", "meanrev"),
-    "volume_ratio": ("dsl", "trend"),
+    "volume_ratio": ("dsl", "volume"),
     "range_position": ("dsl", "meanrev"),
-    "normalized_volatility": ("dsl", "custom"),
+    "normalized_volatility": ("dsl", "volatility"),
     "zscore_ma_dev": ("bar_factor", "trend"),
     "dynamic_rsi": ("bar_factor", "meanrev"),
-    "price_volume_corr": ("bar_factor", "custom"),
+    "price_volume_corr": ("bar_factor", "volume"),
     "range_position_robust": ("bar_factor", "meanrev"),
     "cross_daily_ma_dev": ("bar_factor", "trend"),
-    "order_book_imbalance": ("tick_factor", "custom"),
-    "mean_obi": ("tick_factor", "custom"),
-    "obi_volatility": ("tick_factor", "custom"),
-    "net_buy_ratio": ("tick_factor", "custom"),
-    "tick_price_momentum": ("tick_factor", "trend"),
+    "order_book_imbalance": ("tick_factor", "microstructure"),
+    "mean_obi": ("tick_factor", "microstructure"),
+    "obi_volatility": ("tick_factor", "microstructure"),
+    "order_flow_imbalance": ("tick_factor", "microstructure"),
+    "tick_price_momentum": ("tick_factor", "microstructure"),
 }
 
 

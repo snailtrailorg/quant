@@ -99,29 +99,19 @@ TICK_OBI_VOL = '''def compute(ctx, n=100):
     var = sum((v - avg) ** 2 for v in vals) / len(vals)
     return var ** 0.5
 '''
-TICK_NET_BUY = '''def compute(ctx, n=200):
-    trades = ctx.tick_series("tick_trade", n)
-    if not trades:
+TICK_OFI = '''def compute(ctx, n=100):
+    ticks = ctx.tick_series("tick_orderbook", n)
+    if len(ticks) < 2:
         return 0.0
-    buy_vol = sell_vol = 0.0
-    prev = None
-    for t in trades:
-        price = float(t.get("last_price") or 0)
-        vol = float(t.get("volume") or t.get("vol") or 0)
-        side = t.get("side") or t.get("direction")
-        if side in ("B", "BUY", "buy", 1):
-            buy_vol += vol
-        elif side in ("S", "SELL", "sell", -1):
-            sell_vol += vol
-        elif prev is not None and price > 0:
-            if price > prev:
-                buy_vol += vol
-            elif price < prev:
-                sell_vol += vol
-        if price > 0:
-            prev = price
-    total = buy_vol + sell_vol
-    return (buy_vol - sell_vol) / total if total else 0.0
+    vals = []
+    for i in range(1, len(ticks)):
+        prev, cur = ticks[i-1], ticks[i]
+        db = float(cur.get("bid_vol") or 0) - float(prev.get("bid_vol") or 0)
+        da = float(cur.get("ask_vol") or 0) - float(prev.get("ask_vol") or 0)
+        denom = float(cur.get("bid_vol") or 0) + float(cur.get("ask_vol") or 0)
+        if denom > 0:
+            vals.append((db - da) / denom)
+    return sum(vals) / len(vals) if vals else 0.0
 '''
 TICK_MOMENTUM = '''def compute(ctx, n=100):
     trades = ctx.tick_series("tick_trade", n)
@@ -145,7 +135,7 @@ TEMPLATES = [
      {"zh": "相对强弱指标因子", "en": "RSI (Relative Strength Index)", "zh-tw": "相對強弱指標因子"},
      "RSI 相对强弱：rsi(close,14)，返回 0~100（平台口径）", "dsl",
      DSL_RSI, {"expr": DSL_RSI}, {"bar_minute": 14}, 14),
-    ("volume_ratio", "trend",
+    ("volume_ratio", "volume",
      {"zh": "量比因子", "en": "Volume Ratio", "zh-tw": "量比因子"},
      "量比：volume / max(avevol(volume,20),1)；合并原版防除零（+0.0001）", "dsl",
      DSL_VOLUME_RATIO, {"expr": DSL_VOLUME_RATIO}, {"bar_minute": 20}, 20),
@@ -154,7 +144,7 @@ TEMPLATES = [
      {"zh": "区间位置因子", "en": "Range Position", "zh-tw": "區間位置因子"},
      "当前价在 20 周期高低区间中的相对位置，返回 0~1", "dsl",
      DSL_RANGE_POS, {"expr": DSL_RANGE_POS}, {"bar_minute": 20}, 20),
-    ("normalized_volatility", "custom",
+    ("normalized_volatility", "volatility",
      {"zh": "归一化波动率因子", "en": "Normalized Volatility", "zh-tw": "歸一化波動率因子"},
      "std(close,20) / mean(close,20)，量纲归一可跨标的比较", "dsl",
      DSL_NORM_VOL, {"expr": DSL_NORM_VOL}, {"bar_minute": 20}, 20),
@@ -167,7 +157,7 @@ TEMPLATES = [
      {"zh": "动态相对强弱因子", "en": "Dynamic RSI", "zh-tw": "動態相對強弱因子"},
      "用 ctx.series 手工实现 RSI，边界显式处理，返回 0~1", "bar_factor",
      BAR_DYN_RSI, {}, {"bar_minute": 15}, 15),
-    ("price_volume_corr", "custom",
+    ("price_volume_corr", "volume",
      {"zh": "量价滚动相关因子", "en": "Rolling Price-Volume Correlation", "zh-tw": "量價滾動相關因子"},
      "ctx.calc.rolling_corr(close,volume,20)，量价配合度", "bar_factor",
      BAR_PV_CORR, {}, {"bar_daily": 20}, 20),
@@ -180,23 +170,23 @@ TEMPLATES = [
      "昨日及更早日线均线与当前 bar 比较，天然防前视", "bar_factor",
      BAR_CROSS_DAILY, {}, {"bar_daily": 20}, 20),
     # —— 新增 tick_factor ——
-    ("order_book_imbalance", "custom",
+    ("order_book_imbalance", "microstructure",
      {"zh": "订单簿失衡因子", "en": "OBI (Order Book Imbalance)", "zh-tw": "訂單簿失衡因子"},
      "平台白名单 tick 统计：最近 100 条盘口 OBI，返回 [-1,1]", "tick_factor",
      TICK_OBI, {}, {"tick_orderbook": 100}, 0),
-    ("mean_obi", "custom",
+    ("mean_obi", "microstructure",
      {"zh": "盘口失衡均值因子", "en": "Mean OBI", "zh-tw": "盤口失衡均值因子"},
      "逐条计算 OBI 再取窗口均值，抑制瞬时假单", "tick_factor",
      TICK_MEAN_OBI, {"n": 100}, {"tick_orderbook": 100}, 0),
-    ("obi_volatility", "custom",
+    ("obi_volatility", "microstructure",
      {"zh": "盘口失衡波动率因子", "en": "OBI Volatility", "zh-tw": "盤口失衡波動率因子"},
      "窗口内 OBI 标准差，衡量挂单稳定性/流动性质量", "tick_factor",
      TICK_OBI_VOL, {"n": 100}, {"tick_orderbook": 100}, 0),
-    ("net_buy_ratio", "custom",
-     {"zh": "主买净流入占比因子", "en": "Net Buy Volume Ratio (Tick Rule)", "zh-tw": "主買淨流入佔比因子"},
-     "主动买卖量差额占比，无方向字段时按 Tick Rule 兜底", "tick_factor",
-     TICK_NET_BUY, {"n": 200}, {"tick_trade": 200}, 0),
-    ("tick_price_momentum", "trend",
+    ("order_flow_imbalance", "custom",
+     {"zh": "订单流不平衡因子", "en": "OFI (Order Flow Imbalance)", "zh-tw": "訂單流不平衡因子"},
+     "相邻盘口快照买卖挂单量变化之差（OFI 近似），正值=买盘增量占优", "tick_factor",
+     TICK_OFI, {"n": 100}, {"tick_orderbook": 100}, 0),
+    ("tick_price_momentum", "microstructure",
      {"zh": "成交价短期动量因子", "en": "Tick Price Momentum", "zh-tw": "成交價短期動量因子"},
      "最新成交价相对最早成交价变化率，字段依赖最少", "tick_factor",
      TICK_MOMENTUM, {"n": 100}, {"tick_trade": 100}, 0),

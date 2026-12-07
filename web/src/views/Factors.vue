@@ -192,8 +192,9 @@ const { t, locale } = useI18n()
 
 // 批213：固定词表显式映射（复用现有 cat* 词条；未收录回退原值）
 const DOMAIN_LABEL_KEY = {
-  trend: 'catTrend', meanrev: 'catMeanrev', convertible: 'catConvertible',
-  crypto: 'catCrypto', custom: 'catCustom', fundamental: 'domainFundamental',
+  trend: 'catTrend', meanrev: 'catMeanrev', volatility: 'catVolatility',
+  volume: 'catVolume', microstructure: 'catMicrostructure',
+  fundamental: 'domainFundamental', other: 'catOther',
 }
 const domainLabel = v => DOMAIN_LABEL_KEY[v] ? t('factors.' + DOMAIN_LABEL_KEY[v]) : v
 const TYPE_LABEL_KEY = { bar_factor: 'typeBarFactor', tick_factor: 'typeTickFactor', dsl: 'typeDsl' }

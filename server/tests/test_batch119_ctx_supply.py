@@ -274,6 +274,7 @@ class TestProdNoop:
                 # 批198：模板 needs 必须落在供给词表内（不再因 template_key 跳过）
                 assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["identifier"]
                 continue
-            if e.get("domain") == "custom":
+            # 0210：domain 词表统一为信号风格，旧兜底 custom 改为 other——两者都是"无特定适配风格"
+            if e.get("domain") in ("custom", "other"):
                 continue
             assert not (set(e.get("needs") or {}) & banned), e["identifier"]
