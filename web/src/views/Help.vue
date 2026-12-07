@@ -47,7 +47,7 @@ const load = async () => {
   html.value = ''
   try {
     const d = await api.get(`/help/${topic.value}`)
-    html.value = DOMPurify.sanitize(d.content || '')
+    html.value = DOMPurify.sanitize(marked.parse(d.content || ''))
   } catch (e) {
     ElMessage.error(apiErr(e, t('help.loadFailed')))
   } finally {
