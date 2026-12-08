@@ -134,8 +134,8 @@
       <template #actions>
         <IconBtn :icon="Plus" :title="t('myIm.add')" @click="openImAdd" />
       </template>
-      <TableShell v-if="imBots.length" :data="imBots" size="small" storage-key="im-bots">
-        <el-table-column prop="provider" :label="t('myIm.provider')" width="123" />
+      <TableShell v-if="imBots.length" :data="imBots" storage-key="im-bots">
+        <el-table-column prop="provider" :label="t('myIm.provider')" min-width="123" show-overflow-tooltip />
         <el-table-column prop="name" :label="t('common.name')" min-width="120" show-overflow-tooltip />
         <el-table-column prop="enabled" :label="t('common.status')" width="80">
           <template #default="{ row }">
