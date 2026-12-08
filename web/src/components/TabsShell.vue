@@ -10,8 +10,8 @@ const props = defineProps({
   tabs: { type: Array, required: true },      // [{key, i18nKey, badge?}]
   defaultTab: { type: String, default: '' },
   memoryKey: { type: String, default: '' },   // sessionStorage 记忆键（空=不记忆）
-  queryKey: { type: String, default: 'tab' }, // 批11D：query 参数名——嵌套容器（Settings×Profile）必须异名,否则内外互踩（盲审 P1-1：漏声明则全站 ?tab= 深链失效）
-  routing: { type: Boolean, default: true },  // 批16 弹窗化：false=纯内部态（弹窗内用——不读不写 query，防与外层 ?profile= 互踩+污染深链）
+  queryKey: { type: String, default: 'tab' }, // query 参数名：独立路由页用默认 tab；嵌套容器才需异名（防内外 ?tab= 互踩）
+  routing: { type: Boolean, default: true },  // false=纯内部态（弹窗内用——不读不写 query）
 })
 const route = useRoute()
 const router = useRouter()

@@ -1,41 +1,41 @@
 <template>
-  <!-- 批16 五批：个人中心弹窗化（弹窗唯一入口——原独立路由页转 dialog 宿主；
-       v-if 挂载于 MainLayout，关闭即卸载（onUnmounted 清理链全保留）） -->
-  <el-dialog v-model="dlg" :title="t('profile.title')" width="720px" :before-close="onOuterClose">
-    <!-- 批11D：个人中心三 tab（基本信息/IM 通道/修改密码）；批16 去路由化（routing=false 防与 ?profile= 深链互踩） -->
-    <!-- 批28-4（用户裁定）：页签视图边框框起+底部右侧关闭钮（与右上角 X 同走 onOuterClose 挽留闸；
-         done 显式落 dlg——直接绑 onOuterClose 会把 MouseEvent 当 done 抛 TypeError） -->
-    <div class="profile-tab-box">
-      <TabsShell :tabs="tabs" :default-tab="initialTab || 'basic'" :routing="false" v-slot="sp">
-        <div v-if="sp.tab === 'basic'">
+  <!-- 个人中心工作区页面（/profile 独立路由，头像下拉进入；不进侧栏菜单、无页标题）
+       D24 §8.1 两层：TabsShell 裸放 → 内容卡 ContentCard → 卡体信息/表格/表单 -->
+  <div class="profile-page">
+    <TabsShell :tabs="tabs" :routing="true" :memory-key="'profile'" query-key="tab" v-slot="sp">
+      <div v-if="sp.tab === 'basic'">
+    <ContentCard :title="t('profile.title')">
+      <template #actions>
+        <IconBtn size="small" :icon="Edit" :title="t('profile.clickToChange')" @click="openChooser" />
+      </template>
     <!-- 头像（点击即更换） -->
-    <div style="display: flex; flex-direction: column; align-items: center; gap: 8px; margin-bottom: var(--sp-6)">
-      <div style="cursor: pointer" @click="openChooser" :title="t('profile.clickToChange')">
+    <div class="profile-head">
+      <div class="avatar-hit" @click="openChooser" :title="t('profile.clickToChange')">
         <Avatar :url="me.avatar_url" :name="me.nickname || me.username" size="lg" />
       </div>
-      <div style="font-size: var(--fs-card); font-weight: bold">{{ me.nickname || me.username }}</div>
+      <div class="profile-name" :title="(me.nickname || me.username) ? undefined : t('common.noData')">{{ me.nickname || me.username || '—' }}</div>
     </div>
 
     <!-- 批24 迭代五（用户裁定）：编辑钮跟在值后不单列 -->
     <div class="info-table">
       <div class="info-row">
         <span class="info-label">{{ t('profile.nickname') }}</span>
-        <span class="info-value">{{ me.nickname || me.username }}<IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openNickDlg" /></span>
+        <span class="info-value" :title="(me.nickname || me.username) ? undefined : t('common.noData')">{{ me.nickname || me.username || '—' }}<IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openNickDlg" /></span>
       </div>
-      <div class="info-row"><span class="info-label">{{ t('account.username') }}</span><span class="info-value">{{ me.username }}</span></div>
-      <div class="info-row"><span class="info-label">{{ t('user.role') }}</span><span class="info-value"><el-tag>{{ me.role }}</el-tag></span></div>
+      <div class="info-row"><span class="info-label">{{ t('account.username') }}</span><span class="info-value" :title="me.username ? undefined : t('common.noData')">{{ me.username || '—' }}</span></div>
+      <div class="info-row"><span class="info-label">{{ t('user.role') }}</span><span class="info-value" :title="me.role ? undefined : t('common.noData')">{{ me.role || '—' }}</span></div>
       <div class="info-row">
         <span class="info-label">{{ t('account.email') }}</span>
-        <span class="info-value">{{ me.email || '-' }}<IconBtn size="small" :icon="Edit" :title="t('emailChg.title')" @click="openEmailChg" /></span>
+        <span class="info-value" :title="me.email ? undefined : t('common.noData')">{{ me.email || '—' }}<IconBtn size="small" :icon="Edit" :title="t('emailChg.title')" @click="openEmailChg" /></span>
       </div>
       <div class="info-row">
         <span class="info-label">{{ t('account.phone') }}</span>
         <span class="info-value">{{ me.phone ? maskPhone(me.phone) : t('account.phoneUnset') }}<IconBtn size="small" :icon="Edit" :title="me.phone ? t('phoneChg.title') : t('phoneChg.titleAdd')" @click="openPhoneChg" /></span>
       </div>
-      <!-- 批20 20A：三行展示（注册时间/最近登录+IP/账号状态） -->
-      <div class="info-row"><span class="info-label">{{ t('profile.registeredAt') }}</span><span class="info-value">{{ me.created_at || '-' }}</span></div>
-      <div class="info-row"><span class="info-label">{{ t('profile.recentLogin') }}</span><span class="info-value">{{ me.last_login_at ? `${me.last_login_at}${me.last_login_ip ? ' · ' + me.last_login_ip : ''}` : '-' }}</span></div>
-      <div class="info-row"><span class="info-label">{{ t('profile.accountStatus') }}</span><span class="info-value"><el-tag type="success" size="small">{{ t('status.ok') }}</el-tag></span></div>
+      <!-- 注册时间/最近登录+IP/账号状态 -->
+      <div class="info-row"><span class="info-label">{{ t('profile.registeredAt') }}</span><span class="info-value" :title="me.created_at ? undefined : t('common.noData')">{{ me.created_at ? fmtTime.day(me.created_at) : '—' }}</span></div>
+      <div class="info-row"><span class="info-label">{{ t('profile.recentLogin') }}</span><span class="info-value" :title="me.last_login_at ? undefined : t('common.noData')">{{ me.last_login_at ? `${fmtTime.s(me.last_login_at)}${me.last_login_ip ? ' · ' + me.last_login_ip : ''}` : '—' }}</span></div>
+      <div class="info-row"><span class="info-label">{{ t('profile.accountStatus') }}</span><span class="info-value"><StatusTag value="ok" /></span></div>
     </div>
 
     <!-- 昵称编辑弹窗（批24：行式+弹窗模式对齐邮箱） -->
@@ -91,17 +91,19 @@
       </template>
     </el-dialog>
 
-    <!-- 注销置底于基本信息（批24 迭代六：整行居中——用户裁定） -->
+    <!-- 注销置底于基本信息卡体（D24 §4.5：二次确认 + 危险红按钮保留） -->
     <el-divider />
-    <div style="display: flex; flex-direction: column; align-items: center; gap: var(--sp-2)">
-      <span style="color: var(--text-secondary); font-size: var(--fs-label)">{{ t('profile.deactivateHint') }}</span>
+    <div class="deactivate-row">
+      <span class="deactivate-hint">{{ t('profile.deactivateHint') }}</span>
       <el-button type="danger" @click="onDeactivate">{{ t('profile.deactivate') }}</el-button>
     </div>
+    </ContentCard>
         </div>
 
         <div v-else-if="sp.tab === 'pwd'">
-    <!-- 改密码（批24 迭代五 用户裁定：不弹窗直接展示三栏，同基本信息表格化改造） -->
-    <div class="info-table">   <!-- 批28-5：去 480 约束——元素到右缘 -->
+    <ContentCard :title="t('profile.tabPwd')">
+    <!-- 改密码（不弹窗直接展示三栏，与基本信息同表格化改造） -->
+    <div class="info-table">
       <div class="info-row">
         <span class="info-label">{{ t('account.oldPwd') }}</span>
         <span class="info-value"><el-input v-model="pwd.old_password" type="password" show-password autocomplete="new-password" /></span>
@@ -118,41 +120,39 @@
         </span>
       </div>
     </div>
-    <!-- 批28-5（用户裁定）：按钮行独立全宽——左规则提示右按钮（原在 480 表内=右缘不齐，参照系=28-4 边框容器右缘） -->
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: var(--sp-2)">
-      <span class="pwd-rule" style="margin: 0">{{ t('common.passwordRule') }}</span>
+    <!-- 按钮行独立全宽：左规则提示右主按钮 -->
+    <div class="pwd-footer">
+      <span class="pwd-rule">{{ t('common.passwordRule') }}</span>
       <el-button type="primary" @click="onChangePwd" :loading="changingPwd">{{ t('account.changePwdBtn') }}</el-button>
     </div>
-
+    </ContentCard>
         </div>
 
         <div v-else-if="sp.tab === 'im'">
-    <el-divider />
-
-    <!-- 批11C：我的 IM 通道（owner=self；每用户可多个；消息以绑定身份继承本人组权限） -->
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sp-3)">
-      <h3 style="font-size: var(--fs-card); font-weight: 600; margin: 0">{{ t('myIm.title') }}</h3>
-      <IconBtn :icon="Plus" :title="t('myIm.add')" @click="openImAdd" />
-    </div>
-    <TableShell v-if="imBots.length" :data="imBots" size="small" storage-key="im-bots">
-      <el-table-column prop="provider" :label="t('myIm.provider')" width="123" />
-      <el-table-column prop="name" :label="t('common.name')" min-width="120" show-overflow-tooltip />
-      <el-table-column prop="enabled" :label="t('common.status')" width="80">
-        <template #default="{ row }">
-          <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? t('common.enabled') : t('common.disabled') }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column prop="actions" :label="t('common.action')" width="120">
-        <template #default="{ row }">
-          <!-- 批24 迭代九（用户裁定）：启停文字钮退役→编辑弹窗（名称+启停收编） -->
-          <div style="display: inline-flex; gap: 6px">
-            <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openImEdit(row)" />
-            <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="delIm(row)" />
-          </div>
-        </template>
-      </el-table-column>
-    </TableShell>
-    <div v-else style="color: var(--text-secondary); font-size: var(--fs-label); margin-bottom: var(--sp-2)">{{ t('myIm.empty') }}</div>
+    <!-- 批11C：我的 IM 通道（owner=self；消息以绑定身份继承本人组权限） -->
+    <ContentCard :title="t('myIm.title')">
+      <template #actions>
+        <IconBtn :icon="Plus" :title="t('myIm.add')" @click="openImAdd" />
+      </template>
+      <TableShell v-if="imBots.length" :data="imBots" size="small" storage-key="im-bots">
+        <el-table-column prop="provider" :label="t('myIm.provider')" width="123" />
+        <el-table-column prop="name" :label="t('common.name')" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="enabled" :label="t('common.status')" width="80">
+          <template #default="{ row }">
+            <StatusTag :value="row.enabled ? 'ok' : 'disabled'" />
+          </template>
+        </el-table-column>
+        <el-table-column prop="actions" :label="t('common.action')" width="120">
+          <template #default="{ row }">
+            <div class="row-actions">
+              <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openImEdit(row)" />
+              <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="delIm(row)" />
+            </div>
+          </template>
+        </el-table-column>
+      </TableShell>
+      <EmptyState v-else :description="t('myIm.empty')" size="small" />
+    </ContentCard>
 
     <!-- IM 通道编辑弹窗（批24 迭代九：名称可改+启停收编；info-table 同规范） -->
     <el-dialog v-model="imEditDlg" :title="t('common.edit')" width="440px" append-to-body :close-on-click-modal="false">
@@ -195,7 +195,7 @@
           <el-input v-model="imForm.creds[f.key]" :type="f.secret ? 'password' : 'text'" :autocomplete="f.secret ? 'new-password' : 'off'" show-password />
         </el-form-item>
         <!-- post_steps：后台建应用指引（注册表驱动） -->
-        <div v-if="curPostSteps().length" style="color: var(--text-secondary); font-size: var(--fs-foot); line-height: 1.9; padding: var(--sp-2) 0">
+        <div v-if="curPostSteps().length" style="color: var(--text-secondary); font-size: var(--fs-foot); line-height: var(--lh-loose); padding: var(--sp-2) 0">
           <div v-for="(s, i) in curPostSteps()" :key="i">{{ i + 1 }}. {{ te(s) ? t(s) : s }}</div>
         </div>
       </el-form>
@@ -223,7 +223,7 @@
           <!-- 五轮：绑定机制取消——done 即成功终态（发消息即 owner 身份，无需绑定步骤） -->
           <div v-if="qrStatus === 'done'" style="text-align: center; padding: var(--sp-4) 0">
             <el-icon :size="48" color="var(--success)"><CircleCheckFilled /></el-icon>
-            <div style="font-size: var(--fs-page); font-weight: 600; margin: var(--sp-2) 0 var(--sp-15)">{{ t('myIm.doneTitle') }}</div>
+            <div style="font-size: var(--fs-card); font-weight: 600; margin: var(--sp-2) 0 var(--sp-15)">{{ t('myIm.doneTitle') }}</div>
             <div style="color: var(--text-secondary); font-size: var(--fs-label)">{{ t('myIm.doneGuide') }}</div>
           </div>
           <div v-if="qrNote && qrStatus === 'done'" style="text-align: center; color: var(--warn-fill); font-size: var(--fs-label)">{{ qrNote }}</div>
@@ -240,56 +240,52 @@
 
         </div>
 
-        <div v-else>
-          <!-- 批24 迭代六（用户裁定）：三分区=API 权限/菜单页面/市场操作（对齐组编辑页签序，说法统一）；
+        <div v-else class="card-stack">
+          <!-- 三分区=API 权限/菜单页面/市场操作（对齐组编辑页签序，说法统一）；
                nav 数据 /auth/me 已带（load_nav_map）——只列被限制项，未列出=可正常使用 -->
-          <h3 style="font-size: var(--fs-card); font-weight: 600; margin: 0 0 var(--sp-3)">{{ t('perm.apiPermTitle') }}</h3>
-          <template v-if="permAllKeys.length">
-            <!-- 批24 迭代七：分组+中文名只读展示（与 PermMatrix 同构；未知键落 other 组兜底） -->
-            <div v-for="g in permGroupsOf(permAllKeys)" :key="g.id" style="margin-bottom: var(--sp-3)">
-              <div class="perm-group-title">
-                <span>{{ te('perm.grp_' + g.id) ? t('perm.grp_' + g.id) : g.id }}</span>
-                <span v-if="te('perm.grp_' + g.id + '_desc')" class="perm-group-desc">{{ t('perm.grp_' + g.id + '_desc') }}</span>
+          <ContentCard :title="t('perm.apiPermTitle')">
+            <template v-if="permAllKeys.length">
+              <div v-for="g in permGroupsOf(permAllKeys)" :key="g.id" class="perm-group">
+                <div class="perm-group-title">
+                  <span>{{ te('perm.grp_' + g.id) ? t('perm.grp_' + g.id) : g.id }}</span>
+                  <span v-if="te('perm.grp_' + g.id + '_desc')" class="perm-group-desc">{{ t('perm.grp_' + g.id + '_desc') }}</span>
+                </div>
+                <el-checkbox-group :model-value="permAllowedKeys" disabled class="perm-grid">
+                  <el-checkbox v-for="k in g.keys" :key="k" :value="k" :class="permCls(k)" :title="k">
+                    {{ te('perm.key_' + k) ? t('perm.key_' + k) : k }}
+                  </el-checkbox>
+                </el-checkbox-group>
               </div>
-              <el-checkbox-group :model-value="permAllowedKeys" disabled class="perm-grid">
-                <el-checkbox v-for="k in g.keys" :key="k" :value="k" :class="permCls(k)" :title="k">
-                  {{ te('perm.key_' + k) ? t('perm.key_' + k) : k }}
-                </el-checkbox>
-              </el-checkbox-group>
+            </template>
+            <div v-else class="muted-foot">{{ t('common.noData') }}</div>
+            <!-- 图例：颜色+图例承载三态语义 -->
+            <div class="muted-foot perm-legend">
+              {{ t('perm.legendAllowed') }} · <span class="denied-text">{{ t('perm.legendRed') }}</span>
             </div>
-          </template>
-          <div v-else style="color: var(--text-secondary); font-size: var(--fs-label)">
-            {{ t('common.noData') }}
-          </div>
-          <!-- 图例（批24 迭代六 文案师产出）：删内联后缀，颜色+图例承载三态语义 -->
-          <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin-top: var(--sp-3)">
-            {{ t('perm.legendAllowed') }} · <span style="color: var(--critical)">{{ t('perm.legendRed') }}</span>
-          </div>
-          <el-divider />
-          <h3 style="font-size: var(--fs-card); font-weight: 600; margin: 0 0 var(--sp-3)">{{ t('layout.navLimitTitle') }}</h3>
-          <div v-if="navLimited.length" class="nav-limit-table">
-            <div v-for="[id, st] in navLimited" :key="id" class="nav-limit-row">
-              <span style="text-align: left">{{ navName(id) }}</span>
-              <el-tag :type="st === 'hidden' ? 'danger' : 'warning'" size="small" effect="plain">
-                {{ st === 'hidden' ? t('perm.navHidden') : t('perm.navReadonly') }}
-              </el-tag>
+          </ContentCard>
+
+          <ContentCard :title="t('layout.navLimitTitle')">
+            <div v-if="navLimited.length" class="nav-limit-table">
+              <div v-for="[id, st] in navLimited" :key="id" class="nav-limit-row">
+                <span class="nav-name">{{ navName(id) }}</span>
+                <span class="nav-state"><span class="nav-dot" />{{ st === 'hidden' ? t('perm.navHidden') : t('perm.navReadonly') }}</span>
+              </div>
             </div>
-          </div>
-          <div style="color: var(--text-secondary); font-size: var(--fs-foot)">
-            {{ navLimited.length ? t('layout.navLimitNote') : t('layout.navLimitEmpty') }}
-          </div>
-          <el-divider />
-          <template v-if="Object.keys(me.market_op || {}).length">
-          <h3 style="font-size: var(--fs-card); font-weight: 600; margin: 0 0 var(--sp-3)">{{ t('profile.marketOpTitle') }}</h3>
-          <el-checkbox-group :model-value="marketAllowedKeys" disabled class="perm-grid">
-            <el-checkbox v-for="(ok, mk) in me.market_op || {}" :key="mk" :value="mk" :class="{ 'perm-denied': !ok }">
-              {{ t('perm.mk_' + mk) }}
-            </el-checkbox>
-          </el-checkbox-group>
-          </template>
-          <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin-top: var(--sp-4)">
-            {{ t('layout.permChangeHint') }}
-          </div>
+            <div class="muted-foot">
+              {{ navLimited.length ? t('layout.navLimitNote') : t('layout.navLimitEmpty') }}
+            </div>
+          </ContentCard>
+
+          <ContentCard :title="t('profile.marketOpTitle')">
+            <el-checkbox-group v-if="Object.keys(me.market_op || {}).length" :model-value="marketAllowedKeys" disabled class="perm-grid">
+              <el-checkbox v-for="(ok, mk) in me.market_op || {}" :key="mk" :value="mk" :class="{ 'perm-denied': !ok }">
+                {{ t('perm.mk_' + mk) }}
+              </el-checkbox>
+            </el-checkbox-group>
+            <div v-else class="muted-foot">{{ t('common.noData') }}</div>
+          </ContentCard>
+
+          <div class="muted-foot perm-hint">{{ t('layout.permChangeHint') }}</div>
         </div>
 
     <!-- 选择头像弹窗：系统图标 or 上传（批16：嵌套弹窗 append-to-body——外层 dialog overflow/z-index 圈禁坑） -->
@@ -306,7 +302,7 @@
         </el-tab-pane>
         <!-- 上传自定义（裁剪） -->
         <el-tab-pane :label="t('profile.uploadImage')" name="upload">
-          <div style="display: flex; flex-direction: column; align-items: center; gap: 12px; padding: var(--sp-2) 0">
+          <div style="display: flex; flex-direction: column; align-items: center; gap: var(--sp-3); padding: var(--sp-2) 0">
             <el-button type="primary" @click="pickFile">{{ t('profile.pickImage') }}</el-button>
             <div v-if="rawImg" style="width: 100%; height: 300px">
               <vue-cropper ref="cropperRef" :img="rawImg" :auto-crop="true" :auto-crop-width="220" :auto-crop-height="220"
@@ -317,52 +313,50 @@
           <input ref="fileRef" type="file" accept="image/jpeg,image/png,image/webp" style="display: none" @change="onFile" />
         </el-tab-pane>
       </el-tabs>
+      <template #footer>
+        <el-button @click="chooserVisible = false">{{ t('common.close') }}</el-button>
+      </template>
     </el-dialog>
-      </TabsShell>
-    </div>
-    <div class="profile-close-row">
-      <el-button @click="onOuterClose(() => { dlg = false })">{{ t('common.close') }}</el-button>
-    </div>
-  </el-dialog>
+    </TabsShell>
+  </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, computed, onMounted, onUnmounted, watch, inject } from 'vue'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { VueCropper } from 'vue-cropper'  // 样式在 main.js 全局引入（漏引 CSS 是"界面全乱"的根因；该包 CSS 自带 scope id 与组件 __scopeId 配套自洽）
 import Avatar from '../components/Avatar.vue'
 import TabsShell from '../components/TabsShell.vue'
 import TableShell from '../components/TableShell.vue'
+import ContentCard from '../components/ContentCard.vue'
+import EmptyState from '../components/EmptyState.vue'
+import StatusTag from '../components/StatusTag.vue'
+import { fmtTime } from '../utils/fmtTime'
 import api, { apiErr, sse, getMe } from '../api'
 import { validatePassword } from '../password'
 import IconBtn from '../components/IconBtn.vue'
 import { Delete, Plus, Edit, CircleCheckFilled } from '@element-plus/icons-vue'
 import { permGroupsOf } from '../permGroups'
 
-const props = defineProps({
-  initialTab: { type: String, default: 'basic' },   // 深链定位（?profile=im → 'im'）
-})
-const emit = defineEmits(['close', 'updated'])   // updated：头像/昵称变更回传顶栏即时刷新
 const { t, te } = useI18n()
+const refreshMe = inject('refreshMe', () => {})   // 顶栏头像/昵称即时刷新（页面化后无 emit 宿主）
 const tabs = [
   { key: 'basic', i18nKey: 'profile.tabBasic' },
   { key: 'im', i18nKey: 'profile.tabIm' },
   { key: 'pwd', i18nKey: 'profile.tabPwd' },
-  { key: 'perms', i18nKey: 'profile.tabPerms' },   // 批20 20B：权限概览（独立 tab——basic 塞不下，方案 v2 盲审B-P2-2）
+  { key: 'perms', i18nKey: 'profile.tabPerms' },   // 权限概览（独立 tab——basic 塞不下）
 ]
 const router = useRouter()
-const dlg = ref(true)   // 宿主即弹窗：挂载即开；关闭经 onOuterClose 挽留闸
-watch(dlg, v => { if (!v) emit('close') })
-// 外层关闭挽留（批16 三坑之三）：内层扫码在途→确认；manual 表单开着→无状态直接收
-const onOuterClose = (done) => {
+// 离开 /profile 挽留：扫码在途→确认后停轮询，取消→留在页面（切 tab 只改 query，不触发本守卫）
+onBeforeRouteLeave((to, from, next) => {
   if (imAddDlg.value && ['scanning', 'confirming', 'starting', 'pending'].includes(qrStatus.value)) {
     ElMessageBox.confirm(t('myIm.closeGuard'), t('common.tip'), { type: 'warning' })
-      .then(() => { stopPoll(); imAddDlg.value = false; done() })
-      .catch(() => {})
-  } else { stopPoll(); imAddDlg.value = false; done() }
-}
+      .then(() => { stopPoll(); imAddDlg.value = false; next() })
+      .catch(() => next(false))
+  } else next()
+})
 const me = ref({ username: '', nickname: '', role: '', avatar_url: '', email: '',
   created_at: null, last_login_at: null, last_login_ip: null, market_op: {}, nav: {} })
 const chooserVisible = ref(false)
@@ -725,7 +719,7 @@ const pickIcon = async (icon) => {
   try {
     const r = await api.post('/user/avatar', { icon })
     me.value.avatar_url = r.avatar_url
-    emit('updated', { nickname: me.value.nickname, avatar_url: r.avatar_url })
+    refreshMe()
     ElMessage.success(t('profile.avatarUpdated'))
     chooserVisible.value = false
   } catch (e) { ElMessage.error(apiErr(e, t('common.operationFailed'))) }
@@ -747,7 +741,7 @@ const uploadAvatar = () => {
     try {
       const r = await api.post('/user/avatar', { avatar_base64: base64 })
       me.value.avatar_url = r.avatar_url
-      emit('updated', { nickname: me.value.nickname, avatar_url: r.avatar_url })
+      refreshMe()
       ElMessage.success(t('profile.avatarUpdated'))
       chooserVisible.value = false
     } catch (e) { ElMessage.error(apiErr(e, t('common.operationFailed'))) }
@@ -762,7 +756,7 @@ const saveNickname = async () => {
   try {
     await api.post('/user/profile', { nickname: nickDraft.value.trim() })
     me.value.nickname = nickDraft.value.trim()
-    emit('updated', { nickname: nickDraft.value.trim(), avatar_url: me.value.avatar_url })
+    refreshMe()
     ElMessage.success(t('common.saveSuccess'))
     nickDlg.value = false
   } catch (e) { ElMessage.error(apiErr(e, t('common.saveFailed'))) }
@@ -797,11 +791,25 @@ const onChangePwd = async () => {
 </script>
 
 <style scoped>
-/* 批28-4（用户裁定）：页签视图边框框起+底部关闭行 */
-.profile-tab-box { border: 1px solid var(--border-weak); border-radius: var(--radius-m); padding: var(--sp-3) var(--sp-4); }
-.profile-close-row { display: flex; justify-content: flex-end; margin-top: var(--sp-3); }
+/* 页面化：页签栏裸放 + 内容卡承载——无壳、无关闭行 */
+.profile-page { min-width: 0; }
+.card-stack { display: flex; flex-direction: column; gap: var(--sp-3); }
+.profile-head { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-6); }
+.avatar-hit { cursor: pointer; }
+.profile-name { font-size: var(--fs-card); font-weight: 600; }
+.deactivate-row { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); }
+.deactivate-hint { color: var(--text-secondary); font-size: var(--fs-label); }
+.pwd-footer { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); margin-top: var(--sp-2); }
+.row-actions { display: inline-flex; gap: var(--icon-gap); }
+.muted-foot { color: var(--text-secondary); font-size: var(--fs-foot); line-height: var(--lh-base); }
+.perm-legend { margin-top: var(--sp-3); }
+.perm-hint { margin-top: var(--sp-4); }
+.denied-text { color: var(--critical); }
+.nav-name { text-align: left; min-width: 0; }
+.nav-state { display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text-secondary); font-size: var(--fs-foot); white-space: nowrap; }
+.nav-dot { width: var(--dot); height: var(--dot); border-radius: 50%; background: var(--flat); }
 .mismatch :deep(.el-input__wrapper) { box-shadow: 0 0 0 1px var(--critical) inset; }
-.pwd-rule { color: var(--text-secondary); font-size: var(--fs-foot); margin: -14px 0 var(--sp-4); }
+.pwd-rule { color: var(--text-secondary); font-size: var(--fs-foot); margin: 0; }
 /* 批24 迭代五（用户裁定）：真·列对齐——外层单 grid 定两列轨道（label max-content/value 1fr），行 subgrid 继承；
    编辑钮不单列，直接跟在值后（value 格 inline） */
 .info-table { display: grid; grid-template-columns: max-content 1fr; column-gap: var(--sp-4); row-gap: var(--sp-2); }   /* 批28-5：去 560 约束——容器决定宽度 */
@@ -812,10 +820,11 @@ const onChangePwd = async () => {
 .info-label::after { content: ':'; margin-left: 2px; }
 .info-label:empty::after { content: none; }   /* 批24 迭代六：空 label 不出孤立冒号（密码规则行） */
 :root[lang='zh'] .info-label::after { content: '：'; }
-.info-value { display: inline-flex; align-items: center; gap: 8px; text-align: left; min-width: 0; overflow-wrap: anywhere; }
+.info-value { display: inline-flex; align-items: center; gap: var(--icon-gap); text-align: left; min-width: 0; overflow-wrap: anywhere; }
 .info-row { min-height: 36px; }   /* 批24 迭代六：全行等高（编辑钮 24px 与纯文本行一致） */
 .nav-limit-table { max-width: 480px; margin-bottom: var(--sp-2); }
 .nav-limit-row { display: grid; grid-template-columns: 1fr auto; align-items: center; padding: var(--sp-1) 0; }
+.perm-group { margin-bottom: var(--sp-3); }
 .perm-group-title { display: flex; align-items: baseline; gap: var(--sp-2); margin-bottom: var(--sp-1); font-size: var(--fs-label); font-weight: 600; }
 .perm-group-desc { font-weight: 400; color: var(--text-secondary); font-size: var(--fs-foot); }
 /* 批24：权限只读复选框 grid（与 PermMatrix 同风格） */
@@ -824,7 +833,7 @@ const onChangePwd = async () => {
 .perm-denied { opacity: .55; }
 .perm-denied :deep(.el-checkbox__label) { color: var(--critical); text-decoration: line-through; }
 /* 批33a：.perm-ovr（橙字）随 user-override 退役删 */
-.icon-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; max-height: 360px; overflow-y: auto; padding: var(--sp-1); }
+.icon-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--sp-25); max-height: 360px; overflow-y: auto; padding: var(--sp-1); }
 .icon-grid img { width: 100%; aspect-ratio: 1; border-radius: 50%; cursor: pointer; border: 3px solid transparent; }
 .icon-grid img:hover { border-color: var(--border-weak); }
 .icon-grid img.selected { border-color: var(--brand-600); }

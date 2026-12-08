@@ -2,7 +2,7 @@
   <!-- 设置页(03 号 §3.3/09 号 A3+wd-20 §2.2 TabsShell；批 7 增告警 tab)。
        批11：原"账号与邀请"迁往 UserManagement.vue（系统管理→用户管理）。
        批16：users tab（API 密钥）删除——能力在集成中心·交易账户（只读残留）；
-             profile tab 删除——个人中心弹窗唯一入口（头像下拉/深链 ?profile=）
+             profile tab 删除——个人中心独立路由 /profile（入口头像下拉）
        批33a：perm tab 退役——权限单源化后唯一入口=用户管理·用户群组（PermMatrix 组弹窗）；
              ?tab=perm 深链由 TabsShell 静默回落 default run -->
       <TabsShell :tabs="visibleTabs" default-tab="run" v-slot="slotProps">

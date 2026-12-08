@@ -161,8 +161,6 @@
       </el-aside>
       </el-container>
     </el-container>
-    <!-- 批16 五批：个人中心弹窗唯一入口（v-if 挂载——关闭即卸载，Profile 内清理链随 onUnmounted 走） -->
-    <Profile v-if="profileDlg" :initial-tab="profileTab" @close="onProfileClosed" @updated="onProfileUpdated" />
   <!-- ⌘K 全局搜索(P1-4/03 §3.3；wd-20 §2.6 WAI-ARIA combobox：roving ↑↓/Enter/Esc) -->
   <el-dialog v-model="cmdkVisible" :title="t('layout.search')" width="480px" :show-close="false" @opened="focusCmdk">
     <div role="combobox" aria-expanded="true" aria-haspopup="listbox" aria-label="global search">
@@ -187,7 +185,7 @@ import { DataBoard, DataAnalysis, Search, MagicStick, SetUp, Timer,
          TrendCharts, Collection, Monitor, Coin, VideoPlay, Odometer, Warning, CircleCheck,
          ScaleToOriginal, List, Setting, FolderOpened, Link, FirstAidKit, Lock, Document,
          ChatDotRound, Bell, User, SwitchButton, Back, Grid, Refresh, Guide, Check, AlarmClock, EditPen } from '@element-plus/icons-vue'   // 批 171o：AlarmClock（紧急处置菜单）；批189：EditPen（手动交易菜单）   // 批166 数据组；批167 Check（语言菜单当前项）
-import { ref, computed, onMounted, onUnmounted, watch , provide } from 'vue'
+import { ref, computed, onMounted, onUnmounted, provide } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -197,7 +195,6 @@ import api, { getStrategies, getFactorList } from '../api'
 import { setLang as i18nSetLang, LANGUAGES } from '../i18n'   // 批167：注册表驱动语言菜单
 import Avatar from '../components/Avatar.vue'
 import IconBtn from '../components/IconBtn.vue'
-import Profile from '../views/Profile.vue'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -241,33 +238,20 @@ provide('navReadonly', navReadonly)
 const canPerm = k => perms.value.includes(k)
 provide('canPerm', canPerm)
 
-getMe().then(me => { username.value = me.username; role.value = me.role; nickname.value = me.nickname || ''; avatarUrl.value = me.avatar_url || '' }).catch(e => { console.error(e); username.value = ''; role.value = '' })
+// 顶栏身份信息：真请求重拉（个人中心改头像/昵称后经 inject 即时刷新）
+const refreshMe = () => getMe().then(me => {
+  username.value = me.username; role.value = me.role
+  nickname.value = me.nickname || ''; avatarUrl.value = me.avatar_url || ''
+}).catch(e => { console.error(e); username.value = ''; role.value = '' })
+refreshMe()
+provide('refreshMe', refreshMe)
+
 // 用户下拉（批21：头像触发；个人中心/AI/退出）
 const onSystemCommand = (cmd) => {
-  if (cmd === 'profile') { profileTab.value = 'basic'; profileDlg.value = true }
+  if (cmd === 'profile') router.push({ path: '/profile', query: route.query.tab ? { tab: route.query.tab } : {} })
   else if (cmd === 'ai') router.push('/chat')
   else if (cmd === 'help') window.open('/help', '_blank', 'noopener,noreferrer')
   else if (cmd === 'logout') logout()
-}
-
-// 个人中心弹窗：头像下拉直开 + 深链 /?profile=<tab>（redirect 链 /profile /im-bots /feishu 收口于此）
-const profileDlg = ref(false)
-const profileTab = ref('basic')
-let openedByQuery = false   // 盲审A-P2-10：深链开的弹窗随 query 消失而关（后退语义）；下拉开的与 URL 无关不受牵连
-watch(() => route.query.profile, v => {
-  if (v && ['basic', 'im', 'pwd', 'perms'].includes(v)) {   // 批20：第四权限 tab 入深链白名单
-    profileTab.value = v; profileDlg.value = true; openedByQuery = true
-  } else if (!v && openedByQuery) {
-    profileDlg.value = false; openedByQuery = false
-  }
-}, { immediate: true })   // immediate：直链落地/刷新即开
-const onProfileClosed = () => {
-  profileDlg.value = false; openedByQuery = false
-  if (route.query.profile) router.replace({ query: { ...route.query, profile: undefined } })   // 关后清参：刷新/后退不再重开
-}
-const onProfileUpdated = (u) => {
-  if (u?.nickname != null) nickname.value = u.nickname
-  if (u?.avatar_url != null) avatarUrl.value = u.avatar_url
 }
 
 // ——— 告警角标（批22：活跃告警数，30s 轮询；admin-only） ———
