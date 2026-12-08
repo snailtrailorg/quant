@@ -256,7 +256,7 @@ def test_reuse_judge_reset_per_package(monkeypatch):
 
 
 def test_refill_budget_caps_network(monkeypatch):
-    """每轮最多查 _REFILL_MAX 个缓存 miss 包（有界工作单元）。"""
+    """每轮全量直查（用户裁定 2026-12-08）：300 包全查，不再 200 截断；_REFILL_MAX 仅兜底防失控。"""
     import src.health_monitor.os_pkg as OP
     import src.scheduler.tasks as T
 
@@ -282,8 +282,8 @@ def test_refill_budget_caps_network(monkeypatch):
     monkeypatch.setattr(OP, "pypi_versions_cached", lambda name, timeout=10: (
         calls.append(name) or {"versions": ["1.0"], "yanked": []}))
     r = T.dep_audit.run()
-    assert len(calls) == 200, f"额度应 200，实得 {len(calls)}"
-    assert r["n_remote"] == 200
+    assert len(calls) == 300, f"全量直查应 300，实得 {len(calls)}"
+    assert r["n_remote"] == 300
 
 
 def test_valkey_client_has_socket_timeout():

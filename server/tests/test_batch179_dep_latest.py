@@ -57,8 +57,32 @@ def test_scan_collector_has_no_pypi_refresh():
 
 
 def test_cached_signature_has_no_force():
-    """缓存层恒读缓存——不再有绕过缓存的 force 通道。"""
+    """上游查询层不提供 force 通道（ttl_d=0 即全量直查，无需 force）。"""
     assert "force" not in inspect.signature(pypi_versions_cached).parameters
+
+
+def test_ttl_zero_bypasses_cache(monkeypatch):
+    """用户裁定 2026-12-08：TTL=0 时每轮直查，不读写 sec:pypi:* 缓存。"""
+    from src.health_monitor import os_pkg as OP
+
+    calls = []
+
+    def _boom(*a, **kw):
+        raise AssertionError("TTL=0 不得触碰缓存")
+
+    class _BR:
+        def get(self, *a, **kw):
+            _boom()
+
+        def set(self, *a, **kw):
+            _boom()
+
+    monkeypatch.setattr(OP, "pypi_versions",
+                        lambda name, timeout=10: (calls.append(name) or
+                                                  {"versions": ["1.0"], "yanked": []}))
+    monkeypatch.setattr("src.quant_common.redis_client.business_redis", lambda **kw: _BR())
+    out = OP.pypi_versions_cached("demo", ttl_d=0)
+    assert calls == ["demo"] and out["versions"] == ["1.0"]
 
 
 # ③ 运行时守门：_collect_components 不触碰网络，且组件真源=实际安装集

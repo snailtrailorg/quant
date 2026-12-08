@@ -1235,7 +1235,7 @@ def _dep_audit_impl(run_id: str):
     # 原实现 last_seen >= now-26h + beat 每日 05:00（间隔 24h < 26h）⇒ 新轮 done_names
     # 命中上一轮全部行 ⇒ n_remote=0、上游版本永不刷新（批155 §4.4 的实现偏离）。
     # prev_state 是现成轮次标识：仅续跑（zombie/interrupted/unknown）复用已刷包；
-    # 新轮（done/none）全量走 pypi_versions_cached（7d 缓存兜住网络，miss 才联网）。
+    # 新轮（done/none）全量走 pypi_versions_cached（TTL=0 ⇒ 每包直查 PyPI，无缓存轮转）。
     done_names = set()
     if prev_state in ("zombie", "interrupted", "unknown"):
         try:
@@ -1292,7 +1292,7 @@ def _dep_audit_impl(run_id: str):
 
     # 批182：批量读缓存（1 次往返）得到 miss 集合；miss 包按额度联网（有界工作单元，
     # 避免单包阻塞时整轮被拖死——175 个无缓存包一次全查曾卡在单个包 7 分钟）。
-    _REFILL_MAX = 200
+    _REFILL_MAX = 500   # 用户裁定 2026-12-08：覆盖全量 350 包（每轮全量直查）；仍留有界保护防失控
     _miss = set()
     try:
         _keys = [f"sec:pypi:{row['name']}" for row in installed]

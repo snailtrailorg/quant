@@ -30,7 +30,7 @@ logger = logging.getLogger("health_monitor")
 PYPI_SIMPLE = "https://pypi.org/simple"
 PYPI_SIMPLE_FALLBACK = "https://pypi.tuna.tsinghua.edu.cn/simple"
 PYPI_SIMPLE_ENV = "PYPI_SIMPLE"
-PYPI_CACHE_TTL_D = 3          # 上游版本缓存天数（批181：7d→3d；漏洞包由 dep_audit 传更短 TTL）
+PYPI_CACHE_TTL_D = 0          # 0=dep_audit 每轮全量直查（用户裁定 2026-12-08，取消 3d 轮转）；>0 时作读侧加速器
 
 
 @dataclass(frozen=True)
@@ -158,13 +158,15 @@ def pip_installed() -> list:
 
 def pypi_versions_cached(name: str, timeout: int = 10,
                          ttl_d: int = PYPI_CACHE_TTL_D) -> dict:
-    """缓存层：Valkey sec:pypi:<name>（TTL=PYPI_CACHE_TTL_D，批181 由 7d 缩为 3d；
-    批 161：恒读缓存，到期自然重查=天然轮转；续跑判据在表侧（last_seen），缓存仅跨轮加速）。
-    Valkey 不可达时静默回退直查（缓存是加速器非依赖）。
+    """上游版本查询：ttl_d<=0 时每轮全量直查（无缓存读写）；>0 时读 Valkey
+    sec:pypi:<name> 加速器，未命中才联网并回写。续跑判据在表侧（last_seen），
+    与缓存无关；Valkey 不可达时静默回退直查（缓存是加速器非依赖）。
 
-    批 179b：上游刷新只在 dep_audit 慢路径（异步 + 心跳续跑），本函数恒读缓存；
-    扫描读侧不改这里、不绕过缓存，零联网。
+    批 179b：上游刷新只在 dep_audit 慢路径（异步 + 心跳续跑）；扫描读侧不调本函数，
+    零联网。
     """
+    if ttl_d <= 0:
+        return pypi_versions(name, timeout=timeout)
     try:
         import json as _json
         from src.quant_common.redis_client import business_redis
@@ -184,8 +186,8 @@ def pypi_versions_cached(name: str, timeout: int = 10,
 
 
 def pypi_versions_refresh(name: str, timeout: int = 10, ttl_d: int = 1) -> dict:
-    """慢路径主动刷新（批181）：仅 dep_audit 的优先集合调用——直查上游并按短 TTL 回写。
-    与 pypi_versions_cached 的分工：后者恒读缓存（读侧/普通包），本函数是「写侧刷新」，
+    """慢路径主动刷新：dep_audit 的优先集合调用——直查上游并回写短 TTL 缓存。
+    全量直查已由 pypi_versions_cached(ttl_d=0) 覆盖，本品仅保留优先包的回写通道；
     不得在 security_scan 等读路径调用。
     """
     result = pypi_versions(name, timeout=timeout)
