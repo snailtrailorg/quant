@@ -61,18 +61,18 @@ def upgrade() -> None:
     op.execute("""
         CREATE TABLE IF NOT EXISTS security_finding (
             id           bigserial PRIMARY KEY,
-            source       text NOT NULL,
+            scanner      text NOT NULL,
             pkg          text NOT NULL,
             vuln_id      text NOT NULL,
             fix_version  text,
             first_seen   date NOT NULL,
             last_seen    date NOT NULL,
-            CONSTRAINT uq_security_finding UNIQUE (source, pkg, vuln_id)
+            CONSTRAINT uq_security_finding UNIQUE (scanner, pkg, vuln_id)
         )
     """)
     op.execute(
-        "CREATE INDEX IF NOT EXISTS idx_security_finding_source_pkg "
-        "ON security_finding (source, pkg)")
+        "CREATE INDEX IF NOT EXISTS idx_security_finding_scanner_pkg "
+        "ON security_finding (scanner, pkg)")
 
 
 def downgrade() -> None:
