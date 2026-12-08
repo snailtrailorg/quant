@@ -5,9 +5,6 @@
     <TabsShell :tabs="tabs" :routing="true" :memory-key="'profile'" query-key="tab" v-slot="sp">
       <div v-if="sp.tab === 'basic'">
     <ContentCard :title="t('profile.title')">
-      <template #actions>
-        <IconBtn size="small" :icon="Edit" :title="t('profile.clickToChange')" @click="openChooser" />
-      </template>
     <!-- 头像（点击即更换） -->
     <div class="profile-head">
       <div class="avatar-hit" @click="openChooser" :title="t('profile.clickToChange')">
