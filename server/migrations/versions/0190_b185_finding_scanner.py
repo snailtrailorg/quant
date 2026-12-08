@@ -1,3 +1,4 @@
+# EXPAND-CONTRACT: phase=expand pair=0213
 """批185：`security_finding` 扫描器列（现基线 0145 已直接建为 `scanner`）。
 
 历史：原分两步走（0190 expand 加 scanner + 回填 → 0213 contract DROP source）。
