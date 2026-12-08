@@ -133,7 +133,7 @@ def test_audit_marks_current_when_repo_has_package():
 
 @needs_db
 def test_finding_scanner_expanded_and_backfilled():
-    """expand 步：scanner 列在且已回填；source 仍保留（双写期，contract 删列另批）。"""
+    """当前基线：scanner 列在且已回填；source 已删（用户裁定不做两步走）。"""
     from src.data_platform.db import get_conn
     with get_conn() as conn:
         cols = {r[0] for r in conn.execute(
@@ -141,7 +141,7 @@ def test_finding_scanner_expanded_and_backfilled():
             "WHERE table_name='security_finding'").fetchall()}
         n_null = conn.execute(
             "SELECT count(*) FROM security_finding WHERE scanner IS NULL").fetchone()[0]
-    assert "scanner" in cols and "source" in cols, cols
+    assert "scanner" in cols and "source" not in cols, cols
     assert n_null == 0, f"{n_null} 行 scanner 未回填"
 
 

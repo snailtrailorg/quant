@@ -523,7 +523,7 @@ class TestMigration0145:
         src = inspect.getsource(self._mod().upgrade)
         assert "CREATE TABLE IF NOT EXISTS security_snapshot" in src
         assert "CREATE TABLE IF NOT EXISTS security_finding" in src
-        assert "UNIQUE (source, pkg, vuln_id)" in src
+        assert "UNIQUE (scanner, pkg, vuln_id)" in src
         assert "UNIQUE (scan_date)" in src
 
     def test_jsonb_shape_guards(self):
