@@ -25,17 +25,21 @@ def _cur(rows):
 
 
 def _conn(rows=None, cal=None):
+    # 2026-12-09：面板聚合多取 count_eff 列（地板后行数）——floor=NULL 时与 count(*) 恒等。
+    rows = [(r[0], r[1], r[1], r[2], r[3]) if len(r) == 4 else r for r in (rows or [])]
     conn = MagicMock()
     conn.execute.side_effect = lambda sql, params=None: (
-        _cur(cal or []) if "trade_cal" in sql else _cur(rows or [])
+        _cur(cal or []) if "trade_cal" in sql else _cur(rows)
     )
     return conn
 
 
 @pytest.fixture(autouse=True)
-def _clear_agg_cache():
+def _clear_agg_cache(monkeypatch):
     """_AGG_CACHE 是进程级 60s 缓存——不隔离则用例互相污染（先失败后成功会读到失败体）。"""
     risk_mod._AGG_CACHE.clear()
+    # 2026-12-09：隔离全局地板（本组用例 floor=NULL，count_eff==count(*)）
+    monkeypatch.setattr("src.data_platform.integrity.sync_floor", lambda: None)
     yield
     risk_mod._AGG_CACHE.clear()
 

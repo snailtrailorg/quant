@@ -18,6 +18,47 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from datetime import date
+import time as _time
+
+# 全局同步地板缓存（system_config.sync_floor_default）——面板 60s 聚合缓存之外，
+# floor 单独缓存防每个 freq/每次刷新都查 DB；配置改动后 ≤60s 生效（与面板同量级）。
+_FLOOR_CACHE: tuple[float, date | None] | None = None
+_FLOOR_TTL = 60
+
+
+def sync_floor() -> date | None:
+    """全局地板 `system_config.sync_floor_default`（date|None）。
+
+    2026-12-09 接线：地板以前的缺失属「主动不保留」（不回补/不删/不算完整性），
+    面板与 expected 起点按 `max(标的 first, floor)` 截断。读取失败/坏值 fail-open
+    为 None（宁多报不漏报，与 engine._floor_default 同纪律）——不静默吞错，留告警。
+    data_platform 层内部读 DB，路由零内联 SQL。
+    """
+    global _FLOOR_CACHE
+    now = _time.time()
+    if _FLOOR_CACHE and now - _FLOOR_CACHE[0] < _FLOOR_TTL:
+        return _FLOOR_CACHE[1]
+    value: date | None = None
+    try:
+        from src.data_platform.db import get_conn
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT value FROM system_config WHERE key='sync_floor_default'").fetchone()
+        if row:
+            raw = str(row[0]).strip()
+            # 兼容 YYYYMMDD（engine._floor_default 口径）与 YYYY-MM-DD（Web 配置常见形态）
+            digits = raw.replace("-", "").replace("/", "")
+            try:
+                value = date(int(digits[:4]), int(digits[4:6]), int(digits[6:8]))
+            except (ValueError, IndexError):
+                import logging
+                logging.getLogger(__name__).warning(
+                    "sync_floor_default 值非法（%r）⇒ 忽略（fail-open 宁多报）", raw)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).warning("sync_floor_default 读取失败 ⇒ 忽略: %s", e)
+    _FLOOR_CACHE = (now, value)
+    return value
 
 CRYPTO_EXCHANGES: frozenset[str] = frozenset({"XBIN", "XOKX", "BINANCE", "OKX"})
 

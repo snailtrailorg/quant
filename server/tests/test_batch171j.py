@@ -113,7 +113,11 @@ class TestPanelPurifyColumns:
                     d += timedelta(days=1)
                 cur.fetchall.return_value = days
             else:
-                cur.fetchall.return_value = bar_rows
+                # 2026-12-09：面板聚合多取 count_eff 列（地板后行数）——
+                # 本组用例 floor=NULL，count_eff == count(*)，mock 在边界补齐列序。
+                cur.fetchall.return_value = [
+                    (r[0], r[1], r[1], r[2], r[3]) if len(r) == 4 else r for r in bar_rows
+                ]
             return cur
 
         conn.execute.side_effect = _exec
@@ -127,6 +131,7 @@ class TestPanelPurifyColumns:
         monkeypatch.setattr(risk, "get_conn_for_heavy_read", lambda *a, **k: _cm())
         monkeypatch.setattr(integ, "suspend_days_bulk", lambda f, l, s: susp)
         monkeypatch.setattr(integ, "delist_map_bulk", lambda: {})
+        monkeypatch.setattr(integ, "sync_floor", lambda: None)  # 2026-12-09：隔离全局地板
         risk._AGG_CACHE.clear()
         return risk.data_integrity_api(freq="1D", payload={"username": "t"})
 

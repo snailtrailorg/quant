@@ -929,14 +929,24 @@ def data_integrity_api(freq: str = "1D",
     if _hit and _t.time() - _hit[0] < 60:
         return _hit[1]
     table = "bar_1D" if freq == "1D" else f"bar_{freq}"
-    from src.data_platform.integrity import expected_bars   # 批170：按市场口径（加密 24/7）
+    from src.data_platform.integrity import expected_bars, sync_floor  # 批170：按市场口径（加密 24/7）
+    # 2026-12-09：全局地板以前的缺失属「主动不保留」——expected 起点 = max(标的 first, floor)，
+    # 不回补/不删/不算完整性（floor 读 system_config.sync_floor_default，data_platform 层内聚）。
+    # 分子同步截断：全表聚合多取一列 count(*) FILTER (WHERE ts>=floor)，零 N+1。
+    _floor = sync_floor()
     try:
         # 批 91：① 时区转换移出聚合——min/max 直接作用于索引列 ts（dev 1371 万行实测
         #          1.87s→1.00s）；② 只读全表聚合放宽 statement_timeout（prod 10s 过紧）。
         with get_conn_for_heavy_read() as conn:
+            # 2026-12-09 地板截断：多取一列「地板后行数」做分子（floor=NULL 时与 count(*) 恒等）。
+            # ts 为 timestamptz；floor 经参数绑定传入（零字符串拼接，防注入）。
             cur = conn.execute(
-                f"SELECT symbol, count(*), (min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
-                f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date FROM {table} GROUP BY symbol ORDER BY symbol")
+                f"SELECT symbol, count(*), "
+                f"count(*) FILTER (WHERE ts >= %(floor)s::timestamp), "
+                f"(min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
+                f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date "
+                f"FROM {table} GROUP BY symbol ORDER BY symbol",
+                {"floor": _floor})
             rows = cur.fetchall()
             # 批170：取有序开市日（完整性口径按市场分别算预期——见 data_platform.integrity）
             cur = conn.execute("SELECT cal_date FROM trade_cal WHERE is_open=1 ORDER BY cal_date")
@@ -957,14 +967,14 @@ def data_integrity_api(freq: str = "1D",
     from src.data_platform.integrity import delist_map_bulk, is_crypto, suspend_days_bulk
     _vt_syms = {r[0] for r in rows}
     _non_crypto = {s for s in _vt_syms if not is_crypto(s)}
-    # 停牌批量窗下界＝面板行的最早 first（r[2]——列序 symbol/count/first/last；步4 B-P0-1：
-    # 误用 r[1](count) 会 int 入参被 fail-open 吞成静默全灭）
-    _susp = (suspend_days_bulk(min((r[2] for r in rows if r[2]), default=_d(2000, 1, 1)),
+    # 停牌批量窗下界＝面板行的最早 first（r[3]——列序 symbol/count/count_eff/first/last；
+    # 步4 B-P0-1：误用 r[1](count) 会 int 入参被 fail-open 吞成静默全灭）
+    _susp = (suspend_days_bulk(min((r[3] for r in rows if r[3]), default=_d(2000, 1, 1)),
                                _d.today(), _non_crypto)
              if _non_crypto else {})
     _delist = delist_map_bulk()
     _suspended_total = 0   # 批 171j：面板级净化规模（Σ 已扣停牌日数）
-    for sym, cnt, first, last in rows:
+    for sym, cnt, cnt_eff, first, last in rows:
         if not first or not last or cnt == 0:
             missing += 1
             items.append({"symbol": sym, "local_count": cnt, "first": None, "last": None,
@@ -977,7 +987,11 @@ def data_integrity_api(freq: str = "1D",
         # DataIntegrity.vue 直接展示 last，语义=末根而非退市日——步4 B-P2-1）。
         _dl = _delist.get(sym)
         _last_eff = min(last, _dl) if (_dl is not None and _dl < last) else last
-        if _last_eff < first:
+        # 2026-12-09 地板截断：expected 起点=max(first, floor)；分子用聚合同列的地板后行数。
+        # items 的 first 字段保持原始首根日（与 last 对称，语义=首根而非地板日）。
+        _first_eff = max(first, _floor) if _floor else first
+        _cnt_eff = cnt_eff if _floor is not None else cnt
+        if _last_eff < _first_eff:
             missing += 1
             items.append({"symbol": sym, "local_count": cnt, "first": first, "last": last,
                           "expected": 0, "pct": 0, "status": "missing",
@@ -986,20 +1000,21 @@ def data_integrity_api(freq: str = "1D",
             continue
         # 批170 根因修：按市场算预期（旧口径 max(交易日, 自然日×5/7) 使 A 股天花板 ~93%，
         # 且把加密 7×24 用 A 股日历当分母 → 实测 150%+；分钟线同理按 240 而非 1440）
-        expected = expected_bars(freq, sym, first, _last_eff, day_set,
+        _susp_eff = [d for d in (_susp.get(sym) or []) if d >= _first_eff]
+        expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
                                  day_set[0] if day_set else None,
                                  day_set[-1] if day_set else None,
-                                 suspend_days=_susp.get(sym))
+                                 suspend_days=_susp_eff)
         # 批 171j：净化对照列——raw_expected=不减停牌的期望（同参 suspend_days=None）。
         # pct 语义不动（唯一真源=净化后收敛度）；对照列让「87% 分母扣了多少停牌」可见。
         # crypto 的 expected_bars 内部跳过停牌参 ⇒ raw==expected 天然成立（无对照语义）。
-        _susp_n = len(_susp.get(sym) or [])
+        _susp_n = len(_susp_eff)
         _suspended_total += _susp_n
-        raw_expected = expected_bars(freq, sym, first, _last_eff, day_set,
+        raw_expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
                                      day_set[0] if day_set else None,
                                      day_set[-1] if day_set else None,
                                      suspend_days=None)
-        pct = round(cnt / expected * 100, 1) if expected else 0
+        pct = round(_cnt_eff / expected * 100, 1) if expected else 0
         status = "complete" if pct >= 99 else ("partial" if pct > 0 else "missing")
         if status == "complete":
             complete += 1

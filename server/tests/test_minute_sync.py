@@ -153,8 +153,12 @@ def test_sync_symbol_minute_uptodate():
 def test_backfill_symbol_minute():
     """分钟线回补：覆盖写（overwrite=True）。"""
     from src.data_sync import engine
+    # 2026-12-09：backfill_symbol 统一经 adapter.to_source_symbol 归一——
+    # 注册接口幂等返回源格式（mock 显式还原该契约）。
+    _adapter = MagicMock()
+    _adapter.to_source_symbol.side_effect = lambda s: s
     with patch("src.data_sync.engine._get_pro_api",
-               return_value=(MagicMock(), "astock", "5min", "minute")), \
+               return_value=(_adapter, "astock", "5min", "minute")), \
          patch("src.data_sync.engine._fetch_minute_and_save", return_value=(_fake_minute_df(), 1)) as mf:
         r = engine.backfill_symbol("astock_minute_5min", "600000.SH", "20260101", "20260110")
     assert r["status"] == "success"
