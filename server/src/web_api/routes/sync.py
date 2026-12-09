@@ -296,6 +296,35 @@ def trigger_progress_api(sid: str, task_id: str | None = None,
 
 # --- per-symbol 同步端点（2026-08-04 端点误删恢复，基于 engine 现有函数重建） ---
 
+@router.get("/api/sync/diag-gaps/{sid}/{ts_code}")
+def diag_gaps_api(sid: str, ts_code: str,
+                  payload: dict = Depends(require_perm("read"))):
+    """只读诊断（临时）：单标的 expected/local/missing/gaps 口径对照。
+
+    定位「sync_symbol auto 判 uptodate vs 完整性 partial」矛盾——直接暴露引擎内部
+    口径数字，不写任何数据。验证后即删（非永久端点）。
+    """
+    _validate_sid(sid)
+    from datetime import date as _d
+    from src.data_sync.engine import (_local_bar_range, _local_trade_dates,
+                                      _expected_trade_dates, _find_gaps, _PER_SYMBOL_META)
+    from src.data_platform.schema import to_vt_symbol
+    vt = to_vt_symbol(ts_code.replace("\x00", ""))
+    table = _PER_SYMBOL_META[sid][1]
+    first, last, cnt = _local_bar_range(vt, table)
+    if first is None:
+        return {"first": None, "local_count": 0}
+    today = _d.today().strftime("%Y%m%d")
+    exp = _expected_trade_dates(first, today)
+    loc = _local_trade_dates(vt, table)
+    loc_set = set(loc)
+    missing = [d for d in exp if d not in loc_set]
+    gaps = _find_gaps(sid, ts_code, first, last)
+    return {"first": first, "last": last, "cnt": cnt,
+            "expected": len(exp), "local": len(loc), "missing": len(missing),
+            "missing_head": missing[:5], "gaps": len(gaps), "gaps_head": gaps[:3]}
+
+
 @router.get("/api/sync/symbols/{sid}")
 def list_symbols_api(sid: str, q: str = "", page: int = 1, size: int = 9999,
                      payload: dict = Depends(require_perm("read"))):
