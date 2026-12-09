@@ -2700,16 +2700,16 @@ def _repull_symbol(adapter, kind: str, sub_kind: str | None, freq: str,
                    vt_symbol: str, gap_start: str, gap_end: str) -> int:
     """按缺口区间重拉单标的（幂等 upsert）。返回写入行数（缺表/空帧 ⇒ 0）。
 
-    批 137a：入参是**内部 vt 形态**（`600000.SHSE`），此处统一经 `adapter.to_source_symbol`
-    转成源格式——**不再由调用方剥后缀**（原实现 `rsplit(".", 1)[0]` 剥成裸码，tushare 侧恒
-    `UnsupportedFeature`，A 股分钟缺口永不自愈）。crypto 侧该方法是直通，零漂移。
+    **形态归一是 adapter 边界职责**：入参内部 vt 形态原样传给 `adapter.fetch_supply`，
+    由 TushareAdapter.fetch_supply 入口调 to_source_symbol 归一（crypto 直通零漂移）。
+    engine 零形态知识——历史教训：调用方剥后缀成裸码（批 137a）或 engine 手调归一
+    （本次方案 A 前），都会造成漂移或职责分散。
     """
     from src.data_platform.db import save_bars
     from src.data_platform.rate_limit import rate_limit_context
-    src_sym = adapter.to_source_symbol(vt_symbol)
     with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
         df = adapter.fetch_supply(
-            kind, sub_kind, symbol=src_sym, freq=freq,
+            kind, sub_kind, symbol=vt_symbol, freq=freq,
             start=_ymd(gap_start).strftime("%Y%m%d"), end=_ymd(gap_end).strftime("%Y%m%d"))
     if df is None or df.empty:
         return 0

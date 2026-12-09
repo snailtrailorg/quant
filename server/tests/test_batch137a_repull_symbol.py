@@ -25,18 +25,28 @@ class _RecAdapter:
         return self._mapper(symbol) if self._mapper else symbol
 
     def fetch_supply(self, kind, sub_kind=None, **kw):
+        # 模拟真实 adapter 边界归一（TushareAdapter.fetch_supply 入口调 to_source_symbol）
+        if "symbol" in kw:
+            kw["symbol"] = self.to_source_symbol(kw["symbol"])
         self.calls.append((kind, sub_kind, kw))
         return pd.DataFrame()
 
 
 class TestRepullNormalization:
-    def test_vt_passed_to_source_as_ts_code(self):
-        """接线钉：源侧必须收 ts_code（600000.SH），不是裸码也不是 vt。"""
+    def test_engine_passes_raw_vt_adapter_normalizes_to_ts_code(self):
+        """接线钉：engine 传原始 vt 形态给 fetch_supply，adapter 边界归一后源侧收 ts_code。
+        engine 零形态知识（不手调 to_source_symbol）——归一是适配层职责。"""
         from src.data_platform.schema import vt_to_ts
         ad = _RecAdapter(mapper=vt_to_ts)
+        norm_calls = []
+        orig = ad.to_source_symbol
+        def _norm(s):
+            norm_calls.append(s); return orig(s)
+        ad.to_source_symbol = _norm
         from src.data_sync.engine import _repull_symbol
         _repull_symbol(ad, "bar_minute", None, "1min", "600000.XSHG", "20260901", "20260902")
-        assert ad.calls[0][2]["symbol"] == "600000.SH"
+        assert norm_calls == ["600000.XSHG"]       # 边界归一被调用一次，入参是 vt
+        assert ad.calls[0][2]["symbol"] == "600000.SH"  # 源侧收 ts_code
 
     def test_crypto_zero_drift(self):
         """crypto 的 to_source_symbol 直通 ⇒ 原值下发（binance 自己的 pull 会 split(".")）。"""
@@ -63,6 +73,16 @@ class TestSupplyMapping:
             ad.fetch_supply("bar_minute", None, symbol="600000.SH", freq="1min",
                             start="20260901", end="20260902")
         pm.assert_called_once_with("600000.SH", "1min", "20260901 00:00:00", "20260902 23:59:59")
+
+    def test_fetch_supply_normalizes_vt_at_boundary(self):
+        """真 adapter 边界：fetch_supply 收 vt 形态 → 薄壳拿源格式（方案 A 职责落地）。"""
+        from src.data_platform.adapters.base import TushareAdapter
+        ad = TushareAdapter()
+        with patch("src.data_platform.adapters.tushare_adapter.pull_daily",
+                   return_value=pd.DataFrame()) as pd_:
+            ad.fetch_supply("bar_daily", "stock", symbol="000557.XSHE",
+                            start="20260101", end="20260105")
+        assert pd_.call_args.args[0] == "000557.SZ"  # 薄壳 pull_daily_supply 位置参数收到源格式
 
     def test_shell_keeps_full_timestamp(self):
         """已是完整时间戳（含时分秒）时不再补全——防二次拼接。"""

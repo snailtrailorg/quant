@@ -571,7 +571,13 @@ class TushareAdapter(BaseDataAdapter):
         的工厂项（tier1 逐日 7 + 全量重建 2）——使 `sync_config.provider` 对这些项生效、写入
         侧可换源（第二 adapter 实现同族 `fetch_supply` 即可，引擎零改动）。
         分派与参数按 `_SUPPLY_PULL` 声明；`params` 透传源侧窗口参数（`trade_date`/`ann_date`）。
+
+        形态归一在边界：单标的供给（`bar_daily`/`bar_minute` 薄壳）的 `symbol` 入参可为
+        内部 vt 形态或源格式，统一经 to_source_symbol 归一（幂等）——调用方零形态知识；
+        薄壳注释「symbol 已由调用方归一」在此端口兑现，engine 不再碰形态。
         """
+        if "symbol" in params:
+            params["symbol"] = self.to_source_symbol(params["symbol"])
         from src.data_platform.adapters import tushare_adapter as ta
         fn_name = _SUPPLY_PULL.get((kind, sub_kind))
         if fn_name is None:
