@@ -4421,19 +4421,18 @@ def backfill_symbol(sync_id: str, ts_code: str, start: str, end: str) -> dict:
 
     体现手动回补优先级高于增量：本地已有数据也用拉取的新值覆盖。
 
-    入参可为内部 vt 形态（600000.SHSE，完整性面板直接复制的形态）或源格式
-    （600000.SH）——统一经注册接口 `adapter.to_source_symbol` 归一（与 `_repull_symbol`
-    同款），**engine 零 tushare 专有逻辑**：各 adapter 自己决定源格式与幂等/响亮失败。
+    入参可为内部 vt 形态或源格式——形态归一是 adapter 边界职责（tushare/joinquant
+    `pull_*` 入口内部调 to_source_symbol 幂等归一），**engine 不碰形态**：调用方与编排层
+    一律传内部形态，源格式只在 adapter 边界出现。
     """
     from src.data_platform.db import save_bars_overwrite
     adapter, kind, freq, bar_type = _get_pro_api(sync_id)
     if kind is None:
         return {"status": "error", "error": f"不支持 per-symbol 回补: {sync_id}"}
-    src_sym = adapter.to_source_symbol(ts_code)
 
     # 分钟线分支：分段 stk_mins + 覆盖写
     if bar_type == "minute":
-        df, _saved = _fetch_minute_and_save(adapter, src_sym, freq, start, end, overwrite=True)
+        df, _saved = _fetch_minute_and_save(adapter, ts_code, freq, start, end, overwrite=True)
         if df is None or df.empty:
             return {"status": "empty", "pulled": 0, "saved": 0, "range": [start, end]}
         actual_first = str(df["trade_time"].min())[:10].replace("-", "")
@@ -4445,7 +4444,7 @@ def backfill_symbol(sync_id: str, ts_code: str, start: str, end: str) -> dict:
     from src.data_platform.rate_limit import rate_limit_context
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
-            df = adapter.pull_daily(src_sym, start, end, kind=kind)
+            df = adapter.pull_daily(ts_code, start, end, kind=kind)
     except Exception as e:
         return {"status": "error", "error": f"{type(e).__name__}: {str(e)[:120]}"}
 
@@ -4462,7 +4461,7 @@ def backfill_symbol(sync_id: str, ts_code: str, start: str, end: str) -> dict:
     # 拉不到因子（降级）时 COALESCE 兜底不清空（schema.py BAR_TABLE_INSERT_OVERWRITE）
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "adj_factor"):
-            fdf = adapter.pull_adj_factor(symbol=src_sym, start=start, end=end)
+            fdf = adapter.pull_adj_factor(symbol=ts_code, start=start, end=end)
         adj_map = (dict(zip(fdf["ts_code"], fdf["adj_factor"]))
                    if fdf is not None and not fdf.empty else {})
     except Exception:

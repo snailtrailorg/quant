@@ -324,7 +324,12 @@ class TushareAdapter(BaseDataAdapter):
 
     def pull_daily(self, symbol: str, start: str, end: str, adj=None, kind: str = "astock") -> pd.DataFrame:
         """per-symbol 日线。kind 路由到 daily/fund_daily/cb_daily（盲审 A-P1-2：pro_bar 默认
-        asset='E' 股票，对场内基金/转债返回空——原 _get_pro_api 按 kind 路由三条 API）。"""
+        asset='E' 股票，对场内基金/转债返回空——原 _get_pro_api 按 kind 路由三条 API）。
+
+        形态归一在边界：入参可为内部 vt 形态（完整性面板直接复制的形态）或源格式，
+        统一经注册接口 to_source_symbol 归一（幂等）——调用方零形态知识。
+        """
+        symbol = self.to_source_symbol(symbol)
         from datetime import date as _date
         pro = self.get_client()
         end = end or _date.today().strftime("%Y%m%d")
@@ -344,6 +349,7 @@ class TushareAdapter(BaseDataAdapter):
         return df
 
     def pull_minute(self, symbol: str, freq: str, start: str, end: str) -> pd.DataFrame:
+        symbol = self.to_source_symbol(symbol)  # 边界归一（幂等）——调用方零形态知识
         from datetime import date as _date
         pro = self.get_client()
         end = end or (_date.today().strftime("%Y%m%d") + " 15:00:00")
@@ -434,6 +440,7 @@ class TushareAdapter(BaseDataAdapter):
     def pull_adj_factor(self, symbol=None, trade_date=None, start=None, end=None) -> pd.DataFrame:
         """复权因子。保留 None（接口不可用）与空 df（无数据）区分——backfill_adj_factor 靠 None 判 degraded。"""
         from src.data_platform.adapters.tushare_adapter import _adj_degraded_alert
+        symbol = self.to_source_symbol(symbol) if symbol else symbol  # 边界归一（幂等）
         pro = self.get_client()
         try:
             if symbol:
