@@ -422,9 +422,11 @@ const notifyResult = (row, p, prefix) => {
   if (p.status === 'error') { ElMessage.error(t('dataManage.syncFailedMsg', { name: prefix, error: p.error || '' })); return }
   // 状态说人话：skipped=已追平（游标≥today），不再伪装成"拉取0 入库0"
   if (p.status === 'skipped') {
-    ElMessage.info(row.last_sync_date
-      ? t('dataManage.syncUpToDate', { name: prefix, date: row.last_sync_date })
-      : t('dataManage.syncUpToDateNoDate', { name: prefix }))
+    ElMessage.info(p.note
+      ? `${prefix}: ${p.note}`
+      : (row.last_sync_date
+        ? t('dataManage.syncUpToDate', { name: prefix, date: row.last_sync_date })
+        : t('dataManage.syncUpToDateNoDate', { name: prefix })))
     return
   }
   let msg = t('dataManage.syncResultMsg', { name: prefix, pulled: p.rows_pulled || 0, saved: p.rows_saved || 0 })

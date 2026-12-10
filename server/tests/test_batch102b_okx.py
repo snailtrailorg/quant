@@ -756,8 +756,8 @@ class TestMigration0137Shape:
             mod = importlib.import_module(f"migrations.versions.{p.stem}")
             revs[mod.revision] = str(mod.down_revision)
         heads = set(revs) - set(revs.values())
-        # 0214（批204 数据同步统一规划：sync_gap 策略建议列 + 修复阈值 seed）
-        assert heads == {"0214"}, f"head 不是唯一 0214：{sorted(heads)}"
+        # 0215（批204 配套：sync_gap.profile jsonb object 守卫）
+        assert heads == {"0215"}, f"head 不是唯一 0215：{sorted(heads)}"
 
     def test_expand_only_no_ddl(self):
         """expand-only：upgrade 零 DDL（阶段 4 破坏性门不拦；回滚只回代码）。"""

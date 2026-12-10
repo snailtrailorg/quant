@@ -525,8 +525,10 @@ def sync(sync_id: str, backfill_from: str | None = None,
                 _clamp_note = f" clamped=span@{r['clamped'].get('span_end') or end_date}"
                 if r.get("next_from"):
                     _clamp_note += f" next={r['next_from']}"
+            _handler_note = f" | {r['note']}" if r.get("note") else ""
             _log(sync_id, cfg["mode"], start_date, end_date, pulled, saved, duration_ms,
-                 status, _cap_note + _clamp_note, failed_dates, expected_days, actual_days)
+                 status, _cap_note + _clamp_note + _handler_note,
+                 failed_dates, expected_days, actual_days)
             # 批 108·步 3（设计 §5.3「封顶不得静默」）：`policy_discard`（主动不保留）/
             # `unreachable`（源不可达）**不是缺口** ⇒ 只记日志、不进 failed_dates（不误告警）。
             # 批 109：由「只记日志」升级为**落表终态**（幂等，读-改-写；`sync_gap` 的终态出口）。
@@ -600,7 +602,7 @@ def sync(sync_id: str, backfill_from: str | None = None,
                 _alert_sync_failure(sync_id, _advance[2] if _advance else status, failed_dates)
             # 批 171d-A：透传跳①（三跳白名单之首）——clamped/next_from 从 handler 进返回体。
             _pass = {}
-            for _k in ("clamped", "next_from"):
+            for _k in ("clamped", "next_from", "note"):
                 if r.get(_k) is not None:
                     _pass[_k] = r[_k]
             return {"status": status, "rows_pulled": pulled, "rows_saved": saved,
@@ -1058,9 +1060,21 @@ def _sync_convertible_terms(cfg: dict, end_date: str, backfill_from: str | None 
         return {"pulled": 0, "saved": 0, "start": end_date,
                 "failed_dates": [f"pull_list:{type(e).__name__}:{str(e)[:60]}"],
                 "expected_days": 1, "actual_days": 0}
+    # 轮转覆盖（修"每天固定前50、其余永不更新"）：按上次同步日距起点天数取偏移，环形选50只，
+    # ~24 天轮完全部清单。清单顺序若变不影响最终覆盖，只影响某一轮的组合。
+    offset = 0
+    _last = cfg.get("last_sync_date")
+    if _last and bonds:
+        try:
+            offset = (date.fromisoformat(str(_last)) - date(2020, 1, 1)).days % len(bonds)
+        except (ValueError, TypeError):
+            offset = 0
+    _batch_n = min(50, len(bonds or []))
+    selected = [bonds[(offset + i) % len(bonds)] for i in range(_batch_n)] if bonds else []
+
     failed: list[str] = []
     saved = 0
-    for ts_code in (bonds or [])[:50]:
+    for ts_code in selected:
         try:
             with rate_limit_context(_ds, "cb_basic"):
                 df1 = adapter.fetch_supply(kind, sub, ts_code=ts_code)   # 单只条款（纯读 df）
@@ -1082,7 +1096,8 @@ def _sync_convertible_terms(cfg: dict, end_date: str, backfill_from: str | None 
             continue
     return {"pulled": len(bonds or []), "saved": saved, "start": end_date,
             "failed_dates": failed, "expected_days": 1,
-            "actual_days": 1 if not failed else 0}
+            "actual_days": 1 if not failed else 0,
+            "note": f"清单{len(bonds or [])}只，本轮条款覆盖 {offset}~{offset + _batch_n - 1}（轮转）"}
 
 
 def _make_pool_handler(full: bool):
@@ -1104,7 +1119,10 @@ def _make_pool_handler(full: bool):
         return {"pulled": r.get("symbols", 0), "saved": r.get("saved", 0),
                 "start": end_date, "failed_dates": list(r.get("errors") or []),
                 "expected_days": None, "actual_days": None,
-                "log_status": _ROUND_LOG_STATUS.get(r.get("status"))}
+                # idle（无池标的）=正常等待态，不伪装 success 0/0（修 40 轮空转假象）
+                "log_status": (_ROUND_LOG_STATUS.get(r.get("status"))
+                               or ("skipped" if r.get("status") == "idle" else None)),
+                "note": r.get("reason") or ""}
     return _handler
 
 

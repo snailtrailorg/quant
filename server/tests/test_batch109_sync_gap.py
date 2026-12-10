@@ -93,7 +93,8 @@ def _vsync(sid: str, symbol: str = "", gaps=None, uncertain_reason=None) -> dict
 class TestTableShape:
     EXPECTED_COLS = ["id", "sync_id", "symbol", "gap_start", "gap_end", "state", "reason",
                      "pull_count", "first_seen", "last_seen", "closed_at",
-                     "hit_rounds", "last_hit_round"]   # 批 110 迁移 0141 追加（`false_rounds` 经步 4 盲审删列）
+                     "hit_rounds", "last_hit_round", "suggested_strategy", "profile"]
+    # 批 110 迁移 0141 追加 hit_rounds/last_hit_round；批204 迁移 0214 追加策略建议两列
 
     @needs_db
     def test_columns_in_order(self):
