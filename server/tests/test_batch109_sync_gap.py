@@ -384,7 +384,9 @@ class TestNoBackflowGate:
         除白名单外，**任何函数体内的 SQL 字面量**（docstring 除外）不得触 `sync_gap` 表。
         """
         allowed = {"_gap_put", "_upsert_sync_gap", "_sync_gap_sync", "_list_repullable",
-                   "_sync_gap_scope_rows"}   # 批 110：scope 级读取口（写侧的读前一步）
+                   "_sync_gap_scope_rows",
+                   # 批204 统一规划：lazy 建议落库（写侧包装，内部只调 _upsert_sync_gap + 写附加列）
+                   "record_repair_gap"}
         pat = re.compile(r"\b(FROM|INTO|UPDATE|JOIN|TABLE)\s+sync_gap\b")
         p = pathlib.Path(engine.__file__)
         tree = ast.parse(p.read_text(encoding="utf-8"))

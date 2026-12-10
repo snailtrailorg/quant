@@ -27,6 +27,20 @@ load_dotenv()
 
 logger = logging.getLogger("data_sync")
 
+
+# 统一规划 §3.1/§10.1：data_sync 启动时把 lazy read-repair 回调注册进层1端口
+# （分层反转——db 读路径只调 registry，零上层 import）。延迟 import 避免模块级循环。
+def _register_repair_hooks() -> None:
+    try:
+        from src.data_platform.repair_registry import register
+        from src.data_sync.lazy_repair import on_bars_read, on_floor_changed
+        register(on_bars_read=on_bars_read, on_floor_changed=on_floor_changed)
+    except Exception as e:  # noqa: BLE001 — 注册失败不影响同步主功能
+        logger.warning("lazy read-repair 注册失败: %s: %s", type(e).__name__, str(e)[:120])
+
+
+_register_repair_hooks()
+
 # 批 110·D：软时限异常的**窄捕获**用（per-symbol `except` 不吞它——见 `_reconcile_symbols`）。
 # celery 缺席（纯数据层单测环境）⇒ `None` ⇒ 该分支恒不通（等价于「环境无软时限」）。
 try:                                        # pragma: no cover - 环境相关
@@ -753,7 +767,8 @@ def _sync_astock_basic(cfg: dict, end_date: str, backfill_from: str | None = Non
                             provider=_provider_of(cfg))
     r["start"] = start
     if backfill_from and (_floor_clamped or _trunc):
-        r["clamped"] = {"floor": floor_s if _floor_clamped else None,
+        # 修 floor 改动场景 NameError：本函数变量是 `_floor_s`（`_sync_via_kind` 那是 floor_s）
+        r["clamped"] = {"floor": _floor_s if _floor_clamped else None,
                         "span": _trunc, "span_end": end_date}
         r["next_from"] = _next_from(end_date,
                                     [f.split(":")[0] for f in (r.get("failed_dates") or [])
@@ -2174,6 +2189,29 @@ def _upsert_sync_gap(rows) -> dict:
                            state, reason)] += 1
         conn.commit()
     return stats
+
+
+def record_repair_gap(sync_id: str, symbol: str, strategy: str, reason: str,
+                      profile: dict | None = None) -> None:
+    """lazy read-repair 的缺口建议落库（公开包装，守门：缺口层符号仅限 engine）。
+
+    写 `sync_gap` 的 open/uncertain 行 + suggested_strategy/profile（方案 §10.2，双审 P1）。
+    """
+    from datetime import date as _d
+    state = "open" if strategy != "不补" else "uncertain"
+    _upsert_sync_gap([(sync_id, symbol, _d.today(), _d.today(), state,
+                       f"lazy画像建议:{strategy} 理由:{reason}")])
+    # 附加列单独 UPDATE（不污染 _upsert_sync_gap 六元组契约）
+    try:
+        with get_conn() as conn:
+            cur = conn.cursor()
+            cur.execute(
+                "UPDATE sync_gap SET suggested_strategy=%s, profile=%s "
+                "WHERE sync_id=%s AND symbol=%s AND gap_start=%s",
+                (strategy, jsonb(profile or {}), sync_id, symbol, str(_d.today())))
+            conn.commit()
+    except Exception:  # noqa: BLE001 — 建议列写失败不影响主缺口行
+        logger.warning("sync_gap 建议列写入失败（列未迁移？）: %s", sync_id)
 
 
 def _gap_put(cur, sync_id: str, symbol: str, gap_start: str, gap_end: str,
@@ -4352,6 +4390,17 @@ def sync_symbol(sync_id: str, ts_code: str, mode: str = "auto") -> dict:
     if kind is None:
         return {"status": "error", "error": f"不支持 per-symbol 同步: {sync_id}"}
 
+    # 统一 per-symbol 锁（统一规划 §10.3）：与 lazy read-repair 共用同键，防竞态。
+    from .sync_lock import SyncLock
+    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
+        if not lock.acquired:
+            return {"status": "skipped", "reason": "该标的正在同步/回补"}
+        return _sync_symbol_locked(sync_id, ts_code, mode, adapter, kind, freq, bar_type)
+
+
+def _sync_symbol_locked(sync_id: str, ts_code: str, mode: str, adapter, kind, freq, bar_type) -> dict:
+    """sync_symbol 持锁后的实际逻辑（拆函数以包 SyncLock 上下文）。"""
+    from src.data_platform.schema import to_vt_symbol
     today = date.today().strftime("%Y%m%d")
     vt = to_vt_symbol(ts_code)
     table = _PER_SYMBOL_META[sync_id][1]
@@ -4430,6 +4479,18 @@ def backfill_symbol(sync_id: str, ts_code: str, start: str, end: str) -> dict:
     if kind is None:
         return {"status": "error", "error": f"不支持 per-symbol 回补: {sync_id}"}
 
+    # 统一 per-symbol 锁（与 sync_symbol/lazy 共用同键）
+    from .sync_lock import SyncLock
+    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
+        if not lock.acquired:
+            return {"status": "skipped", "reason": "该标的正在同步/回补"}
+        return _backfill_symbol_locked(sync_id, ts_code, start, end, adapter, kind, freq, bar_type)
+
+
+def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
+                            adapter, kind, freq, bar_type) -> dict:
+    """backfill_symbol 持锁后的实际逻辑。"""
+    from src.data_platform.db import save_bars_overwrite
     # 分钟线分支：分段 stk_mins + 覆盖写
     if bar_type == "minute":
         df, _saved = _fetch_minute_and_save(adapter, ts_code, freq, start, end, overwrite=True)
@@ -4480,16 +4541,21 @@ def delete_symbol(sync_id: str, ts_code: str) -> dict:
     meta = _PER_SYMBOL_META.get(sync_id)
     if meta is None:
         return {"status": "error", "error": f"不支持 per-symbol 删除: {sync_id}"}
-    table = meta[1]
-    vt = to_vt_symbol(ts_code)
-    with get_conn() as conn:
-        try:
-            cur = conn.execute(f'DELETE FROM {table} WHERE symbol=%s', (vt,))
-            deleted = cur.rowcount
-            conn.commit()
-        except psycopg.errors.UndefinedTable:
-            deleted = 0
-            conn.commit()
+    # 统一 per-symbol 锁（与同步/回补/lazy 互斥，删除全程持锁）
+    from .sync_lock import SyncLock
+    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
+        if not lock.acquired:
+            return {"status": "skipped", "reason": "该标的正在同步/回补"}
+        table = meta[1]
+        vt = to_vt_symbol(ts_code)
+        with get_conn() as conn:
+            try:
+                cur = conn.execute(f'DELETE FROM {table} WHERE symbol=%s', (vt,))
+                deleted = cur.rowcount
+                conn.commit()
+            except psycopg.errors.UndefinedTable:
+                deleted = 0
+                conn.commit()
     return {"status": "success", "deleted": deleted, "symbol": vt}
 
 

@@ -299,6 +299,30 @@ def _win_utc(v):
             return v
     return v
 
+
+def _lazy_repair_on_read(symbol: str, freq: str, start, end) -> None:
+    """K 线读取触发 lazy 缺口检测（统一规划 §3.1，层1 端口零上层 import）。
+    只覆盖已注册 sync_id 的标的（当前 astock_daily 1D）；形态不认识则不触发。
+    入参 start/end 为 as_utc 后的值，统一转 YYYYMMDD 给回调。
+    """
+    if freq != "1D":
+        return
+    # 市场判定用 symbology 单一真源（禁在别处新增 SSE 入站映射——test_symbology 守门）
+    from src.quant_common.symbology import to_mic
+    if to_mic(symbol) not in ("XSHG", "XSHE"):
+        return  # 非沪深标的（含裸码/加密/未知后缀）不触发
+    def _ymd(v) -> str:
+        if hasattr(v, "strftime"):
+            return v.strftime("%Y%m%d")
+        s = str(v)[:10].replace("-", "")
+        return s if len(s) == 8 and s.isdigit() else ""
+    s, e = _ymd(start), _ymd(end)
+    if not s or not e:
+        return
+    from .repair_registry import on_bars_read
+    on_bars_read("astock_daily", symbol, freq, s, e)
+
+
 def get_bars(symbol: str, freq: str, start, end, source: str | None = None) -> pd.DataFrame:
     """查询 K 线，返回 DataFrame。
 
@@ -308,6 +332,7 @@ def get_bars(symbol: str, freq: str, start, end, source: str | None = None) -> p
     """
     import pandas as pd  # 批 9：函数级（调度链不载 pandas，见文件头注释）
     start, end = _win_utc(start), _win_utc(end)
+    _lazy_repair_on_read(symbol, freq, start, end)  # 统一规划 §3.1（层1 端口，未注册 no-op）
     ensure_table(freq)
     select_sql = BAR_TABLE_SELECT.format(freq=freq)
     args: tuple = (symbol, start, end)
@@ -342,6 +367,7 @@ def get_kline_records(symbol: str, freq: str, start, end) -> list[dict]:
     批 56b 读收口：start/end as_utc（同 get_bars）。
     """
     start, end = _win_utc(start), _win_utc(end)
+    _lazy_repair_on_read(symbol, freq, start, end)  # 统一规划 §3.1（图表路径也触发）
     from .tz import as_shanghai  # ts 输出=上海业务日（批 56b 盲审 A）
     assert freq.lower() in _VALID_FREQS, f"非法 freq: {freq}"   # 对齐 save_bars 写路径标准（批10 盲审同判）
     ensure_table(freq)

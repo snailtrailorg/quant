@@ -29,6 +29,11 @@ SYSTEM_CONFIG_BOUNDS: dict[str, tuple] = {
     "alert_cpu_warn": (0, 1, True, True), "alert_cpu_crit": (0, 1, True, True),   # 批78 CPU 卡阈值（缺省 0.7/0.9 随迁移 0112 seed）
     "log_retention_days": (0, 36500, False, False), "audit_retention_days": (0, 36500, False, False),   # 0=不清理（批28-7 语义）
     "sync_max_span_days": (1, None, False, False),   # 批 171d-A：单轮跨度下界 1（0/负=语义错误）；上界不钳（2026-11-06 裁定：用户旋钮无门禁）
+    # 批204 统一规划 §10.2：修复策略阈值（写侧约束，消费侧 lazy_repair.read_threshold 回落同款）
+    "repair_sparse_max_symbols": (1, 100000, False, False),
+    "repair_cluster_min_ratio": (0, 1, False, True),   # 0~1 比例键
+    "repair_api_budget": (1, 100000, False, False),
+    "repair_cost_weight_rows": (0, 100, False, False),
     "celery_concurrency": (1, 16, False, False),
     "collect_period_disk": (30, 86400, False, False),
     "collect_period_mem": (10, 86400, False, False), "collect_period_swap": (10, 86400, False, False),
@@ -543,11 +548,12 @@ def update_system_config(key: str, body: dict = Body(...),
     if value is None:
         raise ApiError(400, "CONFIG_VALUE_INVALID", "缺 value 字段")
     with get_conn() as conn:
-        cur = conn.execute("SELECT value_type FROM system_config WHERE key=%s", (key,))
+        cur = conn.execute("SELECT value_type, value FROM system_config WHERE key=%s", (key,))
         row = cur.fetchone()
         if not row:
             raise ApiError(404, "CONFIG_KEY_NOT_FOUND", f"系统配置 {key} 不存在")
         value_type = row[0]
+        _old_floor = str(row[1]).strip() if key == "sync_floor_default" else None
         # 类型校验 + 规范化
         if value_type == "int":
             try:
@@ -616,6 +622,16 @@ def update_system_config(key: str, body: dict = Body(...),
             (str(value), payload["username"], key))
         conn.commit()
     audit_log(payload["username"], "update_system_config", key, "(password)" if value_type == "password" else str(value))
+    # 统一规划 §4.3：floor 变更触发影响评估（层1 端口，不改路由 SQL）；失败不阻断保存
+    if _old_floor is not None:
+        try:
+            import datetime as _dt
+            from src.data_platform.repair_registry import on_floor_changed
+            from src.data_platform.repair_registry import on_repair_done
+            on_floor_changed(_dt.date.fromisoformat(_old_floor), _dt.date.fromisoformat(str(value)))
+            on_repair_done()  # 清完整性缓存（floor 变化 pct 要重算）
+        except Exception:
+            pass  # fail-open：评估失败不影响配置已保存
     # 172c：配置写后 bump 版本（规格/策略缓存 ≤2s 内全进程失效）；读写失败不阻断保存
     try:
         from src.data_platform.routing import bump_config_version

@@ -87,7 +87,7 @@ const syncId = route.params.syncId
 const title = ref(syncId)
 const items = ref([])
 const total = ref(0)
-const q = ref('')
+const q = ref(String(route.query.q || ''))  // 从完整性页「修复」跳转时预填标的过滤
 const loading = ref(false)
 
 const allRunning = ref(false)

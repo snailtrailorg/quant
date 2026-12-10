@@ -15,6 +15,10 @@
       </div>
     </template>
 
+    <el-alert type="info" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
+      {{ t('dataIntegrity.repairHint') }}
+    </el-alert>
+
     <el-row :gutter="12" style="margin-bottom: var(--sp-3)">
       <el-col :span="6"><el-card><div style="color:var(--text-secondary)">{{ t('dataIntegrity.complete') }}</div><div style="font-size: var(--fs-kpi); color: var(--success)">{{ summary.complete || 0 }}</div></el-card></el-col>
       <el-col :span="6"><el-card><div style="color:var(--text-secondary)">{{ t('dataIntegrity.partial') }}</div><div style="font-size: var(--fs-kpi); color: var(--warn-fill)">{{ summary.partial || 0 }}</div></el-card></el-col>
@@ -44,6 +48,15 @@
           <StatusTag :value="row.status" />
         </template>
       </el-table-column>
+      <el-table-column v-if="freq === '1D'" prop="suggested_strategy" :label="t('dataIntegrity.suggested')" min-width="110">
+        <template #default="{ row }">{{ row.suggested_strategy || t('dataIntegrity.noSuggestion') }}</template>
+      </el-table-column>
+      <el-table-column v-if="freq === '1D'" :label="t('common.action')" width="90" fixed="right">
+        <template #default="{ row }">
+          <el-button v-if="row.status !== 'complete'" size="small" type="warning"
+                     @click="goRepair(row)">{{ t('dataIntegrity.repairBtn') }}</el-button>
+        </template>
+      </el-table-column>
     </TableShell>
   </el-card>
 </template>
@@ -53,10 +66,20 @@ import StatusTag from '../components/StatusTag.vue'
 import TableShell from '../components/TableShell.vue'
 import RefreshBtn from '../components/RefreshBtn.vue'
 import { ref, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { getDataIntegrity } from '../api'
 
 const { t } = useI18n()
+const router = useRouter()
+
+// 发现页→修复入口页：按标的形态跳到对应标的页（其已有 同步/回补 三入口）
+const goRepair = (row) => {
+  const sym = row.symbol || ''
+  const sid = sym.endsWith('.XBIN') ? 'binance_perp_daily'
+    : sym.endsWith('.XOKX') ? 'okx_perp_daily' : 'astock_daily'
+  router.push(`/data-manage/${sid}?q=${encodeURIComponent(sym)}`)
+}
 const items = ref([])
 const summary = ref({})
 const freq = ref('1D')

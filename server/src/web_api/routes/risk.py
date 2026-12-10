@@ -964,8 +964,10 @@ def data_integrity_api(freq: str = "1D",
     # integrity.py，路由零内联 SQL 铁律）。键均 vt 形态（口内归一），与下方循环变量 sym
     # 直接 get；crypto 由 expected_bars 内部跳过停牌参。
     from datetime import date as _d
-    from src.data_platform.integrity import delist_map_bulk, is_crypto, suspend_days_bulk
+    from src.data_platform.integrity import (delist_map_bulk, is_crypto, suspend_days_bulk,
+                                             repair_suggestions_bulk)
     _vt_syms = {r[0] for r in rows}
+    _suggest = repair_suggestions_bulk(_vt_syms)  # 统一规划：系统建议列（一次查询，零 N+1）
     _non_crypto = {s for s in _vt_syms if not is_crypto(s)}
     # 停牌批量窗下界＝面板行的最早 first（r[3]——列序 symbol/count/count_eff/first/last；
     # 步4 B-P0-1：误用 r[1](count) 会 int 入参被 fail-open 吞成静默全灭）
@@ -1024,7 +1026,8 @@ def data_integrity_api(freq: str = "1D",
             missing += 1
         items.append({"symbol": sym, "local_count": cnt, "first": str(first), "last": str(last),
                       "expected": expected, "pct": pct, "status": status,
-                      "suspended_days": _susp_n, "raw_expected": raw_expected})
+                      "suspended_days": _susp_n, "raw_expected": raw_expected,
+                      "suggested_strategy": _suggest.get(sym)})
     _result = {"items": items, "summary": {"total": len(items), "complete": complete,
                                         "partial": partial, "missing": missing,
                                         # 批 171j：面板级净化规模（Σ 已扣停牌日数）

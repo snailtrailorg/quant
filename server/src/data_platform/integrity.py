@@ -191,3 +191,20 @@ def expected_bars(freq: str, symbol: str, first: date, last: date,
     if suspend_days:
         n -= sum(1 for d in suspend_days if first <= d <= last)
     return max(n, 0) * bpd
+
+
+def repair_suggestions_bulk(symbols: set[str]) -> dict[str, str]:
+    """批量读取缺口修复建议（统一规划 §10.2；一次查询零 N+1，列未迁移则空字典）。"""
+    if not symbols:
+        return {}
+    try:
+        from src.data_platform.db import get_conn
+        syms = tuple(symbols)
+        ph = ",".join(["%s"] * len(syms))
+        with get_conn() as conn:
+            rows = conn.execute(
+                f"SELECT symbol, suggested_strategy FROM sync_gap "
+                f"WHERE symbol IN ({ph}) AND suggested_strategy IS NOT NULL", syms).fetchall()
+        return {r[0]: r[1] for r in rows}
+    except Exception:  # noqa: BLE001 — 列未迁移/表缺 ⇒ 不阻断面板
+        return {}

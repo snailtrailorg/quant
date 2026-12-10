@@ -40,6 +40,22 @@ from contextlib import asynccontextmanager
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    # 统一规划 §3.1/§4.3：入口层注册"修复后/floor 变更后清完整性缓存"回调（分层反转）
+    try:
+        from src.data_platform import integrity as _integ
+        from src.data_platform.repair_registry import register as _reg
+        from src.web_api.routes.risk import _AGG_CACHE as _agg
+
+        def _clear_integrity_cache():
+            _agg.clear()
+            _integ._FLOOR_CACHE = None
+
+        _reg(on_repair_done=_clear_integrity_cache)
+        # web 进程未 import engine ⇒ engine 顶层注册未执行；此处显式注册 lazy 检测/评估
+        from src.data_sync.lazy_repair import on_bars_read as _obr, on_floor_changed as _ofc
+        _reg(on_bars_read=_obr, on_floor_changed=_ofc)
+    except Exception as e:
+        logger.warning("完整性缓存失效钩子注册失败: %s", e)
     # 批33b：防漂移闸——绑定键集 ⊆ 注册表 api 键集（违例=新增 require_perm 键忘进注册表；
     # 落点在入口层 startup——verify_schema 在 data_platform 禁 import 上层，盲审 A-P1-2）
     try:

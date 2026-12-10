@@ -55,6 +55,7 @@
       <el-table-column prop="actions" :label="t('common.action')" width="140">
         <template #default="{ row }">
           <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="row.status === 'running'" :disabled="navReadonly" />
+          <IconBtn size="small" :icon="RefreshRight" :title="t('dataManage.fullRebuild')" @click="onFullRebuild(row)" v-if="hasFullRebuild(row.id)" :disabled="navReadonly" />
           <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openCron(row)" />
           <IconBtn size="small" :icon="Setting" :title="t('dataManage.manageSymbols')" @click="goSymbols(row)" v-if="isPerSymbol(row.id)" />
         </template>
@@ -219,7 +220,7 @@ import TabsShell from '../components/TabsShell.vue'   // 批166：源页签壳
 import RefreshBtn from '../components/RefreshBtn.vue'
 import IconBtn from '../components/IconBtn.vue'
 import RowFilter from '../components/RowFilter.vue'   // 批166：添加弹窗行筛选
-import { Refresh, Setting, Edit, Plus, Filter } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight, Setting, Edit, Plus, Filter } from '@element-plus/icons-vue'
 import { fmtTime } from '../utils/fmtTime'
 import { cronToModel, modelToCron, describeCron, wdName } from '../utils/cronText'   // 批170：周名 helper 单一来源（原在此复制第二份数组）
 import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
@@ -340,7 +341,12 @@ const logVisible = ref([])
 const logColOn = k => logVisible.value.includes(k)
 
 const PER_SYMBOL_IDS = ['astock_daily', 'listed_fund_daily', 'cb_daily', 'astock_minute', 'astock_minute_5min']
+// 全量重建能力＝per-symbol 族 + crypto perp（sync_all 均支持；批量侧无 per-symbol 维度不显示）
+const FULL_REBUILD_IDS = [...PER_SYMBOL_IDS, 'binance_perp_daily', 'binance_perp_hourly',
+  'binance_perp_1min', 'binance_perp_15min', 'okx_perp_daily', 'okx_perp_hourly',
+  'okx_perp_1min', 'okx_perp_15min']
 const isPerSymbol = id => PER_SYMBOL_IDS.includes(id)
+const hasFullRebuild = id => FULL_REBUILD_IDS.includes(id)
 const goSymbols = row => router.push(`/data-manage/${row.id}`)
 
 const load = async () => {
@@ -414,6 +420,13 @@ const onToggle = async (row) => {
 // 异步同步完成提示（适配轮询 progress 结果，用 failed_dates_count）
 const notifyResult = (row, p, prefix) => {
   if (p.status === 'error') { ElMessage.error(t('dataManage.syncFailedMsg', { name: prefix, error: p.error || '' })); return }
+  // 状态说人话：skipped=已追平（游标≥today），不再伪装成"拉取0 入库0"
+  if (p.status === 'skipped') {
+    ElMessage.info(row.last_sync_date
+      ? t('dataManage.syncUpToDate', { name: prefix, date: row.last_sync_date })
+      : t('dataManage.syncUpToDateNoDate', { name: prefix }))
+    return
+  }
   let msg = t('dataManage.syncResultMsg', { name: prefix, pulled: p.rows_pulled || 0, saved: p.rows_saved || 0 })
   if (p.expected_days) msg += t('dataManage.tradeDayPart', { actual: p.actual_days, expected: p.expected_days })
   if (p.failed_dates_count) msg += t('dataManage.gapPart', { n: p.failed_dates_count })
@@ -480,6 +493,22 @@ const startPoll = (row, name, task_id) => {
   }, 2000)
 }
 const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null }; _pollingActive.value = false }
+
+// 全量重建（危险操作）：确认后走 /sync/all/{sid}——逐标的从上市日重拉，不推进游标
+const onFullRebuild = async (row) => {
+  if (_pollingActive.value) return
+  try {
+    await ElMessageBox.confirm(t('dataManage.fullRebuildConfirm'), t('dataManage.fullRebuild'), {
+      confirmButtonText: t('dataManage.fullRebuild'), cancelButtonText: t('common.cancel'), type: 'warning',
+    })
+  } catch { return }
+  setRowStatus(row.id, 'running')
+  try {
+    const r = await api.post(`/sync/all/${row.id}`)
+    if (r.task_id) startPoll(row, t('dataManage.fullRebuild'), r.task_id)
+    else { ElMessage.success(t('status.submitted')); load() }
+  } catch (e) { ElMessage.error(apiErr(e, t('common.failed'))); setRowStatus(row.id, 'idle') }
+}
 
 const onTrigger = async (row) => {
   if (_pollingActive.value) return
