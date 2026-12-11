@@ -36,12 +36,9 @@ def _conn(rows=None, cal=None):
 
 @pytest.fixture(autouse=True)
 def _clear_agg_cache(monkeypatch):
-    """_AGG_CACHE 是进程级 60s 缓存——不隔离则用例互相污染（先失败后成功会读到失败体）。"""
-    risk_mod._AGG_CACHE.clear()
-    # 2026-12-09：隔离全局地板（本组用例 floor=NULL，count_eff==count(*)）
+    """缓存已改落库快照（批205）；本组只测计算链，隔离全局地板即可。"""
     monkeypatch.setattr("src.data_platform.integrity.sync_floor", lambda: None)
     yield
-    risk_mod._AGG_CACHE.clear()
 
 
 def test_failure_returns_error_field_and_logs():

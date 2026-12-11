@@ -22,7 +22,7 @@ logger = logging.getLogger("data_platform.repair_registry")
 # 回调签名：
 #   on_bars_read(sync_id, symbol, freq, start_ymd, end_ymd) -> None  （data_sync 实现）
 #   on_floor_changed(old: date|None, new: date|None) -> None          （data_sync 实现）
-#   on_repair_done() -> None   （web_api 入口层注册，清 _AGG_CACHE；分层反转）
+#   on_repair_done() -> None   （web_api 入口层注册，清地板缓存等；分层反转）
 # 本模块不持有任何业务逻辑。
 _lock = threading.RLock()
 _on_bars_read: Callable[..., None] | None = None

@@ -11,7 +11,6 @@ from ..models import RiskRuleReq
 
 logger = logging.getLogger("web_api")
 
-_AGG_CACHE: dict[str, tuple[float, dict]] = {}   # 批27-26：全表聚合 60s 缓存（键含参数——integrity:{freq}）
 
 router = APIRouter(tags=["risk"])
 
@@ -1032,21 +1031,16 @@ def _compute_integrity(freq: str) -> dict:
 # --- 批205：完整性扫描持久化 + 策略回补 UI（方案《完整性扫描持久化和策略回补UI》）---
 
 @router.get("/api/data-integrity")
-def data_integrity_api(freq: str = "1D",
+def data_integrity_api(freq: str = "1D", page: int = 1, size: int = 200,
                        payload: dict = Depends(require_perm("read"))):
-    """读完整性快照（不再打开页面自动现算）。无快照 → items 空 + scanned_at=None。"""
-    from src.data_platform.integrity_snapshot import read_all, latest_scan_time
+    """分页读完整性快照（读缓存快路径：SQL 聚合 summary，不拉全表）。无快照 → items 空。"""
+    from src.data_platform.integrity_snapshot import read_page, latest_scan_time
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
-    items = read_all(freq)
+    items, summary = read_page(freq, page, size)
     scanned_at = latest_scan_time(freq)
-    complete = sum(1 for r in items if r["status"] == "complete")
-    partial = sum(1 for r in items if r["status"] == "partial")
-    missing = sum(1 for r in items if r["status"] == "missing")
-    return {"items": items,
-            "summary": {"total": len(items), "complete": complete,
-                        "partial": partial, "missing": missing,
-                        "suspended_total": sum(r["suspended_days"] for r in items)},
+    return {"items": items, "summary": summary,
+            "page": page, "size": size,
             "scanned_at": scanned_at, "stale": (_is_stale(freq, scanned_at) if scanned_at else True)}
 
 
@@ -1138,28 +1132,15 @@ def data_integrity_repair_api(body: dict = Body(...),
     audit_log(payload["username"], "integrity_repair", f"{sid}:{symbol}:{start}~{end}")
     # 回补成功后局部刷新该标的快照（方案 §4.2：pct 立即更新，不等下次扫描）
     if r.get("status") == "success":
+        # 轻量更新：不重算 pct（_compute_integrity 全量 23s，重活不进同步请求）。
+        # 只把 gap_segments/gap_days 清 0（用户刚补的段）+ scanned_at 标记；
+        # pct 保持旧值，前端文案已说明"下次扫描更新"——诚实且秒级返回。
         from src.data_platform.integrity_freq_map import freq_of
         from src.data_platform.integrity_snapshot import upsert_one, read_all
+        from datetime import datetime, timezone
         freq = freq_of(sid) or "1D"
-        fresh = _compute_integrity(freq)
-        it = next((x for x in fresh.get("items", []) if x["symbol"] == symbol), None)
-        if it:
-            old = next((x for x in read_all(freq) if x["symbol"] == symbol), None)
-            # gap 指针必须现算（不能沿用旧值——否则补完仍显"策略回补"，审稿 A-P1）
-            from src.data_platform.integrity_snapshot import compute_gaps_bulk, get_expected_dates as _ged2
-            from src.data_platform.integrity import sync_floor
-            from datetime import datetime, timezone
-            cal = _ged2()
-            fl = sync_floor()
-            gm = compute_gaps_bulk(freq,
-                {symbol: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))},
-                expected_dates=cal, floor_date=fl.strftime("%Y%m%d") if fl else None)
-            segs = gm.get(symbol, [])
-            upsert_one({"freq": freq, "symbol": symbol,
-                        "local_count": it["local_count"], "first": it["first"], "last": it["last"],
-                        "expected": it["expected"], "suspended_days": it["suspended_days"],
-                        "pct": it["pct"], "status": it["status"],
-                        "gap_segments": len(segs), "gap_days": sum(1 for a, b in segs),
-                        "suggested_strategy": (old or {}).get("suggested_strategy"),
+        old = next((x for x in read_all(freq) if x["symbol"] == symbol), None)
+        if old:
+            upsert_one({**old, "gap_segments": 0, "gap_days": 0,
                         "scanned_at": datetime.now(timezone.utc).isoformat()})
     return r

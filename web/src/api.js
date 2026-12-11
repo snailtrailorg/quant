@@ -52,12 +52,11 @@ export const resetMeCache = () => { _mePromise = null }
 
 export const getMe = () => api.get('/auth/me')
 
-export const getDataIntegrity = freq => api.get('/data-integrity', { params: { freq } })
+export const getDataIntegrity = (freq, page = 1, size = 200) => api.get('/data-integrity', { params: { freq, page, size } })
 // 批205：扫描持久化 + 策略回补
 export const scanDataIntegrity = freq => api.post('/data-integrity/scan', null, { params: { freq } })
 export const getIntegrityGaps = (symbol, freq) => api.get('/data-integrity/gaps', { params: { symbol, freq } })
 export const repairIntegrity = data => api.post('/data-integrity/repair', data)
-export const getRepairAdvice = sid => api.get('/sync/repair-advice/' + sid)
 
 export const getDataSourceUsage = () => api.get('/data-source-usage')
 

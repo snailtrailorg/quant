@@ -2209,49 +2209,6 @@ def _upsert_sync_gap(rows) -> dict:
     return stats
 
 
-def refresh_integrity_gap_view(freq: str, first_last: dict[str, tuple[str, str]],
-                               expected_dates: list[str] | None = None,
-                               floor_date: str | None = None) -> tuple[dict, dict]:
-    """完整性扫描后刷新缺口派生视图（层3 包装，守门缺口符号仅限本文件）。
-
-    `first_last`＝{symbol:(first,last)}；批量现算缺口段后按 sync_id 分组调视图式重同步。
-    sync_id 归类：后缀 XBIN/XOKX→crypto 日档；其余→astock_daily（可转债/基金共板，
-    gap 段的 symbol 精确、sid 归类宽松——策略建议按 symbol 查不按 sid）。
-    """
-    from src.data_platform.integrity_snapshot import compute_gaps_bulk
-    gaps_map = compute_gaps_bulk(freq, first_last, expected_dates=expected_dates, floor_date=floor_date)
-    # sid 归类按 SM category 真源（一次批量查，零 N+1）——后缀猜测会把转债/基金记到 astock 下
-    from src.data_platform.db import get_conn as _gc
-    cat_map: dict[str, str] = {}
-    with _gc() as _c:
-        rows = _c.execute(
-            "SELECT vt_symbol, category FROM security_master WHERE vt_symbol = ANY(%s)",
-            (list(first_last),)).fetchall()
-    cat_map = {r[0]: r[1] for r in rows}
-    _SID_BY_CAT = {"stock": "astock_daily", "convertible": "cb_daily",
-                   "listed_fund": "listed_fund_daily", "fund": "listed_fund_daily",
-                   "reits": "listed_fund_daily"}
-    grouped: dict[str, list[str]] = {}
-    for sym in first_last:
-        if sym.endswith(".XBIN"):
-            sid = "binance_perp_daily"
-        elif sym.endswith(".XOKX"):
-            sid = "okx_perp_daily"
-        elif freq == "1D":
-            sid = _SID_BY_CAT.get(cat_map.get(sym, ""), "astock_daily")
-        else:
-            sid = "astock_minute"
-        grouped.setdefault(sid, []).append(sym)
-    stats = {}
-    for sid, syms in grouped.items():
-        # 所有 symbols 都要进 gaps_map（无缺口=空列表）——否则已补齐的旧 open 不会被 closed
-        gm = {s: gaps_map.get(s, []) for s in syms}
-        stats[sid] = _sync_gap_sync(sid, symbols=syms,
-                                    win_map={s: (first_last[s][0], first_last[s][1]) for s in syms},
-                                    gaps_map=gm)
-    return stats, gaps_map
-
-
 def record_repair_gap(sync_id: str, symbol: str, strategy: str, reason: str,
                       profile: dict | None = None) -> None:
     """lazy read-repair 的缺口建议落库（公开包装，守门：缺口层符号仅限 engine）。

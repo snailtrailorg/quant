@@ -63,6 +63,34 @@ def read_all(freq: str) -> list[dict]:
              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
 
 
+def read_page(freq: str, page: int = 1, size: int = 200) -> tuple[list[dict], dict]:
+    """分页读快照 + SQL 聚合 summary（读缓存快路径：不拉全表到 Python）。"""
+    page = max(1, int(page))
+    size = min(1000, max(1, int(size)))
+    off = (page - 1) * size
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT symbol, local_count, first, last, expected, suspended_days, pct, status, "
+            "gap_segments, gap_days, suggested_strategy, scanned_at "
+            "FROM integrity_snapshot WHERE freq=%s ORDER BY symbol LIMIT %s OFFSET %s",
+            (freq, size, off)).fetchall()
+        agg = conn.execute(
+            "SELECT count(*), count(*) FILTER (WHERE status='complete'), "
+            "count(*) FILTER (WHERE status='partial'), "
+            "count(*) FILTER (WHERE status='missing'), "
+            "coalesce(sum(suspended_days),0) FROM integrity_snapshot WHERE freq=%s",
+            (freq,)).fetchone()
+    items = [{"symbol": r[0], "local_count": r[1], "first": str(r[2]) if r[2] else None,
+              "last": str(r[3]) if r[3] else None, "expected": r[4],
+              "suspended_days": r[5], "pct": float(r[6]), "status": r[7],
+              "gap_segments": r[8], "gap_days": r[9], "suggested_strategy": r[10],
+              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
+    summary = {"total": agg[0] if agg else 0, "complete": agg[1] if agg else 0,
+               "partial": agg[2] if agg else 0, "missing": agg[3] if agg else 0,
+               "suspended_total": agg[4] if agg else 0}
+    return items, summary
+
+
 def latest_scan_time(freq: str) -> str | None:
     with get_conn() as conn:
         r = conn.execute("SELECT max(scanned_at) FROM integrity_snapshot WHERE freq=%s",

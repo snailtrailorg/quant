@@ -44,10 +44,7 @@ async def _lifespan(app: FastAPI):
     try:
         from src.data_platform import integrity as _integ
         from src.data_platform.repair_registry import register as _reg
-        from src.web_api.routes.risk import _AGG_CACHE as _agg
-
         def _clear_integrity_cache():
-            _agg.clear()
             _integ._FLOOR_CACHE = None
 
         _reg(on_repair_done=_clear_integrity_cache)

@@ -7,7 +7,7 @@
           <span v-if="scannedAt" :style="{ color: stale ? 'var(--warn-fill)' : 'var(--text-secondary)', fontSize: 'var(--fs-sm)' }">
             {{ t('dataIntegrity.lastScan') }}: {{ scannedAt }} · {{ stale ? t('dataIntegrity.stale') : t('dataIntegrity.fresh') }}
           </span>
-          <el-radio-group v-model="freq" @change="load">
+          <el-radio-group v-model="freq" @change="onFreqChange">
             <el-radio-button value="1D">{{ t('dataIntegrity.daily') }}</el-radio-button>
             <el-radio-button value="1min">{{ t('dataIntegrity.min1') }}</el-radio-button>
             <el-radio-button value="5min">{{ t('dataIntegrity.min5') }}</el-radio-button>
@@ -67,6 +67,9 @@
           </template>
         </el-table-column>
       </TableShell>
+      <el-pagination v-if="summary.total > pageSize" style="margin-top: var(--sp-3); justify-content: flex-end"
+                     layout="total, prev, pager, next" :total="summary.total" :page-size="pageSize"
+                     v-model:current-page="page" @current-change="onPageChange" />
     </template>
 
     <!-- 就地回补弹窗（不跳页） -->
@@ -129,6 +132,8 @@ const navReadonly = inject('navReadonly', ref(false))
 const items = ref([])
 const summary = ref({})
 const freq = ref('1D')
+const page = ref(1)
+const pageSize = 200
 const loading = ref(false)
 const scanning = ref(false)
 const scannedAt = ref(null)
@@ -145,15 +150,23 @@ const load = async () => {
   loading.value = true
   loadFailed.value = false
   try {
-    const r = await getDataIntegrity(freq.value)
+    const r = await getDataIntegrity(freq.value, page.value, pageSize)
     if (r.error) { loadFailed.value = true; items.value = []; summary.value = {}; return }
     items.value = r.items || []
     summary.value = r.summary || {}
+    lastLoadedPage.value = page.value
     scannedAt.value = r.scanned_at || null
     stale.value = !!r.stale
   } catch { loadFailed.value = true }
   finally { loading.value = false }
 }
+
+// 切 freq 重置到第 1 页（不同 freq 快照独立）
+const onFreqChange = () => { page.value = 1; lastLoadedPage.value = 1; load() }
+
+// 分页初值挂载会触发一次 current-change——用 lastLoadedPage 守卫跳过非用户翻页
+const lastLoadedPage = ref(1)
+const onPageChange = (p) => { if (p === lastLoadedPage.value) return; lastLoadedPage.value = p; load() }
 
 const onScan = async () => {
   scanning.value = true
@@ -161,6 +174,7 @@ const onScan = async () => {
     const r = await scanDataIntegrity(freq.value)
     if (r.status === 'success') {
       ElMessage.success(t('dataIntegrity.scanDone', { n: r.count }))
+      page.value = 1
       await load()
     } else if (r.status === 'skipped') {
       ElMessage.warning(r.reason || t('dataIntegrity.scanning'))

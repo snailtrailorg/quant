@@ -132,7 +132,6 @@ class TestPanelPurifyColumns:
         monkeypatch.setattr(integ, "suspend_days_bulk", lambda f, l, s: susp)
         monkeypatch.setattr(integ, "delist_map_bulk", lambda: {})
         monkeypatch.setattr(integ, "sync_floor", lambda: None)  # 2026-12-09：隔离全局地板
-        risk._AGG_CACHE.clear()
         return risk._compute_integrity(freq="1D")
 
     def test_purified_symbol_columns(self, monkeypatch):

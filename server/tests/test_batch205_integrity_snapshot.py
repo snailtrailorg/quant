@@ -106,10 +106,11 @@ class TestManualTrigger:
         """GET 只读快照，不调计算链（手动触发纪律）。"""
         from src.web_api.routes import risk
         with patch.object(risk, "_compute_integrity") as compute, \
-             patch("src.data_platform.integrity_snapshot.read_all", return_value=[]), \
+             patch("src.data_platform.integrity_snapshot.read_page", return_value=([], {"total": 0})) as rp, \
              patch("src.data_platform.integrity_snapshot.latest_scan_time", return_value=None):
             out = risk.data_integrity_api(freq="1D", payload={"username": "t"})
         compute.assert_not_called()
+        rp.assert_called_once_with("1D", 1, 200)  # 分页读缓存
         assert out["scanned_at"] is None
         assert out["items"] == []
 
@@ -144,18 +145,6 @@ class TestGapCalendarAlignment:
                                     floor_date="20260101")
         # 地板日当天(20260101)算缺口；地板前(20200101/0102)不算——口径与 pct 一致
         assert out == {"000001.XSHE": [("20260101", "20260101")]}
-
-    def test_all_symbols_key_even_no_gap_for_closed(self):
-        """审稿 P1：refresh_integrity_gap_view 应给所有 symbols 键（无缺口=空列表→closed）。"""
-        import src.data_sync.engine as eng
-        conn = MagicMock()
-        conn.execute.return_value.fetchall.return_value = []
-        with patch.object(eng, "get_conn", lambda: _Cm(conn)), \
-             patch.object(eng, "_sync_gap_sync") as sgs:
-            stats, gaps = eng.refresh_integrity_gap_view("1D", {"A": ("20260101", "20260102")})
-        kw = sgs.call_args.kwargs
-        assert "A" in kw["gaps_map"] and kw["gaps_map"]["A"] == []
-
 
 class TestYmdNormalization:
     def test_date_object_first_last_no_crash(self):
