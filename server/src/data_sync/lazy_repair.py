@@ -191,7 +191,36 @@ def _record_gap(sync_id: str, vt: str, plan, profile: GapProfile) -> None:
 
 
 def on_floor_changed(old: date | None, new: date | None) -> None:
-    """floor 变更：评估新增缺口段（仅出建议，不自动执行；详方案 §4.3）。"""
-    if old is None or new is None or new >= old:
-        return  # 改大/无变化：无新增缺口（open→policy_discard 由单独逻辑处理）
-    logger.info("floor 改小 %s→%s：应跑影响评估（按日批量建议），本批只记录", old, new)
+    """floor 变更触发（方案 §4.3，用户裁定：改小即回补、改大转终态）。
+
+    本函数**只提交 Celery 任务**（毫秒级，不阻塞 HTTP）——真源现算/范围/限频/分段
+    全在后台任务链里；重活不进同步请求（2026-12-11 三次 500 教训）。
+    """
+    if old is None or new is None:
+        return
+    try:
+        from src.scheduler.tasks import floor_reconcile_step, floor_reconcile_discard
+        if new < old:
+            # 改小＝用户授权回补；起点传新 floor，engine 四地板夹断兜底（夹到哪补哪）
+            origin = new.strftime("%Y%m%d")
+            floor_reconcile_step.delay(_first_floor_sid(), origin, 0, origin)
+            logger.info("floor 改小 %s→%s：已提交按日批回补链（起点 %s）", old, new, origin)
+        elif new > old:
+            floor_reconcile_discard.delay(new.isoformat())
+            logger.info("floor 改大 %s→%s：已提交地板前 open→policy_discard", old, new)
+    except Exception as e:  # noqa: BLE001 — 提交失败不阻断配置保存（fail-open）
+        logger.warning("floor 回补任务提交失败: %s: %s", type(e).__name__, str(e)[:120])
+
+
+def _first_floor_sid() -> str:
+    """任务链首个 sid（动态读，避免与 tasks._floor_reconcile_sids 两真源——任务内会重读全表校正）。"""
+    from src.data_platform.integrity_freq_map import SYNC_ID_TO_FREQ
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id FROM sync_config WHERE enabled AND supports_backfill ORDER BY id").fetchall()
+    for r in rows:
+        if SYNC_ID_TO_FREQ.get(r[0]):
+            return r[0]
+    return "astock_daily"
+

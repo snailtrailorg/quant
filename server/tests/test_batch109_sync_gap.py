@@ -387,7 +387,9 @@ class TestNoBackflowGate:
         allowed = {"_gap_put", "_upsert_sync_gap", "_sync_gap_sync", "_list_repullable",
                    "_sync_gap_scope_rows",
                    # 批204 统一规划：lazy 建议落库（写侧包装，内部只调 _upsert_sync_gap + 写附加列）
-                   "record_repair_gap"}
+                   "record_repair_gap",
+                   # 批206：floor 改大时地板前 open→policy_discard（写侧包装）
+                   "mark_floor_discard"}
         pat = re.compile(r"\b(FROM|INTO|UPDATE|JOIN|TABLE)\s+sync_gap\b")
         p = pathlib.Path(engine.__file__)
         tree = ast.parse(p.read_text(encoding="utf-8"))

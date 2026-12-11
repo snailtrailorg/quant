@@ -105,7 +105,15 @@ const openEdit = (row) => {
   editing.value = { ...row, editValue }
   editDlg.value = true
 }
+// 原始编辑值（floor 告知用；percent 键不适用）
+const outValRaw = () => editing.value.bounds?.percent ? fromPct(editing.value.editValue) : editing.value.editValue
+
 const save = async () => {
+  // floor 改小 = 用户授权历史回补——弹窗告知（非审批）：让用户知道"改小会触发回补、可能耗时数十分钟"
+  if (editing.value.key === 'sync_floor_default' && String(outValRaw()) < String(editing.value.value || '')) {
+    // 告知而非审批：不阻断保存（改小本身即授权），用非阻塞消息条说明会触发回补
+    ElMessage({ message: t('systemConfig.floorShrinkNotice'), type: 'info', duration: 8000, showClose: true })
+  }
   saving.value = true
   try {
     const outVal = editing.value.bounds?.percent ? fromPct(editing.value.editValue) : editing.value.editValue   // 批45：91→0.91

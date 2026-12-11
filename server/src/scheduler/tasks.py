@@ -3030,3 +3030,94 @@ def strategy_schedule_scan(self):
         except Exception as e:  # noqa: BLE001
             logger.warning("strategy_schedule_scan 行 %s 跳过: %s", sid, e)
     return {"fired": fired, "n": len(fired)}
+
+
+# --- floor 改小触发的历史回补（方案 §4.3；用户裁定：改小即回补、按真实缺口、复用整批引擎）---
+# 不做"影响评估+用户确认"——改小 floor 本身就是"我要这段数据"的授权。
+# 真源由 engine.daily_batch 逐日 upsert 决定（已有值覆盖成相同值、缺的补上），
+# 段边界由 max_span_days(366) 夹断，下一段由 engine 的 next_from 驱动，限频走 rate_limit_context。
+def _floor_reconcile_sids() -> list[str]:
+    """受 floor 影响且支持 backfill 的 sid（freq 映射非 None + supports_backfill，单源动态读）。"""
+    from src.data_platform.integrity_freq_map import SYNC_ID_TO_FREQ
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id FROM sync_config WHERE enabled AND supports_backfill ORDER BY id").fetchall()
+    sids = [r[0] for r in rows if SYNC_ID_TO_FREQ.get(r[0])]
+    return sids
+
+
+@app.task(name="src.scheduler.tasks.floor_reconcile_step",
+          bind=True, soft_time_limit=3600, time_limit=4200)
+def floor_reconcile_step(self, sid: str, from_ymd: str, sid_index: int = 0,
+                         origin_floor: str | None = None, skip_sids: str = ""):
+    """一段（≤max_span_days）**按真实缺口**回补；完成后排下一段/下一个 sid——**全链串行**。
+
+    真实缺口 = 真源日历(trade_cal) − 本地已有日期(`_local_dates`)，**不按 old~new 时间差**
+    （用户裁定：改大再改小范围不确定）。只补缺失段，已有数据的日子白拉直接省掉。
+    """
+    from src.data_sync.engine import (sync, _local_dates, _trade_dates_in_range)
+    from datetime import date
+    sids = _floor_reconcile_sids()
+    if not sids or sid not in sids:
+        return {"status": "skipped", "reason": "无受 floor 影响的同步项"}
+    today = date.today().strftime("%Y%m%d")
+    # 真源现算缺失段（零 API；重活在 Celery 后台，不进 HTTP）
+    from src.data_sync.engine import _PER_SYMBOL_META
+    table = _PER_SYMBOL_META.get(sid, (None, "bar_1D"))[1]
+    expected = _trade_dates_in_range(from_ymd, today) or []
+    have = _local_dates(table, "to_char(ts AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD')") or set()
+    missing = sorted(d for d in expected if d not in have and d >= from_ymd)
+    if not missing:
+        return _floor_next_sid(sids, sid, sid_index, origin_floor, today, floor_reconcile_step,
+                               prior={"status": "no_gap", "sid": sid})
+    # 第一段缺口（本轮只补一段，段大小由 max_span_days 在 sync 内再夹）
+    seg_start, seg_end = missing[0], missing[0]
+    for d in missing[1:]:
+        from datetime import datetime, timedelta
+        if (datetime.strptime(d, "%Y%m%d") - datetime.strptime(seg_end, "%Y%m%d")).days > 5:
+            break  # 连续段边界（>5自然日断档视为新段；节假日最多连休5天）
+        seg_end = d
+    try:
+        result = sync(sid, backfill_from=seg_start, backfill_until=seg_end)
+    except Exception as e:  # noqa: BLE001 — 单段失败留痕，不阻断后续 sid
+        logger.exception("floor 回补 %s 段 %s~%s 失败", sid, seg_start, seg_end)
+        return {"status": "error", "sid": sid, "error": f"{type(e).__name__}: {str(e)[:120]}"}
+    if result.get("status") == "error":
+        return {"status": "error", "sid": sid, "error": result.get("error")}
+    if result.get("status") == "skipped":
+        # 撞锁/禁用等 skip ⇒ 重排本段（不丢链）；最多重试 20 次防死循环
+        retries = int(skip_sids or 0) + 1
+        if retries <= 20:
+            floor_reconcile_step.delay(sid, from_ymd, sid_index, origin_floor, str(retries))
+            return {"status": "retry", "sid": sid, "attempt": retries,
+                    "reason": result.get("reason")}
+        return {"status": "error", "sid": sid, "error": "连续 skip 20 次，放弃"}
+    # 本段完成 ⇒ 下一段（同 sid，从 seg_end+1 续）；剩余 missing 为空 ⇒ 下一个 sid
+    next_from = (datetime.strptime(seg_end, "%Y%m%d") + timedelta(days=1)).strftime("%Y%m%d")
+    remain = [d for d in missing if d > seg_end]
+    if remain:
+        floor_reconcile_step.delay(sid, seg_start, sid_index, origin_floor, skip_sids)
+        return {"status": "continued", "sid": sid, "next_from": next_from,
+                "remaining_segments_days": len(remain)}
+    return _floor_next_sid(sids, sid, sid_index, origin_floor, today, floor_reconcile_step,
+                           prior={"status": "done", "sid": sid,
+                                  "pulled": result.get("rows_pulled", 0),
+                                  "saved": result.get("rows_saved", 0)})
+
+
+def _floor_next_sid(sids, sid, sid_index, origin_floor, today, task, prior):
+    """当前 sid 无剩余段 ⇒ 排下一个 sid（串行，全链一个任务跑完再排下个）。"""
+    next_i = sid_index + 1
+    if next_i < len(sids):
+        origin = origin_floor or today
+        task.delay(sids[next_i], origin, next_i, origin)
+        return {**prior, "next_sid": sids[next_i]}
+    return prior
+
+
+@app.task(name="src.scheduler.tasks.floor_reconcile_discard", bind=True)
+def floor_reconcile_discard(self, new_floor_iso: str):
+    """floor 改大：地板前的 open 缺口行转 policy_discard 终态（避免永远显示假缺口）。"""
+    from src.data_sync.engine import mark_floor_discard
+    n = mark_floor_discard(new_floor_iso)
+    return {"status": "success", "discarded": n}

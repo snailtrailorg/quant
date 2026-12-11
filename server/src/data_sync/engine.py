@@ -424,12 +424,15 @@ def _trade_dates_in_range(start_ts: str, end_ts: str) -> list[str] | None:
 # --- 同步调度入口 ---
 
 def sync(sync_id: str, backfill_from: str | None = None,
-         progress_cb: Callable | None = None) -> dict:
+         progress_cb: Callable | None = None,
+         backfill_until: str | None = None) -> dict:
     """执行同步任务。
 
     Args:
         sync_id: 同步配置 ID
         backfill_from: 回补起始日期 YYYYMMDD。有值时回补历史，不推进 last_sync_date 游标。
+        backfill_until: 回补终点 YYYYMMDD（可选）——限定只补 [from, until]，用于 floor 改小
+            按真实缺口段精确回补；None=到 today（零漂移，既有行为不变）。
 
     Returns: {status, rows_pulled, rows_saved, duration_ms, failed_dates, expected_days, actual_days}
     """
@@ -449,6 +452,13 @@ def sync(sync_id: str, backfill_from: str | None = None,
         _mark_running(sync_id, True)
         t0 = time.time()
         end_date = date.today().strftime("%Y%m%d")
+        if backfill_until and backfill_from:
+            # 精确段回补：终点取 min(传入终点, today)；段起点>终点则空操作
+            end_date = min(end_date, str(backfill_until)[:10].replace("-", ""))
+            if end_date < str(backfill_from)[:10].replace("-", ""):
+                _mark_running(sync_id, False)
+                return {"status": "skipped", "reason": "回补段起点晚于终点",
+                        "rows_pulled": 0, "rows_saved": 0}
 
         try:
             handler = _sync_via_kind if sync_id in _VIA_KIND_IDS else _HANDLERS.get(sync_id)
@@ -2207,6 +2217,22 @@ def _upsert_sync_gap(rows) -> dict:
                            state, reason)] += 1
         conn.commit()
     return stats
+
+
+def mark_floor_discard(new_floor_iso: str) -> int:
+    """floor 改大：把地板前(<new_floor)的 open 缺口行转 policy_discard 终态。
+
+    守门：缺口层写侧符号仅限本文件；UPDATE 按 gap_start 锚点（迁移0140 不变量）。
+    """
+    from datetime import date as _d
+    nf = _d.fromisoformat(new_floor_iso).strftime("%Y%m%d")
+    with get_conn() as conn:
+        cur = conn.execute(
+            "UPDATE sync_gap SET state='policy_discard', reason='floor 改大：地板前主动不保留', "
+            "closed_at=now() WHERE state='open' AND gap_start < %s", (nf,))
+        n = cur.rowcount
+        conn.commit()
+    return n
 
 
 def record_repair_gap(sync_id: str, symbol: str, strategy: str, reason: str,
