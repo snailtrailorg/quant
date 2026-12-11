@@ -1086,7 +1086,7 @@ def scan_integrity_api(freq: str = "1D",
         # 现算缺口段（一次批量 SQL + 内存差，零 N+1）→ 刷新派生视图 → 快照指针取自现算。
         # 根治冷门 symbol 的 gap_segments=0 假象：不再依赖 lazy 是否检测过该标的。
         from src.data_sync.engine import refresh_integrity_gap_view
-        first_last = {it["symbol"]: (it["first"].replace("-", ""), it["last"].replace("-", ""))
+        first_last = {it["symbol"]: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))
                       for it in result["items"] if it.get("first") and it.get("last")}
         # 真源日历一次取（A股=trade_cal 开市日；crypto 由 compute_gaps_bulk 兜底自然日口径），
         # floor 用完整性同款（地板前主动不保留不算缺口）——口径与 pct 严格一致。
@@ -1128,7 +1128,7 @@ def data_integrity_gaps_api(freq: str = "1D", symbol: str = "",
     cal = _ged()
     fl = sync_floor()
     gaps_map = compute_gaps_bulk(freq,
-        {symbol: (row["first"].replace("-", ""), row["last"].replace("-", ""))},
+        {symbol: (str(row["first"])[:10].replace("-", ""), str(row["last"])[:10].replace("-", ""))},
         expected_dates=cal, floor_date=fl.strftime("%Y%m%d") if fl else None)
     segs = gaps_map.get(symbol, [])
     return {"gaps": [{"start": s, "end": e} for s, e in segs]}
@@ -1161,7 +1161,7 @@ def data_integrity_repair_api(body: dict = Body(...),
             cal = _ged2()
             fl = sync_floor()
             gm = compute_gaps_bulk(freq,
-                {symbol: (it["first"].replace("-", ""), it["last"].replace("-", ""))},
+                {symbol: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))},
                 expected_dates=cal, floor_date=fl.strftime("%Y%m%d") if fl else None)
             segs = gm.get(symbol, [])
             upsert_one({"freq": freq, "symbol": symbol,

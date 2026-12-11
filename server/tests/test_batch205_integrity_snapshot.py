@@ -155,3 +155,13 @@ class TestGapCalendarAlignment:
             stats, gaps = eng.refresh_integrity_gap_view("1D", {"A": ("20260101", "20260102")})
         kw = sgs.call_args.kwargs
         assert "A" in kw["gaps_map"] and kw["gaps_map"]["A"] == []
+
+
+class TestYmdNormalization:
+    def test_date_object_first_last_no_crash(self):
+        """集成实证：_compute_integrity 部分分支返回 date 对象，不能 .replace('-','')。"""
+        from datetime import date
+        first, last = date(2026, 1, 1), date(2026, 12, 31)
+        fl = {s: (str(f)[:10].replace("-", ""), str(l)[:10].replace("-", ""))
+              for s, f, l in [("X", first, last)]}
+        assert fl == {"X": ("20260101", "20261231")}

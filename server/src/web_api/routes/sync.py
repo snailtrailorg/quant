@@ -527,7 +527,7 @@ def repair_advice_api(sid: str,
     _cal = get_expected_dates()
     _fl = sync_floor()
     floor_s = _fl.strftime("%Y%m%d") if _fl else None
-    first_last = {it["symbol"]: (it["first"].replace("-", ""), it["last"].replace("-", ""))
+    first_last = {it["symbol"]: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))
                   for it in result["items"] if it.get("first") and it.get("last")}
     gaps_map = compute_gaps_bulk(freq, first_last, expected_dates=_cal, floor_date=floor_s)
     gaps: list[RawGap] = []
