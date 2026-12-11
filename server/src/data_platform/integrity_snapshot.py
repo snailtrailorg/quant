@@ -136,10 +136,15 @@ def compute_gaps_bulk(freq: str, first_last: dict[str, tuple[str, str]],
     out: dict[str, list[tuple[str, str]]] = {}
     if not first_last:
         return out
-    with get_conn() as conn:
+    # prod 大表全表聚合：必须 heavy read 连接（放宽 web 10s statement_timeout）——
+    # 否则 QueryCanceled（2026-12-11 端到端实证）。同 _compute_integrity 的读侧纪律。
+    from src.data_platform.db import get_conn_for_heavy_read
+    with get_conn_for_heavy_read() as conn:
+        # 限定 symbol 范围（走 (symbol,ts) 索引）——禁全表 GROUP BY（prod 1800万行 18s+）
         rows = conn.execute(
             f"SELECT symbol, to_char(ts AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD') "
-            f"FROM {table} GROUP BY symbol, 2 ORDER BY symbol, 2").fetchall()
+            f"FROM {table} WHERE symbol = ANY(%s) GROUP BY symbol, 2 ORDER BY symbol, 2",
+            (list(first_last),)).fetchall()
         if expected_dates is None:
             # crypto 24/7 兜底：自然日口径（调用方应显式传真源日历；此处仅保底）
             ed = [r[0] for r in conn.execute(

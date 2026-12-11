@@ -128,7 +128,7 @@ class TestGapCalendarAlignment:
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = [
             ("600000.XSHG", "20260102"), ("600000.XSHG", "20260105")]
-        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _Cm(conn)):
+        with patch("src.data_platform.db.get_conn_for_heavy_read", lambda: _Cm(conn)):
             # expected 只有 0102/0105（交易日），0103-0104 周末不在内
             out = compute_gaps_bulk("1D", {"600000.XSHG": ("20260102", "20260105")},
                                     expected_dates=["20260102", "20260105"])
@@ -138,7 +138,7 @@ class TestGapCalendarAlignment:
         from src.data_platform.integrity_snapshot import compute_gaps_bulk
         conn = MagicMock()
         conn.execute.return_value.fetchall.return_value = []
-        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _Cm(conn)):
+        with patch("src.data_platform.db.get_conn_for_heavy_read", lambda: _Cm(conn)):
             out = compute_gaps_bulk("1D", {"000001.XSHE": ("20200101", "20260101")},
                                     expected_dates=["20200101", "20200102", "20260101"],
                                     floor_date="20260101")
@@ -165,3 +165,16 @@ class TestYmdNormalization:
         fl = {s: (str(f)[:10].replace("-", ""), str(l)[:10].replace("-", ""))
               for s, f, l in [("X", first, last)]}
         assert fl == {"X": ("20260101", "20261231")}
+
+
+class TestNoFullTableScan:
+    def test_gap_query_scoped_to_symbols(self):
+        """端到端教训：全表 GROUP BY bar_1D 在 prod 1800万行 18s+ → 必须 WHERE symbol=ANY。"""
+        from src.data_platform import integrity_snapshot as snap
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = []
+        with patch("src.data_platform.db.get_conn_for_heavy_read", lambda: _Cm(conn)):
+            snap.compute_gaps_bulk("1D", {"000001.XSHE": ("20260101", "20260102")},
+                                   expected_dates=["20260101", "20260102"])
+        sql = str(conn.execute.call_args.args[0])
+        assert "WHERE symbol = ANY(%s)" in sql, "缺口查询必须限定 symbol 范围（禁全表扫描）"
