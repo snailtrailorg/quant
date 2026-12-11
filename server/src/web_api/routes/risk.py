@@ -1083,29 +1083,20 @@ def scan_integrity_api(freq: str = "1D",
         result = _compute_integrity(freq)
         if result.get("error"):
             return result
-        # 现算缺口段（一次批量 SQL + 内存差，零 N+1）→ 刷新派生视图 → 快照指针取自现算。
-        # 根治冷门 symbol 的 gap_segments=0 假象：不再依赖 lazy 是否检测过该标的。
-        from src.data_sync.engine import refresh_integrity_gap_view
-        first_last = {it["symbol"]: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))
-                      for it in result["items"] if it.get("first") and it.get("last")}
-        # 真源日历一次取（A股=trade_cal 开市日；crypto 由 compute_gaps_bulk 兜底自然日口径），
-        # floor 用完整性同款（地板前主动不保留不算缺口）——口径与 pct 严格一致。
-        from src.data_platform.integrity import sync_floor
-        from src.data_platform.integrity_snapshot import get_expected_dates as _ged
-        _expected = _ged()
-        _floor_date = sync_floor().strftime("%Y%m%d") if sync_floor() else None
-        _stats, gaps_now = refresh_integrity_gap_view(freq, first_last,
-                                                       expected_dates=_expected, floor_date=_floor_date)
+        # 显隐粒度只需"有没有洞"：gap_segments 从 pct 推导（pct<100 ⇒ 至少1段），
+        # gap_days 用 expected−local_count 近似。精确缺口段在用户点"修复"时由
+        # GET /data-integrity/gaps 按单标的现算（0.01s）——扫 11046 标的的重活不进 HTTP 请求
+        # （2026-12-11 三次端到端 500：批量缺口 SQL 在 prod 1800万行必超时）。
         now_str = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
         rows = []
         for it in result["items"]:
-            segs = gaps_now.get(it["symbol"], [])
+            has_gap = float(it["pct"]) < 100
             rows.append({"freq": freq, "symbol": it["symbol"],
                          "local_count": it["local_count"], "first": it["first"], "last": it["last"],
                          "expected": it["expected"], "suspended_days": it["suspended_days"],
                          "pct": it["pct"], "status": it["status"],
-                         "gap_segments": len(segs),
-                         "gap_days": sum(1 for s, e in segs),
+                         "gap_segments": 1 if has_gap else 0,
+                         "gap_days": max(0, int(it["expected"]) - int(it["local_count"])) if has_gap else 0,
                          "suggested_strategy": it.get("suggested_strategy"),
                          "scanned_at": now_str})
         replace_all(freq, rows)

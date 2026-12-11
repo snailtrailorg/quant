@@ -521,21 +521,19 @@ def repair_advice_api(sid: str,
     if result.get("error"):
         return {"strategy": "不补", "reason": f"完整性计算失败：{result['error']}",
                 "affected_symbols": []}
-    # 批量现算缺口段（一次 SQL + 内存差，零 N+1）——审稿 P0：禁逐标的查（11046 标的必超时）
-    from src.data_platform.integrity_snapshot import compute_gaps_bulk, get_expected_dates
-    from src.data_platform.integrity import sync_floor
-    _cal = get_expected_dates()
-    _fl = sync_floor()
-    floor_s = _fl.strftime("%Y%m%d") if _fl else None
-    first_last = {it["symbol"]: (str(it["first"])[:10].replace("-", ""), str(it["last"])[:10].replace("-", ""))
-                  for it in result["items"] if it.get("first") and it.get("last")}
-    gaps_map = compute_gaps_bulk(freq, first_last, expected_dates=_cal, floor_date=floor_s)
+    # 从 _compute_integrity 已算结果构造粗粒度缺口（pct<100 标的，first~last 一段，
+    # 缺口行数=expected−local_count）——不在 HTTP 请求里再跑批量缺口 SQL（prod 必超时）。
+    # 精确日期段在用户点"修复"时由 gaps 端点单标的现算；选择器只需画像规模/跨度。
     gaps: list[RawGap] = []
-    for sym, segs in gaps_map.items():
-        for s, e in segs:
-            gaps.append(RawGap(symbol=sym, start=s, end=e,
-                               trading_days=sum(1 for d in _cal if s <= d <= e),
-                               in_source_range=True, policy_discard=False, early_gap=False))
+    for it in result["items"]:
+        if float(it.get("pct") or 0) >= 100 or not it.get("first") or not it.get("last"):
+            continue
+        gaps.append(RawGap(
+            symbol=it["symbol"],
+            start=str(it["first"])[:10].replace("-", ""),
+            end=str(it["last"])[:10].replace("-", ""),
+            trading_days=max(1, int(it["expected"]) - int(it["local_count"])),
+            in_source_range=True, policy_discard=False, early_gap=False))
     profile = profile_gaps(gaps)
     if profile is None:
         return {"strategy": "不补", "reason": "无 open 缺口（真源现算）", "affected_symbols": []}
