@@ -68,7 +68,22 @@ def list_sync_config(payload: dict = Depends(require_perm("read"))):
     with get_conn() as conn:
         cur = conn.execute("SELECT id, name, tushare_api, pg_table, sync_mode, schedule, trade_day_filter, enabled, last_sync_date, last_sync_ts, last_sync_count, last_status, description, provider, supports_backfill, retention, retention_days FROM sync_config ORDER BY id")
         rows = cur.fetchall()
-        return [{"id": r[0], "name": r[1], "tushare_api": r[2], "pg_table": r[3], "sync_mode": r[4], "schedule": r[5], "trade_day_filter": r[6], "enabled": r[7], "last_sync_date": r[8], "last_sync_ts": str(r[9]) if r[9] else None, "last_sync_count": r[10], "last_status": r[11], "description": r[12], "provider": r[13],
+    # 批205：完整性聚合（freq→sync_id 显式映射，一次查询零 N+1；未登记=不显示）
+    from src.data_platform.integrity_freq_map import SYNC_ID_TO_FREQ
+    from src.data_platform.integrity_snapshot import aggregate_for_sync_ids
+    from src.web_api.routes.risk import _is_stale
+    freq_ids: dict[str, list[str]] = {}
+    for sid0, f0 in SYNC_ID_TO_FREQ.items():
+        if f0:
+            freq_ids.setdefault(f0, []).append(sid0)
+    agg = aggregate_for_sync_ids(freq_ids)   # {freq: integrity|None}
+    def _integrity_of(sid0: str):
+        f0 = SYNC_ID_TO_FREQ.get(sid0)
+        a = agg.get(f0) if f0 else None
+        if not a:
+            return None
+        return {**a, "stale": _is_stale(f0, a.get("scanned_at"))}
+    return [{"id": r[0], "name": r[1], "tushare_api": r[2], "pg_table": r[3], "sync_mode": r[4], "schedule": r[5], "trade_day_filter": r[6], "enabled": r[7], "last_sync_date": r[8], "last_sync_ts": str(r[9]) if r[9] else None, "last_sync_count": r[10], "last_status": r[11], "description": r[12], "provider": r[13], "integrity": _integrity_of(r[0]),
             # 批 99：能力真源（项层）——supports_backfill=该 handler 是否消费 backfill_from。
             # 前端回补表单的门由 sync_mode 改判本键（sync_mode 是形态标签、不参与分派）。
             # 批 108·步 3（裁定 H）：`start_floor` 一列三义已拆 ⇒ 本端点改出 `retention`
@@ -483,3 +498,54 @@ def data_source_usage_api(payload: dict = Depends(require_perm("read"))):
             logger.warning("数据源用量趋势查询失败（显示零用量）: %s", e)   # 批27-21：不再静默——排障可辨"查询失败"与"真零用量"
             return {"today": [], "trend": []}
     return {"today": today, "trend": trend}
+
+
+@router.get("/api/sync/repair-advice/{sid}")
+def repair_advice_api(sid: str,
+                      payload: dict = Depends(require_perm("data_sync"))):
+    """数据集级策略建议（方案§5.1，层4编排）：从真源现算画像→同一选择器→建议。
+
+    画像构造器不读 sync_gap（派生视图禁读闸）；缺口段由完整性计算链 first/last/expected
+    + engine 日历函数现算。返回 {strategy, reason, api_calls, rows, affected_symbols, profile}。
+    """
+    _validate_sid(sid)
+    from src.data_platform.integrity_freq_map import freq_of
+    from src.data_platform.gap_profile import (RawGap, profile_gaps,
+                                                select_repair_strategy, budget_exceeded)
+    freq = freq_of(sid)
+    if freq is None:
+        return {"strategy": "不补", "reason": "该数据类别不纳入完整性缺口计算",
+                "affected_symbols": []}
+    from src.web_api.routes.risk import _compute_integrity
+    result = _compute_integrity(freq)
+    if result.get("error"):
+        return {"strategy": "不补", "reason": f"完整性计算失败：{result['error']}",
+                "affected_symbols": []}
+    # 批量现算缺口段（一次 SQL + 内存差，零 N+1）——审稿 P0：禁逐标的查（11046 标的必超时）
+    from src.data_platform.integrity_snapshot import compute_gaps_bulk, get_expected_dates
+    from src.data_platform.integrity import sync_floor
+    _cal = get_expected_dates()
+    _fl = sync_floor()
+    floor_s = _fl.strftime("%Y%m%d") if _fl else None
+    first_last = {it["symbol"]: (it["first"].replace("-", ""), it["last"].replace("-", ""))
+                  for it in result["items"] if it.get("first") and it.get("last")}
+    gaps_map = compute_gaps_bulk(freq, first_last, expected_dates=_cal, floor_date=floor_s)
+    gaps: list[RawGap] = []
+    for sym, segs in gaps_map.items():
+        for s, e in segs:
+            gaps.append(RawGap(symbol=sym, start=s, end=e,
+                               trading_days=sum(1 for d in _cal if s <= d <= e),
+                               in_source_range=True, policy_discard=False, early_gap=False))
+    profile = profile_gaps(gaps)
+    if profile is None:
+        return {"strategy": "不补", "reason": "无 open 缺口（真源现算）", "affected_symbols": []}
+    from dataclasses import asdict
+    from src.data_sync.lazy_repair import read_threshold
+    th = read_threshold()
+    plan = select_repair_strategy(profile, th)
+    all_starts = sorted(g.start for g in gaps)
+    return {"strategy": plan.strategy, "reason": plan.reason,
+            "api_calls": plan.api_calls, "rows": plan.rows,
+            "affected_symbols": sorted({g.symbol for g in gaps}),
+            "backfill_from": all_starts[0] if all_starts else None,  # 真实缺口起点（非推算）
+            "profile": asdict(profile), "budget_exceeded": budget_exceeded(plan, th)}

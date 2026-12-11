@@ -51,7 +51,7 @@ def test_failure_returns_error_field_and_logs():
 
     with patch.object(risk_mod, "get_conn_for_heavy_read", lambda *a, **k: _cm(conn)), \
             patch.object(risk_mod, "logger") as lg:
-        out = risk_mod.data_integrity_api(freq="1D", payload={"username": "t"})
+        out = risk_mod._compute_integrity(freq="1D")
 
     # 失败体必须与「表真的空」可区分——否则前端错误条永不亮
     assert out["items"] == []
@@ -64,7 +64,7 @@ def test_success_shape_unchanged():
     rows = [("600000.XSHG", 3, date(2026, 9, 28), date(2026, 9, 30))]
     cal = [(date(2026, 9, 28),), (date(2026, 9, 29),), (date(2026, 9, 30),)]
     with patch.object(risk_mod, "get_conn_for_heavy_read", lambda *a, **k: _cm(_conn(rows, cal))):
-        out = risk_mod.data_integrity_api(freq="1D", payload={"username": "t"})
+        out = risk_mod._compute_integrity(freq="1D")
 
     assert "error" not in out          # 成功路径不带 error 键（契约不变）
     # 批 171j：summary 增 suspended_total（净化规模 Σ）；既有键不动（shape 守门扩面）
@@ -79,5 +79,5 @@ def test_success_shape_unchanged():
 
 
 def test_bad_freq_still_errors():
-    out = risk_mod.data_integrity_api(freq="7D", payload={"username": "t"})
+    out = risk_mod._compute_integrity(freq="7D")
     assert "error" in out

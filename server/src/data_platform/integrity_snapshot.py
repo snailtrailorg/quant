@@ -1,0 +1,184 @@
+"""完整性扫描快照表的 SQL 访问（层1——只做 SQL，不碰计算链/编排）。
+
+方案《完整性扫描持久化和策略回补UI》§3/§4：
+- 快照表是缓存不是事实真源；计算链编排落 web_api 层4（层4→层3 缺口视图重同步入口→本模块单向）。
+- `get_open_gaps` 是 sync_gap 的**只读消费**（合法先例 integrity.py:206
+  repair_suggestions_bulk）——禁读闸钉的是 engine.py 内"窗口/期望集计算禁读 sync_gap"，
+  只读展示端点不触闸。
+"""
+from __future__ import annotations
+
+from src.data_platform.db import get_conn
+
+
+def replace_all(freq: str, rows: list[dict]) -> None:
+    """单事务整 freq 覆盖（调用方分批，本函数单批）——用于 POST /scan。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s", (freq,))
+            if rows:
+                cur.executemany(
+                    "INSERT INTO integrity_snapshot "
+                    "(freq, symbol, local_count, first, last, expected, suspended_days, "
+                    " pct, status, gap_segments, gap_days, suggested_strategy, scanned_at) "
+                    "VALUES (%(freq)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
+                    "%(expected)s, %(suspended_days)s, %(pct)s, %(status)s, "
+                    "%(gap_segments)s, %(gap_days)s, %(suggested_strategy)s, %(scanned_at)s)",
+                    rows)
+        conn.commit()
+
+
+def upsert_one(row: dict) -> None:
+    """单行 upsert（回补后局部刷新用；ON CONFLICT 键 (freq, symbol)）。"""
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO integrity_snapshot "
+                "(freq, symbol, local_count, first, last, expected, suspended_days, "
+                " pct, status, gap_segments, gap_days, suggested_strategy, scanned_at) "
+                "VALUES (%(freq)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
+                "%(expected)s, %(suspended_days)s, %(pct)s, %(status)s, "
+                "%(gap_segments)s, %(gap_days)s, %(suggested_strategy)s, %(scanned_at)s) "
+                "ON CONFLICT (freq, symbol) DO UPDATE SET "
+                "local_count=EXCLUDED.local_count, first=EXCLUDED.first, last=EXCLUDED.last, "
+                "expected=EXCLUDED.expected, suspended_days=EXCLUDED.suspended_days, "
+                "pct=EXCLUDED.pct, status=EXCLUDED.status, "
+                "gap_segments=EXCLUDED.gap_segments, gap_days=EXCLUDED.gap_days, "
+                "suggested_strategy=EXCLUDED.suggested_strategy, scanned_at=EXCLUDED.scanned_at",
+                row)
+        conn.commit()
+
+
+def read_all(freq: str) -> list[dict]:
+    """读快照全表（GET /data-integrity 用；空表=未扫描）。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT symbol, local_count, first, last, expected, suspended_days, pct, status, "
+            "gap_segments, gap_days, suggested_strategy, scanned_at "
+            "FROM integrity_snapshot WHERE freq=%s ORDER BY symbol", (freq,)).fetchall()
+    return [{"symbol": r[0], "local_count": r[1], "first": str(r[2]) if r[2] else None,
+             "last": str(r[3]) if r[3] else None, "expected": r[4],
+             "suspended_days": r[5], "pct": float(r[6]), "status": r[7],
+             "gap_segments": r[8], "gap_days": r[9], "suggested_strategy": r[10],
+             "scanned_at": str(r[11]) if r[11] else None} for r in rows]
+
+
+def latest_scan_time(freq: str) -> str | None:
+    with get_conn() as conn:
+        r = conn.execute("SELECT max(scanned_at) FROM integrity_snapshot WHERE freq=%s",
+                         (freq,)).fetchone()
+    return str(r[0]) if r and r[0] else None
+
+
+def get_open_gaps(symbol: str, sync_id: str | None = None) -> list[dict]:
+    """读该标的 open 缺口段（派生视图只读消费，非期望集计算）。
+
+    symbol 为 vt 形态、全局唯一（freq→sync_id 一对多，故默认不按 sid 过滤）；
+    sync_id 仅前端单标的 repair 明确知道时传入收窄。
+    """
+    sql = ("SELECT gap_start, gap_end, state, reason, suggested_strategy FROM sync_gap "
+           "WHERE symbol=%s AND state='open'")
+    args: tuple = (symbol,)
+    if sync_id:
+        sql += " AND sync_id=%s"
+        args = (symbol, sync_id)
+    sql += " ORDER BY gap_start"
+    with get_conn() as conn:
+        rows = conn.execute(sql, args).fetchall()
+    return [{"start": str(r[0]), "end": str(r[1]), "state": r[2], "reason": r[3],
+             "suggested_strategy": r[4]} for r in rows]
+
+
+def aggregate_for_sync_ids(sync_ids_by_freq: dict[str, list[str]]) -> dict[str, dict]:
+    """按 freq 分组聚合（GET /sync/config 增 integrity 字段用，一次查询零 N+1）。
+
+    入参 {freq: [sync_id,...]}，但快照表无 sync_id 列——freq 映射在层4 完成：
+    这里只按 freq 聚合，调用方把结果挂到每个 sync_id（同 freq 共享完整度）。
+    """
+    out: dict[str, dict] = {}
+    for freq in sync_ids_by_freq:
+        with get_conn() as conn:
+            r = conn.execute(
+                "SELECT count(*), count(*) FILTER (WHERE status='complete'), "
+                "count(*) FILTER (WHERE status='partial'), "
+                "count(*) FILTER (WHERE status='missing'), "
+                "coalesce(sum(gap_segments),0), max(scanned_at), "
+                "coalesce(avg(pct),0) "
+                "FROM integrity_snapshot WHERE freq=%s", (freq,)).fetchone()
+        if not r or r[0] == 0:
+            out[freq] = None
+            continue
+        out[freq] = {"pct": round(float(r[6]), 2), "complete": r[1], "partial": r[2],
+                     "missing": r[3], "gap_segments": r[4],
+                     "scanned_at": str(r[5]) if r[5] else None}
+    return out
+
+
+def get_expected_dates() -> list[str]:
+    """真源交易日历（一次查询，层1）——A股口径；crypto 用自然日由 compute_gaps_bulk 内部处理。"""
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        return [r[0] for r in conn.execute(
+            "SELECT to_char(cal_date,'YYYYMMDD') FROM trade_cal WHERE is_open=1 ORDER BY 1").fetchall()]
+
+
+def compute_gaps_bulk(freq: str, first_last: dict[str, tuple[str, str]],
+                      expected_dates: list[str] | None = None,
+                      floor_date: str | None = None) -> dict[str, list[tuple[str, str]]]:
+    """批量现算缺口段（一次 SQL + 内存集合差，零 N+1）。
+
+    **口径与 pct 一致（审稿 P0）**：缺口日只从 `expected_dates`（真源日历：A股=trade_cal
+    交易日、crypto=自然日——调用方按 integrity.expected_bars 口径取）里取，不枚举自然日；
+    且起点用 `max(first, floor)`（地板前主动不保留不算缺口），与 `_compute_integrity` 的
+    `_first_eff` 口径一致。避免"pct=100% 却 gap_segments>0"的假 open。
+    """
+    table = "bar_1D" if freq == "1D" else f"bar_{freq}"
+    out: dict[str, list[tuple[str, str]]] = {}
+    if not first_last:
+        return out
+    with get_conn() as conn:
+        rows = conn.execute(
+            f"SELECT symbol, to_char(ts AT TIME ZONE 'Asia/Shanghai', 'YYYYMMDD') "
+            f"FROM {table} GROUP BY symbol, 2 ORDER BY symbol, 2").fetchall()
+        if expected_dates is None:
+            # crypto 24/7 兜底：自然日口径（调用方应显式传真源日历；此处仅保底）
+            ed = [r[0] for r in conn.execute(
+                "SELECT to_char(cal_date,'YYYYMMDD') FROM trade_cal WHERE is_open=1 ORDER BY 1").fetchall()]
+        else:
+            ed = list(expected_dates)
+    local: dict[str, set[str]] = {}
+    for sym, d in rows:
+        local.setdefault(sym, set()).add(d)
+    expected = sorted(set(ed))
+    # crypto 24/7：自然日口径（与 integrity.expected_bars 一致），不能用 A股 trade_cal
+    from datetime import datetime as _dt, timedelta as _td
+    crypto_cal: list[str] = []
+    _has_crypto = any(s.endswith((".XBIN", ".XOKX")) for s in first_last)
+    if _has_crypto:
+        try:
+            d0 = _dt.strptime(min(f for f, _ in first_last.values()), "%Y%m%d")
+            d1 = _dt.strptime(max(l for _, l in first_last.values()), "%Y%m%d")
+            cur = d0
+            while cur <= d1:
+                crypto_cal.append(cur.strftime("%Y%m%d")); cur += _td(days=1)
+        except ValueError:
+            crypto_cal = expected
+    for sym, (first, last) in first_last.items():
+        is_crypto = sym.endswith((".XBIN", ".XOKX"))
+        exp = crypto_cal if is_crypto else expected
+        lo = max(first, floor_date) if floor_date and floor_date > first else first
+        have = local.get(sym, set())
+        missing = [d for d in exp if lo <= d <= last and d not in have]
+        if not missing:
+            continue
+        # 连续段：相邻缺口日在 expected 中相邻（中间无"有数据的 expected 日"）才同段
+        pos = {d: i for i, d in enumerate(exp)}
+        segs: list[tuple[str, str]] = []
+        s = p = missing[0]
+        for d in missing[1:]:
+            if pos.get(d, -1) != pos.get(p, -2) + 1:
+                segs.append((s, p)); s = d
+            p = d
+        segs.append((s, p))
+        out[sym] = segs
+    return out

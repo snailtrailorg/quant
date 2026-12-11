@@ -125,3 +125,57 @@ def budget_exceeded(plan: RepairPlan, th: Threshold | None = None) -> bool:
     """成本超预算 → 转"建议+确认"而非自动（§5 平台次数纪律）。"""
     th = th or Threshold()
     return plan.api_calls > th.api_budget
+
+
+# --- 数据集级画像构造器（方案《完整性扫描持久化+策略回补UI》§5.1）---
+# 铁律：不读 sync_gap（派生视图禁读闸）；入参 gaps 由调用方（web_api 层4）从真源
+# （bar 表 + 日历 + SM + 窗口规则，复用 engine._expected_trade_dates/_local_trade_dates）现算。
+
+@dataclass(frozen=True)
+class RawGap:
+    """一段现算缺口（来自真源，非 sync_gap 派生视图）。"""
+    symbol: str
+    start: str          # YYYYMMDD
+    end: str            # YYYYMMDD
+    trading_days: int = 0
+    in_source_range: bool = True
+    policy_discard: bool = False
+    early_gap: bool = False
+    retry_no_growth: bool = False  # 数据集级恒 False（lazy 职责）
+
+
+def profile_gaps(gaps: list[RawGap], floor: str | None = None,
+                 retention: str | None = None) -> GapProfile | None:
+    """从真源现算的缺口段构造数据集级 GapProfile；无缺口返回 None。
+
+    字段来源逐项钉死：
+      n_symbols      = 不同 symbol 数
+      cluster_ratio  = 最大同段桶标的数 / 总缺口标的数（同段＝start/end 完全相同）
+      span_days      = 缺口交易日合计（Σ trading_days）
+      in_source_range= 全部段都在源界内（任一段外 ⇒ 该段应被上层过滤，此处取合取）
+      policy_discard = 全部段均为策略主动不保留（合取；混合时按可补处理）
+      early_gap      = 任一段触及上市日~first
+      per_symbol_rows= 单标的时其缺口行数；多标的时取最大单标的缺口行数（供分段估算）
+      retry_no_growth= 恒 False（数据集级不适用，lazy 职责）
+    """
+    if not gaps:
+        return None
+    symbols = {g.symbol for g in gaps}
+    buckets: dict[tuple[str, str], set[str]] = {}
+    for g in gaps:
+        buckets.setdefault((g.start, g.end), set()).add(g.symbol)
+    cluster = max(len(v) for v in buckets.values()) / len(symbols) if symbols else 0.0
+    per_symbol: dict[str, int] = {}
+    for g in gaps:
+        per_symbol[g.symbol] = per_symbol.get(g.symbol, 0) + max(1, g.trading_days)
+    return GapProfile(
+        n_symbols=len(symbols),
+        cluster_ratio=min(1.0, cluster),
+        span_days=sum(max(1, g.trading_days) for g in gaps),
+        in_source_range=all(g.in_source_range for g in gaps),
+        policy_discard=all(g.policy_discard for g in gaps),
+        early_gap=any(g.early_gap for g in gaps),
+        single_symbol=len(symbols) == 1,
+        per_symbol_rows=max(per_symbol.values()) if per_symbol else 0,
+        retry_no_growth=False,  # 数据集级恒 False（方案 §5.1）
+    )

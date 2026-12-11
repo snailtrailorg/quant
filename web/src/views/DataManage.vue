@@ -46,15 +46,27 @@
       <el-table-column v-if="colOn('last_sync_ts')" prop="last_sync_ts" :label="t('dataManage.syncTime')" min-width="160">
         <template #default="{ row }">{{ row.last_sync_ts ? fmtTime.s(row.last_sync_ts) : '-' }}</template>
       </el-table-column>
+      <el-table-column prop="integrity" :label="t('dataManage.integrityRate')" min-width="130">
+        <template #default="{ row }">
+          <template v-if="row.integrity">
+            <span :style="{ color: row.integrity.pct >= 99 ? 'var(--success)' : row.integrity.pct > 0 ? 'var(--warn-fill)' : 'var(--critical)' }">{{ row.integrity.pct }}%</span>
+            <div style="color: var(--text-secondary); font-size: var(--fs-xs)">{{ row.integrity.scanned_at ? fmtTime.s(row.integrity.scanned_at) : '-' }}</div>
+          </template>
+          <span v-else style="color: var(--text-secondary)">—</span>
+        </template>
+      </el-table-column>
       <el-table-column v-if="colOn('enabled')" prop="enabled" :label="t('common.enable')" min-width="80">
         <template #default="{ row }">
           <el-switch v-model="row.enabled" @change="onToggle(row)" />
         </template>
       </el-table-column>
-      <!-- 操作列 280=按钮实宽（同步 60+管理标的 88+编辑 60+间距 24+cell 内边距 24=256，留 loading 旋转余量）——4 字按钮超档位公式假设，估窄即换行 -->
-      <el-table-column prop="actions" :label="t('common.action')" width="140">
+      <!-- 操作列：同步+策略回补(按缺口显隐)+全量重建+编辑+管理标的 -->
+      <el-table-column prop="actions" :label="t('common.action')" width="175">
         <template #default="{ row }">
           <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="row.status === 'running'" :disabled="navReadonly" />
+          <IconBtn v-if="row.integrity && row.integrity.gap_segments > 0" size="small" :icon="MagicStick"
+                   :title="t('dataManage.strategyRepair') + (row.integrity.pct != null ? ' ' + row.integrity.pct + '%' : '')"
+                   @click="onStrategyRepair(row)" :disabled="navReadonly || row.integrity.stale || !row.integrity.scanned_at" />
           <IconBtn size="small" :icon="RefreshRight" :title="t('dataManage.fullRebuild')" @click="onFullRebuild(row)" v-if="hasFullRebuild(row.id)" :disabled="navReadonly" />
           <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openCron(row)" />
           <IconBtn size="small" :icon="Setting" :title="t('dataManage.manageSymbols')" @click="goSymbols(row)" v-if="isPerSymbol(row.id)" />
@@ -220,7 +232,7 @@ import TabsShell from '../components/TabsShell.vue'   // 批166：源页签壳
 import RefreshBtn from '../components/RefreshBtn.vue'
 import IconBtn from '../components/IconBtn.vue'
 import RowFilter from '../components/RowFilter.vue'   // 批166：添加弹窗行筛选
-import { Refresh, RefreshRight, Setting, Edit, Plus, Filter } from '@element-plus/icons-vue'
+import { Refresh, RefreshRight, Setting, Edit, Plus, Filter, MagicStick } from '@element-plus/icons-vue'
 import { fmtTime } from '../utils/fmtTime'
 import { cronToModel, modelToCron, describeCron, wdName } from '../utils/cronText'   // 批170：周名 helper 单一来源（原在此复制第二份数组）
 import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
@@ -495,6 +507,52 @@ const startPoll = (row, name, task_id) => {
   }, 2000)
 }
 const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null }; _pollingActive.value = false }
+
+// 策略回补（批205）：按系统建议路由三接口；作用域/成本明示，逐标的串行不新建端点
+const onStrategyRepair = async (row) => {
+  if (_pollingActive.value) return
+  let advice
+  try { advice = await api.get(`/sync/repair-advice/${row.id}`) }
+  catch { ElMessage.error(t('common.failed')); return }
+  if (!advice || advice.strategy === '不补') {
+    ElMessage.info(advice?.reason || t('dataManage.noGap')); return
+  }
+  const detail = `${t('dataManage.suggested')}: ${advice.strategy}\n${advice.reason || ''}\n`
+    + `${t('dataManage.estimatedCost')}: ${advice.api_calls} API / ${advice.rows} rows，${t('dataManage.affected')}: ${(advice.affected_symbols || []).length}`
+  const scopeHint = ['按日批量', '全量'].includes(advice.strategy)
+    ? `\n\n${t('dataManage.datasetScopeHint')}` : ''
+  try {
+    await ElMessageBox.confirm(detail + scopeHint, t('dataManage.strategyRepair'), {
+      confirmButtonText: t('dataManage.strategyRepair'), cancelButtonText: t('common.cancel'),
+      type: advice.strategy === '全量' ? 'warning' : 'info',
+    })
+  } catch { return }
+  const _done = async () => { ElMessage.success(t('status.submitted')); await load() }
+  try {
+    if (advice.strategy === '全量') {
+      const r = await api.post(`/sync/all/${row.id}`)
+      if (r.task_id) startPoll(row, t('dataManage.fullRebuild'), r.task_id); else await _done()
+    } else if (advice.strategy === '按日批量') {
+      // 起点用 advise 返回的真实缺口起点（禁用 span_days 倒推——会补错日期）
+      const start = advice.backfill_from || undefined
+      const r = await api.post(`/sync/trigger/${row.id}`, null, { params: { backfill_from: start } })
+      if (r.task_id) startPoll(row, t('dataManage.strategyRepair'), r.task_id); else await _done()
+    } else {
+      // 逐标的：串行复用现有 backfill 端点（不新建批量端点）
+      const syms = advice.affected_symbols || []
+      const cap = 50
+      if (syms.length > cap) {
+        await ElMessageBox.confirm(t('dataManage.tooManySymbols', { n: syms.length, cap }),
+          t('dataManage.strategyRepair'), { type: 'warning' })
+      }
+      for (const s of syms.slice(0, cap)) {
+        // auto 模式：有数据→找缺口段逐段补（无需指定起止日）
+        await api.post(`/sync/symbol/${row.id}/${encodeURIComponent(s)}`, { mode: 'auto' })
+      }
+      await _done()
+    }
+  } catch (e) { ElMessage.error(apiErr(e, t('common.failed'))) }
+}
 
 // 全量重建（危险操作）：确认后走 /sync/all/{sid}——逐标的从上市日重拉，不推进游标
 const onFullRebuild = async (row) => {

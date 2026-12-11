@@ -910,10 +910,8 @@ def get_audit(before: str | None = None, limit: int = 100,
 
 
 
-@router.get("/api/data-integrity")
-def data_integrity_api(freq: str = "1D",
-                      payload: dict = Depends(require_perm("read"))):
-    """数据完整性看板：每标的本地条数 vs 预期，算完整性%。
+def _compute_integrity(freq: str) -> dict:
+    """完整性计算链（纯计算，不缓存、不落库）——GET 读快照 / POST scan 落库共用同一口径。
 
     freq: 1D / 1min / 5min。预期根数按**市场**算（批170）：A 股/场内基金走 trade_cal 交易日
     × 240/48 根；加密（BINANCE/OKX）24/7 × 1440/288 根——口径真源 data_platform.integrity。
@@ -924,10 +922,6 @@ def data_integrity_api(freq: str = "1D",
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
     import time as _t
-    _ck = f"integrity:{freq}"
-    _hit = _AGG_CACHE.get(_ck)
-    if _hit and _t.time() - _hit[0] < 60:
-        return _hit[1]
     table = "bar_1D" if freq == "1D" else f"bar_{freq}"
     from src.data_platform.integrity import expected_bars, sync_floor  # 批170：按市场口径（加密 24/7）
     # 2026-12-09：全局地板以前的缺失属「主动不保留」——expected 起点 = max(标的 first, floor)，
@@ -1032,5 +1026,149 @@ def data_integrity_api(freq: str = "1D",
                                         "partial": partial, "missing": missing,
                                         # 批 171j：面板级净化规模（Σ 已扣停牌日数）
                                         "suspended_total": _suspended_total}}
-    _AGG_CACHE[_ck] = (_t.time(), _result)   # 批27-26：按 freq 分键缓存
     return _result
+
+
+# --- 批205：完整性扫描持久化 + 策略回补 UI（方案《完整性扫描持久化和策略回补UI》）---
+
+@router.get("/api/data-integrity")
+def data_integrity_api(freq: str = "1D",
+                       payload: dict = Depends(require_perm("read"))):
+    """读完整性快照（不再打开页面自动现算）。无快照 → items 空 + scanned_at=None。"""
+    from src.data_platform.integrity_snapshot import read_all, latest_scan_time
+    if freq not in ("1D", "1min", "5min"):
+        return {"error": "freq 必须是 1D/1min/5min"}
+    items = read_all(freq)
+    scanned_at = latest_scan_time(freq)
+    complete = sum(1 for r in items if r["status"] == "complete")
+    partial = sum(1 for r in items if r["status"] == "partial")
+    missing = sum(1 for r in items if r["status"] == "missing")
+    return {"items": items,
+            "summary": {"total": len(items), "complete": complete,
+                        "partial": partial, "missing": missing,
+                        "suspended_total": sum(r["suspended_days"] for r in items)},
+            "scanned_at": scanned_at, "stale": (_is_stale(freq, scanned_at) if scanned_at else True)}
+
+
+def _is_stale(freq: str, scanned_at: str | None) -> bool:
+    """过期判定：crypto 24/7 按自然日，其余按交易日（简化：>1 自然日即 stale，不引入日历依赖）。"""
+    from datetime import datetime, timedelta, timezone
+    if not scanned_at:
+        return True
+    try:
+        dt = datetime.fromisoformat(scanned_at.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - dt > timedelta(days=1)
+    except ValueError:
+        return True
+
+
+@router.post("/api/data-integrity/scan")
+def scan_integrity_api(freq: str = "1D",
+                       payload: dict = Depends(require_perm("data_sync"))):
+    """手动扫描：编排落层4（层4→层3 缺口视图重同步→层1 快照SQL 单向）。
+
+    单事务（replace_all 内部）写快照；SyncLock 防并发双扫；计算链复用 _compute_integrity。
+    """
+    import time as _t
+    from src.data_sync.sync_lock import SyncLock
+    from src.data_platform.integrity_snapshot import replace_all
+    if freq not in ("1D", "1min", "5min"):
+        return {"error": "freq 必须是 1D/1min/5min"}
+    t0 = _t.time()
+    with SyncLock(f"integrity:scan:{freq}") as lock:
+        if not lock.acquired:
+            return {"status": "skipped", "reason": "该 freq 正在扫描"}
+        result = _compute_integrity(freq)
+        if result.get("error"):
+            return result
+        # 现算缺口段（一次批量 SQL + 内存差，零 N+1）→ 刷新派生视图 → 快照指针取自现算。
+        # 根治冷门 symbol 的 gap_segments=0 假象：不再依赖 lazy 是否检测过该标的。
+        from src.data_sync.engine import refresh_integrity_gap_view
+        first_last = {it["symbol"]: (it["first"].replace("-", ""), it["last"].replace("-", ""))
+                      for it in result["items"] if it.get("first") and it.get("last")}
+        # 真源日历一次取（A股=trade_cal 开市日；crypto 由 compute_gaps_bulk 兜底自然日口径），
+        # floor 用完整性同款（地板前主动不保留不算缺口）——口径与 pct 严格一致。
+        from src.data_platform.integrity import sync_floor
+        from src.data_platform.integrity_snapshot import get_expected_dates as _ged
+        _expected = _ged()
+        _floor_date = sync_floor().strftime("%Y%m%d") if sync_floor() else None
+        _stats, gaps_now = refresh_integrity_gap_view(freq, first_last,
+                                                       expected_dates=_expected, floor_date=_floor_date)
+        now_str = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
+        rows = []
+        for it in result["items"]:
+            segs = gaps_now.get(it["symbol"], [])
+            rows.append({"freq": freq, "symbol": it["symbol"],
+                         "local_count": it["local_count"], "first": it["first"], "last": it["last"],
+                         "expected": it["expected"], "suspended_days": it["suspended_days"],
+                         "pct": it["pct"], "status": it["status"],
+                         "gap_segments": len(segs),
+                         "gap_days": sum(1 for s, e in segs),
+                         "suggested_strategy": it.get("suggested_strategy"),
+                         "scanned_at": now_str})
+        replace_all(freq, rows)
+    return {"status": "success", "scanned_at": now_str, "count": len(rows),
+            "duration_ms": int((_t.time() - t0) * 1000)}
+
+
+@router.get("/api/data-integrity/gaps")
+def data_integrity_gaps_api(freq: str = "1D", symbol: str = "",
+                            payload: dict = Depends(require_perm("read"))):
+    """读该标的缺口明细（按 freq 现算，与快照同口径——snapshot 的 first/last 是真源锚）。"""
+    from src.data_platform.integrity_snapshot import (read_all, compute_gaps_bulk)
+    from src.data_platform.integrity import sync_floor
+    if not symbol:
+        return {"error": "缺 symbol"}
+    row = next((r for r in read_all(freq) if r["symbol"] == symbol), None)
+    if not row or not row.get("first") or not row.get("last"):
+        return {"gaps": []}
+    from src.data_platform.integrity_snapshot import get_expected_dates as _ged
+    cal = _ged()
+    fl = sync_floor()
+    gaps_map = compute_gaps_bulk(freq,
+        {symbol: (row["first"].replace("-", ""), row["last"].replace("-", ""))},
+        expected_dates=cal, floor_date=fl.strftime("%Y%m%d") if fl else None)
+    segs = gaps_map.get(symbol, [])
+    return {"gaps": [{"start": s, "end": e} for s, e in segs]}
+
+
+@router.post("/api/data-integrity/repair")
+def data_integrity_repair_api(body: dict = Body(...),
+                              payload: dict = Depends(require_perm("data_sync"))):
+    """单标的就地回补（完整性页 RepairDialog 用）；引擎侧已持 symbol 锁与 lazy 互斥。"""
+    from src.data_sync.engine import backfill_symbol
+    sid, symbol = body.get("sync_id"), body.get("symbol")
+    start, end = body.get("start"), body.get("end")
+    if not all((sid, symbol, start, end)):
+        return {"error": "缺 sync_id/symbol/start/end"}
+    r = backfill_symbol(sid, symbol, start, end)
+    audit_log(payload["username"], "integrity_repair", f"{sid}:{symbol}:{start}~{end}")
+    # 回补成功后局部刷新该标的快照（方案 §4.2：pct 立即更新，不等下次扫描）
+    if r.get("status") == "success":
+        from src.data_platform.integrity_freq_map import freq_of
+        from src.data_platform.integrity_snapshot import upsert_one, read_all
+        freq = freq_of(sid) or "1D"
+        fresh = _compute_integrity(freq)
+        it = next((x for x in fresh.get("items", []) if x["symbol"] == symbol), None)
+        if it:
+            old = next((x for x in read_all(freq) if x["symbol"] == symbol), None)
+            # gap 指针必须现算（不能沿用旧值——否则补完仍显"策略回补"，审稿 A-P1）
+            from src.data_platform.integrity_snapshot import compute_gaps_bulk, get_expected_dates as _ged2
+            from src.data_platform.integrity import sync_floor
+            from datetime import datetime, timezone
+            cal = _ged2()
+            fl = sync_floor()
+            gm = compute_gaps_bulk(freq,
+                {symbol: (it["first"].replace("-", ""), it["last"].replace("-", ""))},
+                expected_dates=cal, floor_date=fl.strftime("%Y%m%d") if fl else None)
+            segs = gm.get(symbol, [])
+            upsert_one({"freq": freq, "symbol": symbol,
+                        "local_count": it["local_count"], "first": it["first"], "last": it["last"],
+                        "expected": it["expected"], "suspended_days": it["suspended_days"],
+                        "pct": it["pct"], "status": it["status"],
+                        "gap_segments": len(segs), "gap_days": sum(1 for a, b in segs),
+                        "suggested_strategy": (old or {}).get("suggested_strategy"),
+                        "scanned_at": datetime.now(timezone.utc).isoformat()})
+    return r

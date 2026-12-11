@@ -1,0 +1,157 @@
+"""批205：完整性扫描快照 + 策略回补 UI 的单测。
+
+覆盖：profile_gaps 画像构造（不读 sync_gap）、快照 SQL 读写、freq 映射、
+显隐聚合（gap_segments 判据）、手动触发（非自动）。
+"""
+from __future__ import annotations
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+class TestFreqMap:
+    def test_known_and_unknown(self):
+        from src.data_platform.integrity_freq_map import freq_of
+        assert freq_of("astock_daily") == "1D"
+        assert freq_of("astock_minute") == "1min"
+        assert freq_of("pool_data") is None     # 未纳入=不显示
+        assert freq_of("never_registered") is None  # fail-safe
+
+
+class TestProfileGaps:
+    def test_empty_returns_none(self):
+        from src.data_platform.gap_profile import profile_gaps
+        assert profile_gaps([]) is None
+
+    def test_multi_symbols_cluster_and_span(self):
+        from src.data_platform.gap_profile import (RawGap, profile_gaps,
+                                                    select_repair_strategy)
+        gaps = [
+            RawGap("000001.XSHE", "20260101", "20260105", trading_days=3),
+            RawGap("000002.XSHE", "20260101", "20260105", trading_days=3),
+            RawGap("600000.XSHG", "20260601", "20260630", trading_days=20),
+        ]
+        p = profile_gaps(gaps)
+        assert p.n_symbols == 3
+        assert p.cluster_ratio == pytest.approx(2 / 3)
+        assert p.span_days == 26
+        assert p.per_symbol_rows == 20
+        assert p.retry_no_growth is False    # 数据集级恒 False
+        plan = select_repair_strategy(p)
+        assert plan.strategy in ("逐标的", "按日批量", "全量")
+
+    def test_policy_discard_all(self):
+        from src.data_platform.gap_profile import RawGap, profile_gaps, select_repair_strategy
+        gaps = [RawGap("000001.XSHE", "20260101", "20260105", policy_discard=True)]
+        p = profile_gaps(gaps)
+        assert p.policy_discard is True
+        assert select_repair_strategy(p).strategy == "不补"
+
+    def test_mixed_policy_not_discard(self):
+        from src.data_platform.gap_profile import RawGap, profile_gaps
+        gaps = [RawGap("000001.XSHE", "20260101", "20260105", policy_discard=True),
+                RawGap("000002.XSHE", "20260101", "20260105", policy_discard=False)]
+        assert profile_gaps(gaps).policy_discard is False
+
+
+class TestSnapshotSQL:
+    def test_replace_all_uses_single_transaction(self):
+        """扫描落库单事务：DELETE + executemany + commit 一次。"""
+        from src.data_platform import integrity_snapshot as snap
+        conn = MagicMock()
+        cur = MagicMock()
+        conn.cursor.return_value.__enter__.return_value = cur
+        with patch.object(snap, "get_conn", lambda: _Cm(conn)):
+            snap.replace_all("1D", [{"freq": "1D", "symbol": "X", "local_count": 1,
+                                     "first": None, "last": None, "expected": 1,
+                                     "suspended_days": 0, "pct": 100.0, "status": "complete",
+                                     "gap_segments": 0, "gap_days": 0,
+                                     "suggested_strategy": None, "scanned_at": "now"}])
+        assert any("DELETE FROM integrity_snapshot" in str(c.args) for c in cur.execute.call_args_list)
+        assert cur.executemany.called
+        assert conn.commit.called
+
+    def test_get_open_gaps_uses_symbol_not_sid(self):
+        """freq→sync_id 一对多：缺口明细只按 symbol 查，不按 sid。"""
+        from src.data_platform import integrity_snapshot as snap
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = []
+        with patch.object(snap, "get_conn", lambda: _Cm(conn)):
+            snap.get_open_gaps("000001.XSHE")
+        sql = str(conn.execute.call_args.args[0])
+        assert "WHERE symbol=%s" in sql and "sync_id" not in sql
+
+    def test_aggregate_by_freq(self):
+        from src.data_platform import integrity_snapshot as snap
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (100, 80, 15, 5, 20, "2026-12-10T00:00:00+00:00", 82.5)
+        with patch.object(snap, "get_conn", lambda: _Cm(conn)):
+            out = snap.aggregate_for_sync_ids({"1D": ["astock_daily", "cb_daily"]})
+        assert out["1D"]["gap_segments"] == 20
+        assert out["1D"]["pct"] == 82.5
+
+
+class _Cm:
+    def __init__(self, conn):
+        self._conn = conn
+    def __enter__(self):
+        return self._conn
+    def __exit__(self, *a):
+        return False
+
+
+class TestManualTrigger:
+    def test_data_integrity_get_reads_snapshot_no_compute(self):
+        """GET 只读快照，不调计算链（手动触发纪律）。"""
+        from src.web_api.routes import risk
+        with patch.object(risk, "_compute_integrity") as compute, \
+             patch("src.data_platform.integrity_snapshot.read_all", return_value=[]), \
+             patch("src.data_platform.integrity_snapshot.latest_scan_time", return_value=None):
+            out = risk.data_integrity_api(freq="1D", payload={"username": "t"})
+        compute.assert_not_called()
+        assert out["scanned_at"] is None
+        assert out["items"] == []
+
+    def test_stale_crypto_uses_calendar_day(self):
+        from src.web_api.routes.risk import _is_stale
+        # 25 小时前 = 过期（自然日口径，crypto 无交易日）
+        from datetime import datetime, timedelta, timezone
+        old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+        assert _is_stale("1D", old) is True
+
+
+class TestGapCalendarAlignment:
+    def test_weekend_not_counted_as_gap(self):
+        """审稿 P0：A股缺口只按 expected_dates（交易日），周末不算缺口。"""
+        from src.data_platform.integrity_snapshot import compute_gaps_bulk
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = [
+            ("600000.XSHG", "20260102"), ("600000.XSHG", "20260105")]
+        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _Cm(conn)):
+            # expected 只有 0102/0105（交易日），0103-0104 周末不在内
+            out = compute_gaps_bulk("1D", {"600000.XSHG": ("20260102", "20260105")},
+                                    expected_dates=["20260102", "20260105"])
+        assert out == {}, "周末不应算缺口（口径与 pct 一致）"
+
+    def test_floor_before_not_gap(self):
+        from src.data_platform.integrity_snapshot import compute_gaps_bulk
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = []
+        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _Cm(conn)):
+            out = compute_gaps_bulk("1D", {"000001.XSHE": ("20200101", "20260101")},
+                                    expected_dates=["20200101", "20200102", "20260101"],
+                                    floor_date="20260101")
+        # 地板日当天(20260101)算缺口；地板前(20200101/0102)不算——口径与 pct 一致
+        assert out == {"000001.XSHE": [("20260101", "20260101")]}
+
+    def test_all_symbols_key_even_no_gap_for_closed(self):
+        """审稿 P1：refresh_integrity_gap_view 应给所有 symbols 键（无缺口=空列表→closed）。"""
+        import src.data_sync.engine as eng
+        conn = MagicMock()
+        conn.execute.return_value.fetchall.return_value = []
+        with patch.object(eng, "get_conn", lambda: _Cm(conn)), \
+             patch.object(eng, "_sync_gap_sync") as sgs:
+            stats, gaps = eng.refresh_integrity_gap_view("1D", {"A": ("20260101", "20260102")})
+        kw = sgs.call_args.kwargs
+        assert "A" in kw["gaps_map"] and kw["gaps_map"]["A"] == []

@@ -133,7 +133,7 @@ class TestPanelPurifyColumns:
         monkeypatch.setattr(integ, "delist_map_bulk", lambda: {})
         monkeypatch.setattr(integ, "sync_floor", lambda: None)  # 2026-12-09：隔离全局地板
         risk._AGG_CACHE.clear()
-        return risk.data_integrity_api(freq="1D", payload={"username": "t"})
+        return risk._compute_integrity(freq="1D")
 
     def test_purified_symbol_columns(self, monkeypatch):
         """净化标的：suspended_days=len(_susp) 且 raw_expected>expected（扣停牌可见）。"""
