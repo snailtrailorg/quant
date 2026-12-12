@@ -206,7 +206,13 @@ const openRepair = async (row) => {
       repairForm.value.start = gaps.value[0].start
       repairForm.value.end = gaps.value[gaps.value.length - 1].end
     }
-  } catch { /* 明细不可读时用空表单手填 */ }
+  } catch { /* 明细不可读时下方兜底 */ }
+  // 精确缺口未算出（快照 gap_segments>0 但 gaps 空）⇒ 用快照数据范围预填，不让用户面对空表单
+  if (!repairForm.value.start || !repairForm.value.end) {
+    repairForm.value.start = String(row.first || '').replace(/-/g, '')
+    repairForm.value.end = String(row.last || '').replace(/-/g, '')
+    ElMessage.warning(t('dataIntegrity.gapsFallback'))
+  }
 }
 
 const onRepair = async () => {

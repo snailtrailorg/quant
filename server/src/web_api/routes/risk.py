@@ -1141,6 +1141,7 @@ def data_integrity_repair_api(body: dict = Body(...),
         freq = freq_of(sid) or "1D"
         old = next((x for x in read_all(freq) if x["symbol"] == symbol), None)
         if old:
-            upsert_one({**old, "gap_segments": 0, "gap_days": 0,
+            # read_all 返回不含 freq 列——必须显式补上（否则 upsert_one 命名参数缺 freq → 500）
+            upsert_one({**old, "freq": freq, "gap_segments": 0, "gap_days": 0,
                         "scanned_at": datetime.now(timezone.utc).isoformat()})
     return r

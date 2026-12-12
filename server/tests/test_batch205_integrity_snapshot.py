@@ -167,3 +167,33 @@ class TestNoFullTableScan:
                                    expected_dates=["20260101", "20260102"])
         sql = str(conn.execute.call_args.args[0])
         assert "WHERE symbol = ANY(%s)" in sql, "缺口查询必须限定 symbol 范围（禁全表扫描）"
+
+
+class TestRepairClientPath:
+    def test_repair_refresh_includes_freq(self):
+        """端到端 bug：repair 成功后 upsert_one 缺 freq → 500（read_all 不带 freq 键）。"""
+        from src.web_api.routes import risk
+        with patch.object(risk, "get_conn_for_heavy_read", create=True), \
+             patch("src.data_platform.integrity_snapshot.read_all",
+                   return_value=[{"symbol": "X", "pct": 90.0}]), \
+             patch("src.data_platform.integrity_snapshot.upsert_one") as up, \
+             patch("src.data_sync.engine.backfill_symbol", return_value={"status": "success"}), \
+             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"):
+            r = risk.data_integrity_repair_api(
+                body={"sync_id": "astock_daily", "symbol": "X", "start": "20260101", "end": "20260102"},
+                payload={"username": "tester"})
+        assert up.called
+        assert up.call_args.args[0]["freq"] == "1D", "upsert 必须显式补 freq"
+
+    def test_pull_daily_falls_back_to_daily_when_probar_empty(self):
+        """端到端 bug：pro_bar 单日返回空 → 回落 pro.daily（pull_daily 改）。"""
+        from src.data_platform.adapters.base import TushareAdapter
+        a = TushareAdapter()
+        pro = MagicMock()
+        pro.pro_bar.return_value = None  # pro_bar 空
+        pro.daily.return_value = MagicMock(empty=False, columns=["ts_code", "trade_date"])
+        a.get_client = lambda: pro
+        a.to_source_symbol = lambda s: s
+        df = a.pull_daily("X", "20221102", "20221102", kind="astock")
+        pro.daily.assert_called_once()
+        assert df is not None

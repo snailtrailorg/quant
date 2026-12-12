@@ -341,7 +341,14 @@ class TushareAdapter(BaseDataAdapter):
             try:
                 df = pro.pro_bar(ts_code=symbol, freq="D", start_date=start, end_date=end, adj=adj)
             except Exception:
-                df = pro.daily(ts_code=symbol, start_date=start, end_date=end)
+                df = None
+            # pro_bar 对单日/短区间常返回空（实测 20221102 单日 repair=empty）——
+            # 回落 pro.daily 同一标的同区间（daily 是 pro_bar 的底层接口，单日稳定）
+            if df is None or df.empty:
+                try:
+                    df = pro.daily(ts_code=symbol, start_date=start, end_date=end)
+                except Exception:
+                    df = None
         if df is None or df.empty:
             return pd.DataFrame()
         if "adj_factor" not in df.columns:
