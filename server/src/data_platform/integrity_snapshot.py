@@ -63,6 +63,67 @@ def read_all(freq: str) -> list[dict]:
              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
 
 
+def sid_for_symbol(symbol: str, fallback: str) -> str:
+    """按 SM category 真源判定该标的的 daily sid（新品类归一，禁前端后缀猜）。"""
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        r = conn.execute("SELECT category FROM security_master WHERE vt_symbol=%s", (symbol,)).fetchone()
+    cat = r[0] if r else ""
+    mapping = {"stock": "astock_daily", "convertible": "cb_daily",
+               "listed_fund": "listed_fund_daily", "fund": "listed_fund_daily",
+               "reits": "listed_fund_daily"}
+    if symbol.endswith(".XBIN"):
+        return "binance_perp_daily"
+    if symbol.endswith(".XOKX"):
+        return "okx_perp_daily"
+    return mapping.get(cat, fallback)
+
+
+def recompute_row(freq: str, symbol: str, floor_date: str | None = None) -> dict | None:
+    """单标的按真源重算快照行（repair 成功后刷新用；零 API、单标的 SQL <0.1s）。
+
+    expected 用层1 `expected_bars` 现算（与 _compute_integrity 同口径：日历/停牌/乘数），
+    不沿用旧快照值——根治"快照 pct/gap_segments 陈旧误导"（2026-12-12）。
+    """
+    from src.data_platform.db import get_conn
+    table = "bar_1D" if freq == "1D" else f"bar_{freq}"
+    with get_conn() as conn:
+        r = conn.execute(
+            f"SELECT count(*), (min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
+            f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date FROM {table} WHERE symbol=%s",
+            (symbol,)).fetchone()
+    if not r or not r[1] or not r[2]:
+        return None
+    count, first, last = r
+    # 地板后行数（与 _compute_integrity 分子同口径）
+    if floor_date:
+        with get_conn() as conn:
+            # 上海日期口径（与 compute_gaps_bulk/_compute_integrity 一致，避免 UTC 错位）
+            c_eff = conn.execute(
+                f"SELECT count(*) FROM {table} WHERE symbol=%s AND "
+                f"(ts AT TIME ZONE 'Asia/Shanghai')::date >= to_date(%s,'YYYYMMDD')",
+                (symbol, floor_date)).fetchone()[0]
+    else:
+        c_eff = count
+    cal = get_expected_dates()
+    segs = compute_gaps_bulk(freq, {symbol: (first.strftime("%Y%m%d"), last.strftime("%Y%m%d"))},
+                             expected_dates=cal, floor_date=floor_date).get(symbol, [])
+    # expected 现算（与面板 _compute_integrity 同口径，不传旧值）
+    from src.data_platform.integrity import (expected_bars, is_crypto, suspend_days_bulk)
+    from datetime import datetime as _dt
+    fl = _dt.strptime(floor_date, "%Y%m%d").date() if floor_date else None
+    first_eff = max(first, fl) if fl else first
+    open_days = [_dt.strptime(x, "%Y%m%d").date() for x in cal]
+    susp = [] if is_crypto(symbol) else (suspend_days_bulk(first_eff, last, {symbol}).get(symbol) or [])
+    expected = expected_bars(freq, symbol, first_eff, last, open_days,
+                             open_days[0] if open_days else None,
+                             open_days[-1] if open_days else None, suspend_days=susp)
+    pct = round(c_eff / expected * 100, 1) if expected else 0
+    return {"local_count": count, "first": first, "last": last, "expected": expected,
+            "pct": pct, "status": "complete" if pct >= 99 else ("partial" if pct > 0 else "missing"),
+            "gap_segments": len(segs), "gap_days": sum(1 for a, b in segs)}
+
+
 def read_page(freq: str, page: int = 1, size: int = 200) -> tuple[list[dict], dict]:
     """分页读快照 + SQL 聚合 summary（读缓存快路径：不拉全表到 Python）。"""
     page = max(1, int(page))

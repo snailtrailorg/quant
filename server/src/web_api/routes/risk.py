@@ -1123,25 +1123,44 @@ def data_integrity_gaps_api(freq: str = "1D", symbol: str = "",
 def data_integrity_repair_api(body: dict = Body(...),
                               payload: dict = Depends(require_perm("data_sync"))):
     """单标的就地回补（完整性页 RepairDialog 用）；引擎侧已持 symbol 锁与 lazy 互斥。"""
-    from src.data_sync.engine import backfill_symbol
+    from src.data_sync.engine import sync_symbol
     sid, symbol = body.get("sync_id"), body.get("symbol")
     start, end = body.get("start"), body.get("end")
     if not all((sid, symbol, start, end)):
         return {"error": "缺 sync_id/symbol/start/end"}
-    r = backfill_symbol(sid, symbol, start, end)
+    # sid 按 SM category 真源判定（前端只按后缀猜 astock，转债/基金会拉错品种）
+    from src.data_platform.integrity_snapshot import sid_for_symbol
+    sid = sid_for_symbol(symbol, sid)   # 真源判 sid，前端猜的只作兜底
+    # 用完整性驱动的 sync_symbol（真源 _find_gaps 找缺口逐段补，adapter 归一/品种路由/限频全对）
+    r = sync_symbol(sid, symbol, mode="auto")
     audit_log(payload["username"], "integrity_repair", f"{sid}:{symbol}:{start}~{end}")
-    # 回补成功后局部刷新该标的快照（方案 §4.2：pct 立即更新，不等下次扫描）
-    if r.get("status") == "success":
+    r["requested_range"] = [start, end]   # 前端表单值（sync_symbol 自动补全部缺口，不局限表单段）
+    # 回补成功后按真源刷新该标的快照（根治陈旧 pct/gap_segments 误导）
+    if r.get("status") in ("success", "uptodate"):
         # 轻量更新：不重算 pct（_compute_integrity 全量 23s，重活不进同步请求）。
         # 只把 gap_segments/gap_days 清 0（用户刚补的段）+ scanned_at 标记；
         # pct 保持旧值，前端文案已说明"下次扫描更新"——诚实且秒级返回。
         from src.data_platform.integrity_freq_map import freq_of
-        from src.data_platform.integrity_snapshot import upsert_one, read_all
+        from src.data_platform.integrity_snapshot import upsert_one, read_all, recompute_row
+        from src.data_platform.integrity import sync_floor
         from datetime import datetime, timezone
         freq = freq_of(sid) or "1D"
         old = next((x for x in read_all(freq) if x["symbol"] == symbol), None)
         if old:
-            # read_all 返回不含 freq 列——必须显式补上（否则 upsert_one 命名参数缺 freq → 500）
-            upsert_one({**old, "freq": freq, "gap_segments": 0, "gap_days": 0,
+            # 按真源重算该行（根治陈旧 pct/gap_segments 误导）——单标的 <0.1s
+            fl = sync_floor()
+            fresh = recompute_row(freq, symbol,
+                                  floor_date=fl.strftime("%Y%m%d") if fl else None)
+            base = fresh if fresh else {"local_count": old["local_count"], "first": old["first"],
+                                        "last": old["last"], "expected": old["expected"],
+                                        "pct": old["pct"], "status": old["status"],
+                                        "gap_segments": 0, "gap_days": 0}
+            upsert_one({**base, "freq": freq, "symbol": symbol,
+                        "suspended_days": old.get("suspended_days") or 0,
+                        "suggested_strategy": old.get("suggested_strategy"),
                         "scanned_at": datetime.now(timezone.utc).isoformat()})
+            # 诚实告知：引擎跑了但没拉到数据且仍有缺口 ⇒ 源端无该日数据，非代码故障
+            if base.get("gap_segments", 0) > 0:
+                r["warning"] = (f"仍有 {base['gap_segments']} 段缺口未补齐"
+                                "（源端可能无这些日子的数据，非系统故障）；可稍后重试或检查数据源")
     return r

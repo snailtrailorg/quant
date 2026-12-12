@@ -122,3 +122,5 @@ class TestMarkFloorDiscard:
         sql = str(conn.execute.call_args.args[0])
         assert "policy_discard" in sql and "state='open'" in sql and "gap_start <" in sql
         assert conn.execute.call_args.args[1] == ("20200101",)
+
+

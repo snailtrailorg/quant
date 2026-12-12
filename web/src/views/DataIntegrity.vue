@@ -233,10 +233,14 @@ const onRepair = async () => {
       start: repairForm.value.start.replace(/-/g, ''),
       end: repairForm.value.end.replace(/-/g, ''),
     })
-    if (r.status === 'success') {
-      ElMessage.success(t('dataIntegrity.repairDone'))
+    if (r.status === 'success' || r.status === 'uptodate') {
+      if (r.warning) ElMessage.warning(r.warning)
+      else if (r.status === 'uptodate') ElMessage.info(t('dataIntegrity.repairNoGap'))
+      else ElMessage.success(t('dataIntegrity.repairDone', {
+        n: (r.gaps_filled || []).length, pulled: r.pulled || 0,
+      }))
       repairVisible.value = false
-      await load()  // 快照仍是旧的，提示需重扫（刷 pct 由后端 refresh 决定）
+      await load()  // 后端已按真源重算该行快照
     } else {
       ElMessage.warning(r.reason || r.error || t('dataIntegrity.repairFailed'))
     }

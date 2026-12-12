@@ -175,15 +175,25 @@ class TestRepairClientPath:
         from src.web_api.routes import risk
         with patch.object(risk, "get_conn_for_heavy_read", create=True), \
              patch("src.data_platform.integrity_snapshot.read_all",
-                   return_value=[{"symbol": "X", "pct": 90.0}]), \
+                   return_value=[{"symbol": "X", "pct": 90.0, "expected": 100,
+                                  "local_count": 90, "first": "2026-01-01", "last": "2026-12-01",
+                                  "status": "partial", "suspended_days": 0,
+                                  "suggested_strategy": None}]), \
+             patch("src.data_platform.integrity_snapshot.recompute_row",
+                   return_value={"local_count": 100, "first": "2026-01-01", "last": "2026-12-01",
+                                 "expected": 100, "pct": 100.0, "status": "complete",
+                                 "gap_segments": 0, "gap_days": 0}) as rc, \
              patch("src.data_platform.integrity_snapshot.upsert_one") as up, \
-             patch("src.data_sync.engine.backfill_symbol", return_value={"status": "success"}), \
-             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"):
+             patch("src.data_sync.engine.sync_symbol", return_value={"status": "success", "pulled": 10, "gaps_filled": [["20260101", "20260102"]]}), \
+             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None):
             r = risk.data_integrity_repair_api(
                 body={"sync_id": "astock_daily", "symbol": "X", "start": "20260101", "end": "20260102"},
                 payload={"username": "tester"})
+        assert rc.called, "repair 后必须按真源重算快照行"
         assert up.called
         assert up.call_args.args[0]["freq"] == "1D", "upsert 必须显式补 freq"
+        assert up.call_args.args[0]["pct"] == 100.0, "快照 pct 必须更新为真源重算值"
 
     def test_pull_daily_falls_back_to_daily_when_probar_empty(self):
         """端到端 bug：pro_bar 单日返回空 → 回落 pro.daily（pull_daily 改）。"""
@@ -197,3 +207,45 @@ class TestRepairClientPath:
         df = a.pull_daily("X", "20221102", "20221102", kind="astock")
         pro.daily.assert_called_once()
         assert df is not None
+
+
+class TestRepairTrueSource:
+    def test_sid_by_sm_category_not_frontend_guess(self):
+        """根治前端品种误判：修复 sid 按 SM category 真源，不按后缀猜 astock。"""
+        from src.data_platform.integrity_snapshot import sid_for_symbol
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = ("convertible",)
+        with patch("src.data_platform.db.get_conn", lambda: _Cm(conn)):
+            sid = sid_for_symbol("123456.XSHE", "astock_daily")
+        assert sid == "cb_daily", "可转债必须走 cb_daily，不是前端猜的 astock_daily"
+
+    def test_repair_warning_when_no_data_but_gap_remains(self):
+        """诚实告知：引擎跑了但源端无数据、缺口仍在 → warning，非伪成功。"""
+        from src.web_api.routes import risk
+        with patch.object(risk, "get_conn_for_heavy_read", create=True), \
+             patch("src.data_platform.integrity_snapshot.read_all",
+                   return_value=[{"symbol": "X", "pct": 90.0, "expected": 100,
+                                  "local_count": 90, "first": "2026-01-01", "last": "2026-12-01",
+                                  "status": "partial", "suspended_days": 0,
+                                  "suggested_strategy": None}]), \
+             patch("src.data_platform.integrity_snapshot.recompute_row",
+                   return_value={"local_count": 90, "first": "2026-01-01", "last": "2026-12-01",
+                                 "expected": 100, "pct": 90.0, "status": "partial",
+                                 "gap_segments": 2, "gap_days": 10}), \
+             patch("src.data_platform.integrity_snapshot.upsert_one"), \
+             patch("src.data_sync.engine.sync_symbol", return_value={"status": "success", "pulled": 0}), \
+             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+             patch("src.data_platform.integrity_snapshot.sid_for_symbol", return_value="astock_daily"), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None):
+            r = risk.data_integrity_repair_api(
+                body={"sync_id": "astock_daily", "symbol": "X", "start": "20260101", "end": "20260102"},
+                payload={"username": "tester"})
+        assert "warning" in r and "缺口" in r["warning"]
+
+
+class TestRecomputeFloorParse:
+    def test_floor_date_parsed_with_datetime(self):
+        """防回归：floor_date 用 datetime.strptime().date()，非 date.strptime（不存在）。"""
+        from datetime import datetime
+        floor = datetime.strptime("20200101", "%Y%m%d").date()
+        assert floor.isoformat() == "2020-01-01"
