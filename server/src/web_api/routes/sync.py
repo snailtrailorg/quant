@@ -22,6 +22,24 @@ _SID_RE = _re.compile(r"^[a-z0-9_]{1,64}$")          # sync_config.id 全集形�
 _DATE_RE = _re.compile(r"^\d{8}$")                    # YYYYMMDD（引擎契约）
 
 
+def _guard_sync_reentry(lock_key: str | list[str], label: str) -> None:
+    """同步提交防重入（用户 2026-12-12 要求）：任务持锁或进度 running ⇒ 409 拒绝重复排队。
+
+    锁键是真相（SyncLock 20s 心跳/60s TTL，进程死自然过期不卡死）；进度键 running 是
+    补充（提交到任务拿锁间的 ms 窗口）。多锁键（pool 两路径）任一命中即拒绝。
+    """
+    r = redis_client()
+    keys = [lock_key] if isinstance(lock_key, str) else lock_key
+    for key in keys:
+        if r.exists(key):
+            raise ApiError(409, "SYNC_ALREADY_RUNNING",
+                           f"{label} 正在运行，请等待完成（防重入，避免数据混乱）")
+        progress_key = key.replace("sync:lock:", "sync:type:", 1)
+        data = r.hgetall(progress_key)
+        if data and data.get(b"status") == b"running":
+            raise ApiError(409, "SYNC_ALREADY_RUNNING", f"{label} 正在启动，请稍后重试")
+
+
 def _validate_sid(sid: str) -> None:
     if not _SID_RE.match(sid):
         raise ApiError(400, "SYNC_SID_INVALID",
@@ -169,6 +187,7 @@ def trigger_sync_api(sid: str, backfill_from: str | None = None, payload: dict =
     _validate_sid(sid)            # D-1 配套：入口 4xx 预检（此前任意 sid 200，校验延后 worker）
     _validate_backfill(backfill_from)   # D-2：非法日期此前静默成功（abc 落 start 列）
     _validate_backfill_retention(sid, backfill_from)   # 批 171d-B DEF-11：裁剪窗互斥
+    _guard_sync_reentry(f"sync:lock:{sid}", sid)       # 防重入：类型级同步
     if sid == "bar_retention_sweep":
         # 批 158：清道夫手动通道（窗口收紧即清——Web 改小后即刻触发按新窗多删）
         from src.scheduler.tasks import bar_retention_sweep
@@ -197,6 +216,7 @@ def trigger_pool_data_api(full: bool = False, pool_id: str | None = None,
     注：pools.id/pool_symbols.pool_id 是 TEXT（迁移 0018）——盲审B-P0 实测 int 注解
     双死路（文本 ID→422 / 数字串→PG text=int 500），必须 str。
     """
+    _guard_sync_reentry(["sync:lock:pool_data", "sync:lock:pool_data_exec"], "池数据同步")
     from src.scheduler.tasks import pool_data_sync_task
     symbols = None
     if pool_id is not None:
@@ -244,6 +264,7 @@ def adj_factor_backfill_api(start_date: str | None = None, end_date: str | None 
 
     降级安全：积分未到账时任务返回 degraded（不抛异常不崩），到账后重新触发续填。
     """
+    _guard_sync_reentry("sync:lock:adj-factor", "复权因子回填")
     from src.scheduler.tasks import adj_factor_backfill_task
     task = adj_factor_backfill_task.delay(start_date, end_date)
     audit_log(payload["username"], "adj_factor_backfill", f"{start_date or '全历史'}~{end_date or '今'}")
@@ -319,6 +340,26 @@ def list_symbols_api(sid: str, q: str = "", page: int = 1, size: int = 9999,
     return list_symbols(sid, q=q, page=max(1, page), size=max(1, min(size, 9999)))
 
 
+@router.post("/api/sync/batch-repair/{sid}")
+def batch_repair_api(sid: str, body: dict = Body(...),
+                     payload: dict = Depends(require_perm("data_sync"))):
+    """批量逐标的回补（Celery 后台+流控，替代前端 50 个同步串行）。返回 task_id 供轮询。"""
+    _validate_sid(sid)
+    symbols = body.get("symbols") or []
+    if not isinstance(symbols, list) or not symbols:
+        raise ApiError(400, "SYNC_BATCH_EMPTY", "symbols 须为非空标的列表")
+    # 单元素去空/去 NUL/限长（防超长串撑爆 Celery 消息），上限 10000 防滥用
+    symbols = [str(x).replace("\x00", "").strip()[:128] for x in symbols][:10000]
+    symbols = [x for x in symbols if x]
+    if not symbols:
+        raise ApiError(400, "SYNC_BATCH_EMPTY", "symbols 无有效标的")
+    _guard_sync_reentry(f"sync:lock:{sid}", sid)
+    from src.scheduler.tasks import batch_repair_symbols
+    task = batch_repair_symbols.delay(sid, symbols)
+    audit_log(payload["username"], "batch_repair", f"{sid}:{len(symbols)} symbols")
+    return {"status": "submitted", "task_id": task.id, "n_symbols": len(symbols)}
+
+
 @router.post("/api/sync/symbol/{sid}/{ts_code}")
 def sync_symbol_api(sid: str, ts_code: str, body: dict = Body(default={}),
                     payload: dict = Depends(require_perm("data_sync"))):
@@ -326,6 +367,7 @@ def sync_symbol_api(sid: str, ts_code: str, body: dict = Body(default={}),
     ts_code = ts_code.replace("\x00", "")   # 引擎键无 NUL 形态；防下游/审计炸
     from src.data_sync.engine import sync_symbol
     mode = body.get("mode", "auto") if body else "auto"
+    _guard_sync_reentry(f"sync:lock:symbol:{sid}:{ts_code}", f"{sid}:{ts_code}")
     result = sync_symbol(sid, ts_code, mode=mode)
     audit_log(payload["username"], "sync_symbol", f"{sid}:{ts_code}")
     return result
@@ -359,6 +401,7 @@ def delete_symbol_api(sid: str, ts_code: str,
 @router.post("/api/sync/all/{sid}")
 def sync_all_api(sid: str, payload: dict = Depends(require_perm("data_sync"))):
     """提交全市场全量重建（Celery 后台，返回 task_id）。"""
+    _guard_sync_reentry(f"sync:lock:{sid}", sid)       # 防重入：与类型级/批量互斥
     from src.scheduler.tasks import sync_all_symbols
     task = sync_all_symbols.delay(sid)
     audit_log(payload["username"], "sync_all", sid)

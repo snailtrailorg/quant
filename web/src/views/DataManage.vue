@@ -538,18 +538,11 @@ const onStrategyRepair = async (row) => {
       const r = await api.post(`/sync/trigger/${row.id}`, null, { params: { backfill_from: start } })
       if (r.task_id) startPoll(row, t('dataManage.strategyRepair'), r.task_id); else await _done()
     } else {
-      // 逐标的：串行复用现有 backfill 端点（不新建批量端点）
+      // 逐标的：提交 Celery 批量任务（后台串行+流控直到补完，替代原前端 cap=50 同步串行）
       const syms = advice.affected_symbols || []
-      const cap = 50
-      if (syms.length > cap) {
-        await ElMessageBox.confirm(t('dataManage.tooManySymbols', { n: syms.length, cap }),
-          t('dataManage.strategyRepair'), { type: 'warning' })
-      }
-      for (const s of syms.slice(0, cap)) {
-        // auto 模式：有数据→找缺口段逐段补（无需指定起止日）
-        await api.post(`/sync/symbol/${row.id}/${encodeURIComponent(s)}`, { mode: 'auto' })
-      }
-      await _done()
+      const r = await api.post(`/sync/batch-repair/${row.id}`, { symbols: syms })
+      if (r.task_id) startPoll(row, t('dataManage.strategyRepair'), r.task_id)
+      else await _done()
     }
   } catch (e) { ElMessage.error(apiErr(e, t('common.failed'))) }
 }

@@ -858,8 +858,15 @@ def adj_factor_backfill_task(self, start_date: str | None = None, end_date: str 
 
 
     from src.data_sync.engine import backfill_adj_factor
+    from src.data_sync.sync_lock import SyncLock
     from src.task_manager import complete_task, create_task, update_heartbeat
     task_id = self.request.id
+    # 任务级防重入（与提交端点守卫 sync:lock:adj-factor 同键）——全程持锁，finally 释放
+    lock = SyncLock("adj-factor")
+    lock.acquire()
+    if not lock.acquired:
+        return {"status": "skipped", "reason": "复权因子回填正在运行（防重入）"}
+    lock.start_heartbeat()
     create_task(task_id, "复权因子回填", "sync", "manual", "system",
                 {"start": start_date, "end": end_date})
     r = business_redis(socket_timeout=2, socket_connect_timeout=2)
@@ -885,6 +892,8 @@ def adj_factor_backfill_task(self, start_date: str | None = None, end_date: str 
         r.expire(key, 7200)
         complete_task(task_id, "failed", str(e)[:200])
         raise
+    finally:
+        lock.release()
 
 
 @app.task(name="src.scheduler.tasks.pool_data_sync_task",
@@ -1677,6 +1686,16 @@ def sync_all_symbols(self, sync_id: str):
         # 同步 last_status=running + last_sync_count=done（DataManage 页展示）
         _mark("running", i)
 
+    # 任务级防重入（与 batch/类型级 SyncLock(sid) 同键）——防全量与批量并发写同表
+    from src.data_sync.sync_lock import SyncLock
+    lock = SyncLock(sync_id)
+    lock.acquire()
+    if not lock.acquired:
+        r.hset(key, mapping={"status": "skipped", "reason": "该同步项正在运行（防重入）"})
+        r.expire(key, 3600)
+        _mark("idle", 0)
+        return {"status": "skipped", "reason": "锁被占用"}
+    lock.start_heartbeat()
     _mark("running", 0)
     r.hset(key, mapping={"status": "running", "done": 0, "total": 0, "pct": 0, "current": ""})
     try:
@@ -1695,6 +1714,8 @@ def sync_all_symbols(self, sync_id: str):
         r.expire(key, 3600)
         _mark("idle", 0)  # 异常也恢复 idle（避免卡 running）
         raise
+    finally:
+        lock.release()
 
 
 # 第一档全局同步的 soft_time_limit 覆盖映射（U-3：全市场 batch 拉取带限速必超 300s 默认值）
@@ -3121,3 +3142,64 @@ def floor_reconcile_discard(self, new_floor_iso: str):
     from src.data_sync.engine import mark_floor_discard
     n = mark_floor_discard(new_floor_iso)
     return {"status": "success", "discarded": n}
+
+
+@app.task(name="src.scheduler.tasks.batch_repair_symbols",
+          bind=True, soft_time_limit=5400, time_limit=6000)
+def batch_repair_symbols(self, sync_id: str, symbols: list[str]):
+    """批量逐标的回补（后台+流控，替代前端 50 个同步串行）——用户 2026-12-12。
+
+    - 持 `SyncLock(sync_id)`：与类型级同步/全量天然互斥（防重入、避免数据混乱）
+    - 串行逐标的 `sync_symbol(mode='auto')`：每个已有单标锁 + rate_limit_context 流控
+    - 进度写 `sync:type:{sid}`：复用前端 startPoll，零轮询改动
+    - 不缩短时限：软 90min 保命闸，靠 max_span/单标锁/流控约束，正常远达不到
+    """
+    from src.data_sync.engine import sync_symbol
+    from src.data_sync.sync_lock import SyncLock
+    from src.task_manager import complete_task, create_task, update_heartbeat
+    task_id = self.request.id
+    create_task(task_id, f"批量回补 {sync_id}", "sync", "manual", "system",
+                {"sync_id": sync_id, "n_symbols": len(symbols)})
+    r = business_redis(socket_timeout=2, socket_connect_timeout=2)
+    key = f"sync:type:{sync_id}"
+    r.hset(key, mapping={"status": "running", "done": 0, "total": len(symbols),
+                         "pct": 0, "current": "", "mode": "batch_repair"})
+    r.expire(key, 7200)
+    with SyncLock(sync_id) as lock:
+        if not lock.acquired:
+            r.hset(key, mapping={"status": "skipped", "reason": "该同步项正在运行（防重入）"})
+            r.expire(key, 7200)
+            complete_task(task_id, "failed", "锁被占用")
+            return {"status": "skipped", "reason": "锁被占用"}
+        done = 0
+        results = []
+        try:
+            for sym in symbols:
+                # 每个标的：sync_symbol 内部持 symbol 锁 + rate_limit 流控（不另造）
+                res = sync_symbol(sync_id, sym, mode="auto")
+                results.append({"symbol": sym, "status": res.get("status"),
+                                "pulled": res.get("pulled", 0)})
+                done += 1
+                lock.heartbeat()
+                r.hset(key, mapping={
+                    "status": "running", "done": done, "total": len(symbols),
+                    "current": sym,
+                    "pct": round(done / len(symbols) * 100, 1) if symbols else 0,
+                    "rows_pulled": sum(x["pulled"] for x in results),
+                })
+                r.expire(key, 7200)
+                update_heartbeat(task_id, {"current": sym, "step": done, "total": len(symbols)})
+        except Exception as e:  # noqa: BLE001 — 中断留痕，已补的保留（幂等续跑）
+            logger.exception("batch_repair %s 中断", sync_id)
+            r.hset(key, mapping={"status": "error", "done": done, "total": len(symbols),
+                                 "error": f"{str(e)[:80]}（已补 {done}/{len(symbols)}，"
+                                          "已落库标的幂等；可重新提交跳过已完整标的续跑）"})
+            r.expire(key, 7200)
+            complete_task(task_id, "failed", str(e)[:200])
+            raise
+        # 成功态在释锁前写（避免 running+无锁瞬态被前端判 stale）
+        r.hset(key, mapping={"status": "success", "done": done, "total": len(symbols),
+                             "pct": 100, "rows_pulled": sum(x["pulled"] for x in results)})
+        r.expire(key, 7200)
+    complete_task(task_id, "completed", None)
+    return {"status": "success", "done": done, "rows_pulled": sum(x["pulled"] for x in results)}
