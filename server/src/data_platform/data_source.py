@@ -84,11 +84,32 @@ class DataSource(ABC):
         return FixedIntervalPolicy(self.DEFAULT_RATE_LIMITS, self._params.get("rate_limits") or {})
 
     def get_rate_limit(self, api_name: str) -> float:
-        """该 API 两次调用最小间隔（秒）。0=不限。委托限速策略（24 号聚合）。
+        """该 API 两次调用最小间隔（秒）。0=不限。
 
-        键=数据源接口名（Tushare 即 pro.xxx 的 xxx，与 sync_config.tushare_api 词汇表对齐）。
+        重构 I9 配置热生效：不再用构造时缓存的 `_policy`（改 DB 不生效），改为
+        TTL 10s 缓存重读 data_source.params 重建 policy——积分/单接口调整后 ≤10s 生效，
+        且不每次调用都查 DB。裸构造（interface_id=None，测试/降级）直接用自持 params。
         """
-        return self._policy.get_interval(api_name)
+        policy = self._policy
+        if self.interface_id is not None:
+            import time as _t
+            now = _t.monotonic()
+            cached = getattr(self, "_policy_ttl", 0.0)
+            if now > cached:
+                try:
+                    from .db import get_conn
+                    with get_conn() as conn:
+                        row = conn.execute(
+                            "SELECT params FROM data_source WHERE id=%s", (self.interface_id,)).fetchone()
+                    if row and row[0]:
+                        import json as _json
+                        self._params = _json.loads(row[0])
+                        self._policy = self._build_rate_policy()
+                except Exception:  # noqa: BLE001 — DB 抖动回落上次 policy
+                    pass
+                self._policy_ttl = now + 10.0
+            policy = self._policy
+        return policy.get_interval(api_name)
 
     def record_usage(self, api_calls: int = 1, api_name: str = "",
                     success: bool = True, latency_ms: int = 0,

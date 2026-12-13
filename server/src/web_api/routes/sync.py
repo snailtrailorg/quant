@@ -21,6 +21,18 @@ router = APIRouter(tags=["sync"])
 _SID_RE = _re.compile(r"^[a-z0-9_]{1,64}$")          # sync_config.id 全集形态（snake_case）
 _DATE_RE = _re.compile(r"^\d{8}$")                    # YYYYMMDD（引擎契约）
 
+# M0 SubmitResult.error_code → HTTP 码（双盲审 P0：原引用未定义的 _CODE_STATUS 致拒绝提交 500）
+_CODE_STATUS = {
+    "SYNC_ALREADY_RUNNING": 409,
+    "SYNC_SID_INVALID": 400,
+    "SYNC_TEMPORAL_INVALID": 400,
+    "SYNC_TEMPORAL_UNSUPPORTED": 400,
+    "SYNC_SCOPE_INVALID": 400,
+    "SYNC_DECISION_SCOPE_INVALID": 400,
+    "SYNC_TARGET_INVALID": 400,
+    "SYNC_BACKFILL_RETENTION_CONFLICT": 400,
+}
+
 
 def _guard_sync_reentry(lock_key: str | list[str], label: str) -> None:
     """同步提交防重入（用户 2026-12-12 要求）：任务持锁或进度 running ⇒ 409 拒绝重复排队。
@@ -36,7 +48,9 @@ def _guard_sync_reentry(lock_key: str | list[str], label: str) -> None:
                            f"{label} 正在运行，请等待完成（防重入，避免数据混乱）")
         progress_key = key.replace("sync:lock:", "sync:type:", 1)
         data = r.hgetall(progress_key)
-        if data and data.get(b"status") == b"running":
+        # redis_client() decode_responses=True → 键/值均为 str，按 bytes 比较恒 False（双盲审 A-P1）
+        st = data.get("status", data.get(b"status")) if data else None
+        if st in ("running", b"running"):
             raise ApiError(409, "SYNC_ALREADY_RUNNING", f"{label} 正在启动，请稍后重试")
 
 
@@ -58,27 +72,84 @@ def _validate_backfill(backfill_from: str | None) -> None:
         raise ApiError(400, "SYNC_BACKFILL_INVALID", f"backfill_from 非法日期: {e}")
 
 
-def _validate_backfill_retention(sid: str, backfill_from: str | None) -> None:
-    """批 171d-B（DEF-11）：回补段 ∩ 批 158 滚动裁剪窗 ⇒ 拒绝——防复活已裁数据与 GC 互搏。
+@router.post("/api/sync/jobs")
+def submit_job_api(body: dict = Body(...), payload: dict = Depends(require_perm("data_sync"))):
+    """提交同步作业（零评估，委托层3 M0）。"""
+    from src.scheduler.submit import submit_job
+    result = submit_job(body)
+    if not result.ok:
+        raise ApiError(_CODE_STATUS.get(result.error_code or "", 400),
+                       result.error_code or "SYNC_BAD_REQUEST", result.detail or "提交失败")
+    sid = str(body["sid"])
+    return {"status": "submitted", "job_id": result.job_id, "sid": sid,
+            "progress": f"sync:job:{result.job_id}"}
 
-    校验在 **trigger API 层**（engine 禁 ApiError 三死路：分层违例/异常吞没/celery 异步
-    400 不可达）。cutoff 用 date.today()（GC 侧 PG now() 为 UTC——边角 1 天模糊，接受并注释）。
-    retention_days NULL=无裁剪不拦（dev 实查非 NULL 仅 6 crypto 分钟档）。"""
-    if backfill_from is None:
-        return
-    from datetime import date as _d, timedelta as _td
-    from src.data_platform.db import get_conn
-    with get_conn() as conn:
-        row = conn.execute("SELECT retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
-    rd = row[0] if row else None
-    if not rd:
-        return
-    cutoff = _d.today() - _td(days=int(rd))
-    if _dt.datetime.strptime(backfill_from, "%Y%m%d").date() < cutoff:
-        raise ApiError(400, "SYNC_BACKFILL_RETENTION_CONFLICT",
-                       f"回补起点 {backfill_from} 落在滚动裁剪窗内（retention_days={rd}，"
-                       f"cutoff≈{cutoff}）——回补会复活已裁数据与 GC 互斥；"
-                       f"如确需深史请调大 retention_days 或临时置 NULL")
+
+@router.get("/api/sync/jobs/{sid}/progress")
+def job_progress_api(sid: str, job_id: str | None = None,
+                     payload: dict = Depends(require_perm("read"))):
+    """查作业进度（统一 sync:job:{job_id}，AsyncResult 兜底 + stale 判活）。"""
+    r = redis_client()
+    _INT = {"done", "total", "pct", "rows_pulled", "rows_saved", "expected_days",
+            "actual_days", "failed_dates_count", "api_calls", "rows"}
+    if job_id:
+        data = r.hgetall(f"sync:job:{job_id}")
+        if data:
+            out = {}
+            for k, v in data.items():
+                ks = k.decode() if isinstance(k, bytes) else k
+                vs = v.decode() if isinstance(v, bytes) else v
+                out[ks] = int(vs) if ks in _INT and str(vs).lstrip("-").isdigit() else vs
+            # 判活用提交时持久化的真实锁键（symbol scope = symbol:{sid}:{code}），
+            # 无锁键则回落 sync:lock:{sid}（兼容重构前旧作业）（双盲审 B-P1）
+            probe = out.get("lock_key") or f"sync:lock:{sid}"
+            if out.get("status") == "running" and not r.exists(probe):
+                out["status"] = "stale"
+                out["stale_reason"] = "锁已释放但进度未收尾（任务被杀/中断）"
+            return out
+        from src.scheduler.app import app as celery_app
+        res = celery_app.AsyncResult(job_id)
+        if res.state == "SUCCESS":
+            d = res.result or {}
+            return {"status": d.get("status", "success"), **{k: d[k] for k in
+                    ("strategy", "reason", "rows_pulled", "rows_saved", "error", "note") if k in d}}
+        if res.state in ("PENDING", "STARTED", "RETRY"):
+            return {"status": "running"}
+        if res.state == "FAILURE":
+            return {"status": "error", "error": str(res.result)[:120]}
+    return {"status": "idle"}
+
+
+@router.post("/api/sync/jobs/{sid}/cancel")
+def cancel_job_api(sid: str, body: dict = Body(...),
+                   payload: dict = Depends(require_perm("data_sync"))):
+    """协作式取消：写 cancel_requested=1，任务在标的边界安全点退出。"""
+    job_id = str(body.get("job_id") or "")
+    if not job_id:
+        raise ApiError(400, "SYNC_TARGET_INVALID", "缺 job_id")
+    r = redis_client()
+    key = f"sync:job:{job_id}"
+    data = r.hgetall(key)
+    # redis_client() decode_responses=True → str（双盲审 A-P1）
+    st = data.get("status", data.get(b"status")) if data else None
+    if st in ("success", "error", "skipped", b"success", b"error", b"skipped"):
+        return {"status": "already_done"}
+    r.hset(key, mapping={"cancel_requested": 1})
+    r.expire(key, 9000)
+    audit_log(payload["username"], "cancel_job", f"{sid}:{job_id}")
+    return {"status": "cancelled", "job_id": job_id}
+
+
+@router.patch("/api/data-source/{id}/rate-policy")
+def update_rate_policy(id: int, body: dict = Body(...),
+                       payload: dict = Depends(require_perm("data_sync"))):
+    """改数据源限流配置（rate_limits/pacer 两键，合并不覆盖其他 params 键）。"""
+    from src.data_platform.sync_constraints import load_source_params, merge_source_params
+    if load_source_params(id) is None:
+        raise ApiError(400, "SYNC_SID_INVALID", f"无此数据源 id={id}")
+    params = merge_source_params(id, body)
+    audit_log(payload["username"], "rate_policy", f"data_source:{id}")
+    return {"ok": True, "params": params}
 
 
 @router.get("/api/sync/config")
@@ -181,29 +252,6 @@ def update_sync_config_api(sid: str, body: dict, payload: dict = Depends(require
     return {"ok": True}
 
 
-@router.post("/api/sync/trigger/{sid}")
-def trigger_sync_api(sid: str, backfill_from: str | None = None, payload: dict = Depends(require_perm("data_sync"))):
-    """异步触发类型级同步：提交 Celery 后台任务，立即返回 task_id（不阻塞 HTTP）。"""
-    _validate_sid(sid)            # D-1 配套：入口 4xx 预检（此前任意 sid 200，校验延后 worker）
-    _validate_backfill(backfill_from)   # D-2：非法日期此前静默成功（abc 落 start 列）
-    _validate_backfill_retention(sid, backfill_from)   # 批 171d-B DEF-11：裁剪窗互斥
-    _guard_sync_reentry(f"sync:lock:{sid}", sid)       # 防重入：类型级同步
-    if sid == "bar_retention_sweep":
-        # 批 158：清道夫手动通道（窗口收紧即清——Web 改小后即刻触发按新窗多删）
-        from src.scheduler.tasks import bar_retention_sweep
-        task = bar_retention_sweep.delay()
-        audit_log(payload["username"], "trigger_sync", sid)
-        return {"status": "submitted", "task_id": task.id}
-    from src.scheduler.tasks import _CRYPTO_INTRADAY_SIDS, sync_via_celery, sync_via_celery_crypto
-    # 批 157：crypto 盘中档走宽时限变体（时限注册级约束 ⇒ 变体任务承接；sid 集单源 tasks.py）
-    if sid in _CRYPTO_INTRADAY_SIDS:
-        task = sync_via_celery_crypto.delay(sid, backfill_from)
-    else:
-        task = sync_via_celery.delay(sid, backfill_from)
-    audit_log(payload["username"], "trigger_sync", sid)
-    return {"status": "submitted", "task_id": task.id}
-
-
 @router.post("/api/sync/pool-data/trigger")
 def trigger_pool_data_api(full: bool = False, pool_id: str | None = None,
                           payload: dict = Depends(require_perm("data_sync"))):
@@ -284,108 +332,12 @@ def adj_factor_backfill_progress_api(payload: dict = Depends(require_perm("read"
     return out or {"status": "idle"}
 
 
-@router.get("/api/sync/trigger/{sid}/progress")
-def trigger_progress_api(sid: str, task_id: str | None = None,
-                         payload: dict = Depends(require_perm("read"))):
-    """查类型级同步进度（Valkey sync:type:{sid}，无则 Celery AsyncResult 兜底）。"""
-    r = redis_client()
-    data = r.hgetall(f"sync:type:{sid}")
-    _INT_FIELDS = {"done", "total", "pct", "rows_pulled", "rows_saved",
-                   "expected_days", "actual_days", "failed_dates_count"}
-    if data:
-        out = {}
-        for k, v in data.items():
-            ks = k.decode() if isinstance(k, bytes) else k
-            vs = v.decode() if isinstance(v, bytes) else v
-            out[ks] = int(vs) if ks in _INT_FIELDS and vs.lstrip("-").isdigit() else vs
-        # 批 157：活性判活读 SyncLock 锁键（20s 心跳续期/60s TTL，与源速解耦）——
-        # running 但锁已不存在 = 死残留（SIGKILL/撞锁/worker 亡后 Valkey 键 TTL 1h 内的假象）。
-        if out.get("status") == "running" and not r.exists(f"sync:lock:{sid}"):
-            out["status"] = "stale"
-            out["stale_reason"] = "锁已释放但进度键未收尾（任务被杀/中断）——以 sync_log 与 journal 为准"
-        return out
-    # 兜底：查 Celery AsyncResult（hash 过期/worker 重启时）
-    if task_id:
-        from src.scheduler.app import app as celery_app
-        res = celery_app.AsyncResult(task_id)
-        if res.state == "SUCCESS":
-            d = res.result or {}
-            # 批 171d-A：截断反馈透传跳③（AsyncResult 兜底——hash 过期窗口 FE 走此分支）。
-            _extra = {}
-            if d.get("next_from"):
-                _extra["next_from"] = d["next_from"]
-            if d.get("clamped"):
-                _extra["clamped"] = d["clamped"]
-            return {"status": d.get("status", "success"),
-                    "rows_pulled": d.get("rows_pulled", 0),
-                    "rows_saved": d.get("rows_saved", 0),
-                    "expected_days": d.get("expected_days") or 0,
-                    "actual_days": d.get("actual_days") or 0,
-                    "failed_dates_count": len(d.get("failed_dates") or []),
-                    **_extra}
-        if res.state in ("PENDING", "STARTED", "RETRY"):
-            return {"status": "running"}
-        if res.state == "FAILURE":
-            return {"status": "error", "error": str(res.result)[:120]}
-    return {"status": "idle"}
-
-
-# --- per-symbol 同步端点（2026-08-04 端点误删恢复，基于 engine 现有函数重建） ---
-
 @router.get("/api/sync/symbols/{sid}")
 def list_symbols_api(sid: str, q: str = "", page: int = 1, size: int = 9999,
                      payload: dict = Depends(require_perm("read"))):
     from src.data_sync.engine import list_symbols
     # 批27-10：page/size 下限钳制——负值致负 OFFSET 直接 PG 500
     return list_symbols(sid, q=q, page=max(1, page), size=max(1, min(size, 9999)))
-
-
-@router.post("/api/sync/batch-repair/{sid}")
-def batch_repair_api(sid: str, body: dict = Body(...),
-                     payload: dict = Depends(require_perm("data_sync"))):
-    """批量逐标的回补（Celery 后台+流控，替代前端 50 个同步串行）。返回 task_id 供轮询。"""
-    _validate_sid(sid)
-    symbols = body.get("symbols") or []
-    if not isinstance(symbols, list) or not symbols:
-        raise ApiError(400, "SYNC_BATCH_EMPTY", "symbols 须为非空标的列表")
-    # 单元素去空/去 NUL/限长（防超长串撑爆 Celery 消息），上限 10000 防滥用
-    symbols = [str(x).replace("\x00", "").strip()[:128] for x in symbols][:10000]
-    symbols = [x for x in symbols if x]
-    if not symbols:
-        raise ApiError(400, "SYNC_BATCH_EMPTY", "symbols 无有效标的")
-    _guard_sync_reentry(f"sync:lock:{sid}", sid)
-    from src.scheduler.tasks import batch_repair_symbols
-    task = batch_repair_symbols.delay(sid, symbols)
-    audit_log(payload["username"], "batch_repair", f"{sid}:{len(symbols)} symbols")
-    return {"status": "submitted", "task_id": task.id, "n_symbols": len(symbols)}
-
-
-@router.post("/api/sync/symbol/{sid}/{ts_code}")
-def sync_symbol_api(sid: str, ts_code: str, body: dict = Body(default={}),
-                    payload: dict = Depends(require_perm("data_sync"))):
-    _validate_sid(sid)
-    ts_code = ts_code.replace("\x00", "")   # 引擎键无 NUL 形态；防下游/审计炸
-    from src.data_sync.engine import sync_symbol
-    mode = body.get("mode", "auto") if body else "auto"
-    _guard_sync_reentry(f"sync:lock:symbol:{sid}:{ts_code}", f"{sid}:{ts_code}")
-    result = sync_symbol(sid, ts_code, mode=mode)
-    audit_log(payload["username"], "sync_symbol", f"{sid}:{ts_code}")
-    return result
-
-
-@router.post("/api/sync/symbol/{sid}/{ts_code}/backfill")
-def backfill_symbol_api(sid: str, ts_code: str, body: dict = Body(...),
-                        payload: dict = Depends(require_perm("data_sync"))):
-    _validate_sid(sid)
-    for d in (body.get("start", ""), body.get("end", "")):
-        if d:
-            _validate_backfill(d if len(d) == 8 else d.replace("-", ""))
-    # 批 171d-B DEF-11：per-symbol 回补旁路同险（crypto 分钟档 retention_days 实存）——起点同校验。
-    _validate_backfill_retention(sid, body.get("start", "").replace("-", "") or None)
-    from src.data_sync.engine import backfill_symbol
-    result = backfill_symbol(sid, ts_code, body.get("start", ""), body.get("end", ""))
-    audit_log(payload["username"], "backfill_symbol", f"{sid}:{ts_code}:{body.get('start')}~{body.get('end')}")
-    return result
 
 
 @router.delete("/api/sync/symbol/{sid}/{ts_code}")
@@ -396,45 +348,6 @@ def delete_symbol_api(sid: str, ts_code: str,
     result = delete_symbol(sid, ts_code)
     audit_log(payload["username"], "delete_symbol", f"{sid}:{ts_code}")
     return result
-
-
-@router.post("/api/sync/all/{sid}")
-def sync_all_api(sid: str, payload: dict = Depends(require_perm("data_sync"))):
-    """提交全市场全量重建（Celery 后台，返回 task_id）。"""
-    _guard_sync_reentry(f"sync:lock:{sid}", sid)       # 防重入：与类型级/批量互斥
-    from src.scheduler.tasks import sync_all_symbols
-    task = sync_all_symbols.delay(sid)
-    audit_log(payload["username"], "sync_all", sid)
-    return {"task_id": task.id}
-
-
-@router.get("/api/sync/all/{sid}/progress")
-def sync_all_progress_api(sid: str, task_id: str | None = None,
-                           payload: dict = Depends(require_perm("read"))):
-    """查全量重建进度（Valkey sync:progress:{sid}，无则 Celery AsyncResult 兜底）。"""
-    r = redis_client()
-    data = r.hgetall(f"sync:progress:{sid}")
-    _INT_FIELDS = {"done", "total", "pct", "ok", "saved", "failed_count"}
-    if data:
-        out = {}
-        for k, v in data.items():
-            ks = k.decode() if isinstance(k, bytes) else k
-            vs = v.decode() if isinstance(v, bytes) else v
-            out[ks] = int(vs) if ks in _INT_FIELDS and vs.lstrip("-").isdigit() else vs
-        return out
-    if task_id:
-        from src.scheduler.app import app as celery_app
-        res = celery_app.AsyncResult(task_id)
-        if res.state == "SUCCESS":
-            d = res.result or {}
-            return {"status": d.get("status", "success"),
-                    "ok": d.get("ok", 0), "total": d.get("total", 0),
-                    "saved": d.get("saved", 0), "failed_count": d.get("failed_count", 0)}
-        if res.state in ("PENDING", "STARTED", "RETRY"):
-            return {"status": "running"}
-        if res.state == "FAILURE":
-            return {"status": "error", "error": str(res.result)[:120]}
-    return {"status": "idle"}
 
 
 @router.delete("/api/sync/data/{sid}")
@@ -542,51 +455,3 @@ def data_source_usage_api(payload: dict = Depends(require_perm("read"))):
             return {"today": [], "trend": []}
     return {"today": today, "trend": trend}
 
-
-@router.get("/api/sync/repair-advice/{sid}")
-def repair_advice_api(sid: str,
-                      payload: dict = Depends(require_perm("data_sync"))):
-    """数据集级策略建议（方案§5.1，层4编排）：从真源现算画像→同一选择器→建议。
-
-    画像构造器不读 sync_gap（派生视图禁读闸）；缺口段由完整性计算链 first/last/expected
-    + engine 日历函数现算。返回 {strategy, reason, api_calls, rows, affected_symbols, profile}。
-    """
-    _validate_sid(sid)
-    from src.data_platform.integrity_freq_map import freq_of
-    from src.data_platform.gap_profile import (RawGap, profile_gaps,
-                                                select_repair_strategy, budget_exceeded)
-    freq = freq_of(sid)
-    if freq is None:
-        return {"strategy": "不补", "reason": "该数据类别不纳入完整性缺口计算",
-                "affected_symbols": []}
-    from src.web_api.routes.risk import _compute_integrity
-    result = _compute_integrity(freq)
-    if result.get("error"):
-        return {"strategy": "不补", "reason": f"完整性计算失败：{result['error']}",
-                "affected_symbols": []}
-    # 从 _compute_integrity 已算结果构造粗粒度缺口（pct<100 标的，first~last 一段，
-    # 缺口行数=expected−local_count）——不在 HTTP 请求里再跑批量缺口 SQL（prod 必超时）。
-    # 精确日期段在用户点"修复"时由 gaps 端点单标的现算；选择器只需画像规模/跨度。
-    gaps: list[RawGap] = []
-    for it in result["items"]:
-        if float(it.get("pct") or 0) >= 100 or not it.get("first") or not it.get("last"):
-            continue
-        gaps.append(RawGap(
-            symbol=it["symbol"],
-            start=str(it["first"])[:10].replace("-", ""),
-            end=str(it["last"])[:10].replace("-", ""),
-            trading_days=max(1, int(it["expected"]) - int(it["local_count"])),
-            in_source_range=True, policy_discard=False, early_gap=False))
-    profile = profile_gaps(gaps)
-    if profile is None:
-        return {"strategy": "不补", "reason": "无 open 缺口（真源现算）", "affected_symbols": []}
-    from dataclasses import asdict
-    from src.data_sync.lazy_repair import read_threshold
-    th = read_threshold()
-    plan = select_repair_strategy(profile, th)
-    all_starts = sorted(g.start for g in gaps)
-    return {"strategy": plan.strategy, "reason": plan.reason,
-            "api_calls": plan.api_calls, "rows": plan.rows,
-            "affected_symbols": sorted({g.symbol for g in gaps}),
-            "backfill_from": all_starts[0] if all_starts else None,  # 真实缺口起点（非推算）
-            "profile": asdict(profile), "budget_exceeded": budget_exceeded(plan, th)}

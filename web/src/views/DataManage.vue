@@ -63,11 +63,11 @@
       <!-- 操作列：同步+策略回补(按缺口显隐)+全量重建+编辑+管理标的 -->
       <el-table-column prop="actions" :label="t('common.action')" width="175">
         <template #default="{ row }">
-          <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="row.status === 'running'" :disabled="navReadonly" />
-          <IconBtn v-if="row.integrity && row.integrity.gap_segments > 0" size="small" :icon="MagicStick"
+          <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="busy(row.id) === 'increment'" :disabled="navReadonly || !!busy(row.id)" />
+          <IconBtn v-if="row.integrity && (row.integrity.pct < 100 || row.status !== 'complete')" size="small" :icon="MagicStick"
                    :title="t('dataManage.strategyRepair') + (row.integrity.pct != null ? ' ' + row.integrity.pct + '%' : '')"
-                   @click="onStrategyRepair(row)" :disabled="navReadonly || row.integrity.stale || !row.integrity.scanned_at" />
-          <IconBtn size="small" :icon="RefreshRight" :title="t('dataManage.fullRebuild')" @click="onFullRebuild(row)" v-if="hasFullRebuild(row.id)" :disabled="navReadonly" />
+                   @click="openRepairDialog(row, 'auto')" :loading="busy(row.id) === 'auto' || busy(row.id) === 'history'" :disabled="navReadonly || row.integrity.stale || !!busy(row.id)" />
+          <IconBtn size="small" :icon="RefreshRight" :title="t('dataManage.fullRebuild')" @click="openRepairDialog(row, 'rebuild')" v-if="hasFullRebuild(row.id)" :loading="busy(row.id) === 'rebuild'" :disabled="navReadonly || !!busy(row.id)" />
           <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openCron(row)" />
           <IconBtn size="small" :icon="Setting" :title="t('dataManage.manageSymbols')" @click="goSymbols(row)" v-if="isPerSymbol(row.id)" />
         </template>
@@ -221,6 +221,11 @@
         <el-button type="primary" @click="saveCron" :disabled="navReadonly">{{ t('common.save') }}</el-button>
       </template>
     </el-dialog>
+
+    <!-- 统一修复确认框（三页复用组件）：打开即告知耗时，确认即提交 -->
+    <RepairDialog v-model="repairDlg.open" :sid="repairDlg.row?.id || ''" :symbol="repairDlg.row?.id || ''"
+                  :temporal="repairDlg.temporal" :busy="!!busy(repairDlg.row?.id)"
+                  @submit="onConfirmRepair" @close="v => repairDlg.open = v" />
   </div>
 </template>
 
@@ -239,7 +244,8 @@ import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
-import api, { meOnce } from '../api'
+import api, { meOnce, submitJob as submitJobApi, getJobProgress } from '../api'
+import RepairDialog from '../components/RepairDialog.vue'
 
 const { t } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
@@ -318,6 +324,8 @@ const role = ref(localStorage.getItem('role') || 'viewer')
 // localStorage 快照仅作首帧兜底；对齐 MainLayout 同源
 meOnce().then(me => { if (me?.role) role.value = me.role })
 const _pollingActive = ref(false)
+const busyBySid = ref({})  // 按 sid 记当前 temporal：同步/回补/全量按钮各自转，互不串
+const busy = id => busyBySid.value[id] || ''
 const setRowStatus = (id, status) => { configs.value = configs.value.map(c => c.id === id ? { ...c, status } : c) }
 
 // 批16 列显示配置（新列默认隐）：colDefs 不含名称/操作两锁定列
@@ -394,7 +402,7 @@ const changeProvider = async (row, newProvider) => {
     // 批27-23：后端事务化（原子：改 provider+删旧数据一次提交）→ 前端只两步（切换→全历史重建）
     const r = await api.post(`/sync/switch-provider/${row.id}`, { provider: newProvider })
     if (r.status !== 'success') throw new Error(r.error || 'switch failed')
-    await api.post(`/sync/all/${row.id}`)   // 重建独立触发（幂等可重试，失败不产生配置错位）
+    await submitJobApi({ sid: row.id, temporal: 'rebuild', scope: 'dataset', decision: 'explicit' })   // 重建走统一作业端点
     ElMessage.success(t('dataManage.providerSwitched'))
     await load()
   } catch (e) { ElMessage.error(apiErr(e, t('common.saveFailed'))) }
@@ -455,8 +463,8 @@ const notifyResult = (row, p, prefix) => {
       }).then(async () => {
         setRowStatus(row.id, 'running')
         try {
-          const r = await api.post(`/sync/trigger/${row.id}`, null, { params: { backfill_from: p.next_from } })
-          if (r.status === 'submitted') startPoll(row, t('dataManage.backfillTaskName', { name: row.name, value: p.next_from }), r.task_id)
+          const r = await submitJobApi({ sid: row.id, temporal: 'history', scope: 'dataset', decision: 'explicit', target: { window: { from: p.next_from } } })
+          if (r.status === 'submitted') startPoll(row, t('dataManage.backfillTaskName', { name: row.name, value: p.next_from }), r.job_id)
           else { notifyResult(row, r, t('dataManage.backfillTaskName', { name: row.name, value: p.next_from })); setRowStatus(row.id, 'idle') }
         } catch { ElMessage.error(t('dataManage.submitFailed')); setRowStatus(row.id, 'idle') }
       }).catch(() => {})
@@ -466,22 +474,24 @@ const notifyResult = (row, p, prefix) => {
   ElMessage[p.failed_dates_count ? 'warning' : 'success'](msg)
 }
 
-// 轮询类型级同步进度（异步化后 HTTP 立即返回 task_id，前端轮询 /sync/trigger/{sid}/progress）
-const startPoll = (row, name, task_id) => {
+// 轮询统一作业进度（重构后 HTTP 立即返回 task_id，轮询 /api/sync/jobs/{sid}/progress）
+// repairMode=true（回补/全量）时不写 row.status——避免同步按钮误转，loading 由 busyBySid 管
+const startPoll = (row, name, task_id, onFinish = null, repairMode = false) => {
   stopPoll()
   _pollingActive.value = true
   currentSync.value = { sid: row.id, name, task_id }
   let idleTicks = 0
   pollTimer = setInterval(async () => {
     try {
-      const p = await api.get(`/sync/trigger/${row.id}/progress`, { params: { task_id } })
+      const p = await getJobProgress(row.id, task_id)
       progress.value = p
       if (p.status === 'running') {
-        setRowStatus(row.id, 'running')
+        if (!repairMode) setRowStatus(row.id, 'running')  // 回补模式：只让回补按钮转，同步按钮不动
         idleTicks = 0
       } else if (p.status === 'idle') {
         if (++idleTicks > 15) {
           stopPoll()
+          if (onFinish) onFinish()
           ElMessage.warning(t('dataManage.pollTimeout', { name }))
           currentSync.value = null; progress.value = {}; setRowStatus(row.id, 'idle')
         }
@@ -489,18 +499,20 @@ const startPoll = (row, name, task_id) => {
         // 批 157 步4盲审（A/B 同撞）：stale=锁已释放但进度键未收尾（任务被杀/中断）——
         // 不是成功。二次确认（防释锁到写终态的 ms 级瞬态误报）后定性。
         await new Promise(r => setTimeout(r, 1500))
-        const p2 = await api.get('/sync/trigger/' + row.id + '/progress', { params: { task_id } })
+        const p2 = await getJobProgress(row.id, task_id)
         if (p2.status !== 'stale') return   // 瞬态：下轮轮询自然走正常分支
         stopPoll()
+        if (onFinish) onFinish()
         ElMessage.warning(name + ': ' + (p2.stale_reason || t('dataManage.staleFallback')))
         currentSync.value = null; progress.value = {}
         setRowStatus(row.id, 'idle')
         await load()
       } else {
         stopPoll()
+        if (onFinish) onFinish()
         notifyResult(row, p, name)
         currentSync.value = null; progress.value = {}
-        setRowStatus(row.id, 'idle')
+        if (!repairMode) setRowStatus(row.id, 'idle')
         await load()
       }
     } catch (e) { /* ignore 单次轮询失败 */ }
@@ -509,91 +521,58 @@ const startPoll = (row, name, task_id) => {
 const stopPoll = () => { if (pollTimer) { clearInterval(pollTimer); pollTimer = null }; _pollingActive.value = false }
 
 // 策略回补（批205）：按系统建议路由三接口；作用域/成本明示，逐标的串行不新建端点
-const onStrategyRepair = async (row) => {
+// 统一作业提交（重构 §4 M9）：四入口合一；轻操作一键，重操作走 RepairDialog 确认。
+// busyBySid 按 temporal 绑定——回补转回补钮、全量转全量钮、同步转同步钮，互不串。
+const submitJob = async (row, payload, nameKey, busyTemporal) => {
   if (_pollingActive.value) return
-  let advice
-  try { advice = await api.get(`/sync/repair-advice/${row.id}`) }
-  catch { ElMessage.error(t('common.failed')); return }
-  if (!advice || advice.strategy === '不补') {
-    ElMessage.info(advice?.reason || t('dataManage.noGap')); return
+  busyBySid.value = { ...busyBySid.value, [row.id]: busyTemporal }
+  const release = () => {
+    const m = { ...busyBySid.value }; delete m[row.id]; busyBySid.value = m
   }
-  const detail = `${t('dataManage.suggested')}: ${advice.strategy}\n${advice.reason || ''}\n`
-    + `${t('dataManage.estimatedCost')}: ${advice.api_calls} API / ${advice.rows} rows，${t('dataManage.affected')}: ${(advice.affected_symbols || []).length}`
-  const scopeHint = ['按日批量', '全量'].includes(advice.strategy)
-    ? `\n\n${t('dataManage.datasetScopeHint')}` : ''
   try {
-    await ElMessageBox.confirm(detail + scopeHint, t('dataManage.strategyRepair'), {
-      confirmButtonText: t('dataManage.strategyRepair'), cancelButtonText: t('common.cancel'),
-      type: advice.strategy === '全量' ? 'warning' : 'info',
-    })
-  } catch { return }
-  const _done = async () => { ElMessage.success(t('status.submitted')); await load() }
-  try {
-    if (advice.strategy === '全量') {
-      const r = await api.post(`/sync/all/${row.id}`)
-      if (r.task_id) startPoll(row, t('dataManage.fullRebuild'), r.task_id); else await _done()
-    } else if (advice.strategy === '按日批量') {
-      // 起点用 advise 返回的真实缺口起点（禁用 span_days 倒推——会补错日期）
-      const start = advice.backfill_from || undefined
-      const r = await api.post(`/sync/trigger/${row.id}`, null, { params: { backfill_from: start } })
-      if (r.task_id) startPoll(row, t('dataManage.strategyRepair'), r.task_id); else await _done()
-    } else {
-      // 逐标的：提交 Celery 批量任务（后台串行+流控直到补完，替代原前端 cap=50 同步串行）
-      const syms = advice.affected_symbols || []
-      const r = await api.post(`/sync/batch-repair/${row.id}`, { symbols: syms })
-      if (r.task_id) startPoll(row, t('dataManage.strategyRepair'), r.task_id)
-      else await _done()
-    }
-  } catch (e) { ElMessage.error(apiErr(e, t('common.failed'))) }
-}
-
-// 全量重建（危险操作）：确认后走 /sync/all/{sid}——逐标的从上市日重拉，不推进游标
-const onFullRebuild = async (row) => {
-  if (_pollingActive.value) return
-  try {
-    await ElMessageBox.confirm(t('dataManage.fullRebuildConfirm'), t('dataManage.fullRebuild'), {
-      confirmButtonText: t('dataManage.fullRebuild'), cancelButtonText: t('common.cancel'), type: 'warning',
-    })
-  } catch { return }
-  setRowStatus(row.id, 'running')
-  try {
-    const r = await api.post(`/sync/all/${row.id}`)
-    if (r.task_id) startPoll(row, t('dataManage.fullRebuild'), r.task_id)
-    else { ElMessage.success(t('status.submitted')); load() }
-  } catch (e) { ElMessage.error(apiErr(e, t('common.failed'))); setRowStatus(row.id, 'idle') }
-}
-
-const onTrigger = async (row) => {
-  if (_pollingActive.value) return
-  setRowStatus(row.id, 'running')
-  try {
-    const r = await api.post(`/sync/trigger/${row.id}`)
+    const r = await submitJobApi(payload)
     if (r.status === 'submitted') {
-      startPoll(row, t('dataManage.syncTaskName', { name: row.name }), r.task_id)
+      startPoll(row, nameKey, r.job_id, release, busyTemporal !== 'increment')
     } else {
-      notifyResult(row, r, t('dataManage.syncTaskName', { name: row.name }))
-      setRowStatus(row.id, 'idle')
+      release(); ElMessage.success(t('status.submitted')); await load()
     }
-  } catch (e) { ElMessage.error(t('dataManage.submitFailed')); setRowStatus(row.id, 'idle') }
+  } catch (e) {
+    release(); ElMessage.error(apiErr(e, t('common.failed')))
+  }
 }
 
-// 回补起始日期（批16 收编进编辑弹窗；el-date-picker 组件级校验天然只出合法日期，
-// value-format=YYYYMMDD 对齐后端契约 engine.sync 文档字符串，默认起始 30 天前）
-const submitBackfill = async () => {
-  const { id, name, date } = cronForm.value
+// 轻操作：增量一键提交
+const onTrigger = (row) => submitJob(
+  row,
+  { sid: row.id, temporal: 'increment', scope: 'dataset', decision: 'explicit' },
+  t('dataManage.syncTaskName', { name: row.name }), 'increment')
+
+// 重操作：统一确认框（打开零评估请求），确认后提交
+const repairDlg = ref({ open: false, row: null, temporal: 'auto', from: '' })
+const openRepairDialog = (row, temporal) => {
+  if (_pollingActive.value) return
+  repairDlg.value = { open: true, row, temporal, from: '' }
+}
+const onConfirmRepair = () => {
+  const { row, temporal, from } = repairDlg.value
+  if (!row) return
+  repairDlg.value = { ...repairDlg.value, open: false }
+  // UI 'auto' 意图 → temporal=increment 占位（不需 window）+ decision=auto（系统全权覆盖）
+  const payloadTemporal = temporal === 'auto' ? 'increment' : temporal
+  const payload = { sid: row.id, temporal: payloadTemporal, scope: 'dataset',
+                    decision: temporal === 'rebuild' ? 'explicit' : 'auto' }
+  if (from) payload.target = { window: { from } }
+  const nameKey = temporal === 'rebuild' ? t('dataManage.fullRebuild') : t('dataManage.strategyRepair')
+  submitJob(row, payload, nameKey, temporal)
+}
+
+// 编辑弹窗内回补：打开确认框，带 history 区间
+const submitBackfill = () => {
+  const { id, date } = cronForm.value
   const row = configs.value.find(c => c.id === id)
   if (!row || !date) return
   cronDialog.value = false
-  setRowStatus(id, 'running')
-  try {
-    const r = await api.post(`/sync/trigger/${id}`, null, { params: { backfill_from: date } })
-    if (r.status === 'submitted') {
-      startPoll(row, t('dataManage.backfillTaskName', { name, value: date }), r.task_id)
-    } else {
-      notifyResult(row, r, t('dataManage.backfillTaskName', { name, value: date }))
-      setRowStatus(id, 'idle')
-    }
-  } catch (e) { ElMessage.error(t('dataManage.submitFailed')); setRowStatus(id, 'idle') }
+  repairDlg.value = { open: true, row, temporal: 'history', from: date }
 }
 
 const onDelete = async (row) => {

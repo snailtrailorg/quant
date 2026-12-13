@@ -1,0 +1,242 @@
+"""重构 §4 M2 repair_sync_task 单测：评估边界、四执行面映射、market_meta 注入、
+checkpoint 续跑、协作取消、进度字段全集、防重入（I2/I7/I8）。"""
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+
+class _FakeRedis:
+    def __init__(self):
+        self.data = {}
+    def hgetall(self, key):
+        return self.data.get(key, {})
+    def hget(self, key, field):
+        d = self.data.get(key, {})
+        k = field.encode() if isinstance(field, str) else field
+        return d.get(k, d.get(field))
+    def hset(self, key, mapping=None, **kw):
+        self.data.setdefault(key, {}).update(
+            {k.encode() if isinstance(k, str) else k:
+             (str(v).encode() if isinstance(v, str) else v) for k, v in (mapping or {}).items()})
+    def exists(self, key):
+        return 1 if key in self.data else 0
+    def get(self, key):
+        v = self.data.get(key)
+        return v.encode() if isinstance(v, str) else v
+    def set(self, key, v, ex=None):
+        self.data[key] = v
+    def expire(self, key, ttl):
+        pass
+
+
+def _run_task(task, **kwargs):
+    task.push_request(id="test-job-1")
+    try:
+        return task.run(**kwargs)
+    finally:
+        task.pop_request()
+
+
+def _base_patches(r, sync_symbol=None, sync_all=None, sync=None):
+    lock = MagicMock()
+    lock.acquired = True
+    return [
+        patch("src.data_sync.sync_lock.SyncLock", return_value=lock),
+        patch("src.scheduler.tasks.business_redis", lambda **kw: r),
+        patch("src.task_manager.create_task"),
+        patch("src.task_manager.complete_task"),
+        patch("src.task_manager.update_heartbeat"),
+        patch("src.data_sync.engine.sync_symbol", side_effect=sync_symbol or (lambda *a, **k: {"pulled": 1})),
+        patch("src.data_sync.engine.sync_all", side_effect=sync_all or (lambda *a, **k: {"status": "success"})),
+        patch("src.data_sync.engine.sync", side_effect=sync or (lambda *a, **k: {"status": "success"})),
+    ]
+
+
+class TestDispatch:
+    def test_explicit_increment_calls_sync(self):
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.engine.sync", return_value={"status": "success"}) as s:
+            out = _run_task(repair_sync_task, sid="astock_daily", temporal="increment",
+                            scope="dataset", target={}, decision="explicit", origin="manual")
+        s.assert_called_once()
+        assert out["status"] == "success"
+
+    def test_explicit_rebuild_calls_sync_all(self):
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.sync_lock.SyncLock") as SL, \
+             patch("src.data_sync.engine.sync_all", return_value={"status": "success"}) as sa:
+            SL.return_value.acquired = True
+            _run_task(repair_sync_task, sid="astock_daily", temporal="rebuild",
+                      scope="dataset", target={}, decision="explicit", origin="manual")
+        sa.assert_called_once_with("astock_daily")
+        SL.assert_called_once_with("astock_daily")  # full 持 sid 锁
+
+    def test_auto_injects_market_meta(self):
+        """auto 必须传 market_meta 给 plan_repair（画像不阉割，I7）。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        plan = {"strategy": "不补", "reason": "test", "affected_symbols": [], "backfill_from": None}
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+             patch("src.scheduler.tasks._build_market_meta", return_value={"A": {"inception": None, "source_earliest": None}}), \
+             patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
+             patch("src.data_platform.integrity_snapshot.plan_repair", return_value=plan) as pr:
+            _run_task(repair_sync_task, sid="astock_daily", temporal="history",
+                      scope="dataset", target={}, decision="auto", origin="manual")
+        assert pr.called
+        assert "market_meta" in pr.call_args.kwargs, "plan_repair 必须收到 market_meta"
+
+
+class TestLifecycle:
+    def test_checkpoint_resume_skips_done(self):
+        """checkpoint 按 sid，重提从 last_done 续跑（I8）。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        r.data["sync:checkpoint:astock_daily"] = {
+            b"job_id": b"old", b"last_done": b"B",
+            b"scope": b"dataset", b"target": b"{}", b"ts": b"t"}
+        calls = []
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.sync_lock.SyncLock") as SL, \
+             patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}):
+            SL.return_value.acquired = True
+            # 逐标的策略：用 explicit+symbol 仅一个标的，改测 auto 逐标的
+            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+                 patch("src.scheduler.tasks._build_market_meta", return_value={}), \
+                 patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
+                 patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
+                     "strategy": "逐标的", "reason": "test",
+                     "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
+                _run_task(repair_sync_task, sid="astock_daily", temporal="history",
+                          scope="dataset", target={}, decision="auto", origin="manual")
+        # 断点 B：跳过 A，从 B 开始补 B、C
+        assert calls == ["B", "C"], f"应从 last_done 续跑，实际 {calls}"
+
+    def test_cancel_stops_at_symbol_boundary(self):
+        """cancel_requested=1 → 标的边界停（软取消，I8）。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        calls = []
+        def _sync(s, sym, mode):
+            calls.append(sym)
+            r.hset("sync:job:test-job-1", {"cancel_requested": 1})
+            return {"pulled": 1}
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.sync_lock.SyncLock") as SL, \
+             patch("src.data_sync.engine.sync_symbol", side_effect=_sync):
+            SL.return_value.acquired = True
+            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+                 patch("src.scheduler.tasks._build_market_meta", return_value={}), \
+                 patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
+                 patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
+                     "strategy": "逐标的", "reason": "test",
+                     "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
+                out = _run_task(repair_sync_task, sid="astock_daily", temporal="history",
+                                scope="dataset", target={}, decision="auto", origin="manual")
+        assert out["status"] == "skipped"
+        assert calls == ["A"], f"取消后应在当前标的完成即停，实际 {calls}"
+
+
+class TestConstraints:
+    def test_check_retention_single_source(self):
+        """M10 纯函数：NULL retention → ok；窗内 → 不 ok（I10）。"""
+        from src.data_platform.sync_constraints import check_retention
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (5,)
+        import contextlib
+        cm = contextlib.nullcontext(conn)
+        with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
+            r = check_retention("astock_daily", "20200101")
+        assert r.ok is False and r.cutoff is not None
+        conn.execute.return_value.fetchone.return_value = (None,)
+        with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
+            assert check_retention("astock_daily", "20200101").ok is True
+
+
+class TestProgressPayload:
+    def test_clamped_serialized_as_json_string(self):
+        """hset 值必须标量：clamped dict→JSON 串，round-trip 回原 dict。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        captured = {}
+        orig_hset = r.hset
+        def _cap(key, mapping=None, **kw):
+            if mapping and mapping.get("status") in ("success", "skipped"):
+                captured.update(mapping)
+            return orig_hset(key, mapping, **kw)
+        r.hset = _cap
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.engine.sync", return_value={
+                 "status": "success", "clamped": {"floor": None, "span": True},
+                 "next_from": "20250101"}):
+            _run_task(repair_sync_task, sid="astock_daily", temporal="history",
+                      scope="dataset", target={"window": {"from": "20240101"}},
+                      decision="explicit", origin="manual")
+        assert isinstance(captured.get("clamped"), str)
+        assert json.loads(captured["clamped"]) == {"floor": None, "span": True}
+        assert captured.get("next_from") == "20250101"
+
+
+class TestPlanRepairReal:
+    """P0 回归：plan_repair 真接 market_meta（不 mock），画像字段来自真源。"""
+    def test_plan_repair_accepts_market_meta(self):
+        import inspect
+        from src.data_platform.integrity_snapshot import plan_repair
+        sig = inspect.signature(plan_repair)
+        assert "market_meta" in sig.parameters, "plan_repair 必须接 market_meta（auto 画像不阉割）"
+
+    def test_profile_fields_not_hardcoded(self):
+        """plan_repair 源码不再硬编码 early_gap=False/in_source_range=True。"""
+        import inspect
+        from src.data_platform import integrity_snapshot
+        src = inspect.getsource(integrity_snapshot.plan_repair)
+        assert "early_gap = bool(inception" in src, "early_gap 须从 market_meta.inception 算"
+        assert "in_source_range = bool(" in src, "in_source_range 须从 source_earliest 算"
+        assert "in_source_range=True, policy_discard=False, early_gap=False" not in src
+
+
+class TestPolicyDiscardReal:
+    """I10 真路径：plan_repair 用注入的 sid 调 M10.check_retention，裁剪窗内段剔除。"""
+    def test_policy_discarded_segments_excluded(self):
+        from src.data_platform import integrity_snapshot as snap
+        rows = [{"symbol": "600000.XSHG", "pct": 80.0, "first": "2020-01-01",
+                 "last": "2026-01-01", "expected": 100, "local_count": 80}]
+        fake_rc = MagicMock(ok=False, reason="裁剪窗内")
+        with patch.object(snap, "read_all", return_value=rows), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None), \
+             patch("src.data_platform.sync_constraints.check_retention", return_value=fake_rc):
+            plan = snap.plan_repair("1D", market_meta={"_sid": "astock_daily"})
+        assert plan["policy_discarded"] == 1
+        assert plan["strategy"] == "不补"
+        assert "裁剪" in plan.get("note", "")
+
+    def test_normal_segment_kept(self):
+        from src.data_platform import integrity_snapshot as snap
+        rows = [{"symbol": "600000.XSHG", "pct": 80.0, "first": "2020-01-01",
+                 "last": "2026-01-01", "expected": 100, "local_count": 80}]
+        fake_rc = MagicMock(ok=True, reason="窗外")
+        with patch.object(snap, "read_all", return_value=rows), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None), \
+             patch("src.data_platform.sync_constraints.check_retention", return_value=fake_rc):
+            plan = snap.plan_repair("1D", market_meta={"_sid": "astock_daily"})
+        assert plan["policy_discarded"] == 0
+        assert "600000.XSHG" in plan.get("affected_symbols", [])

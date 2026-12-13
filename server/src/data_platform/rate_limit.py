@@ -242,16 +242,22 @@ def _get_pace_interval(ds) -> float:
         return 0.0
 
 
-def _pace(provider: str, acct, interval: float, api_name: str = "") -> None:
-    """provider 级总闸（批 73）：跨 API 键的供应商节奏上限——SET NX PX 占位+PTTL 重试。
+def _pace(provider: str, acct, interval: float, api_name: str = "", *,
+          per_api: bool = False) -> None:
+    """provider 总闸 / per-api 闸（批 73 + 重构 I3）：跨 worker 的 Valkey SET NX PX 占位。
 
-    与 per-api limiter 叠加（双 sleep 最坏=和，同线程串行可接受——docstring 声明）；
-    补 DailyQuotaPolicy「无聚合硬顶」缺口。interval<=0 短路不触 Valkey（现网默认零行为
-    变化零读放大）。fail-open：Valkey 故障=pacer 消失。30s 等待上限（节奏问题不该挂更久）。"""
+    - provider 总闸：key `rl:pace:{provider}:{acct}`，interval=params.pacer.min_interval≤30s
+    - per-api 闸：key `rl:pace:{provider}:{acct}:{api}`，interval=该 API 间隔（可 >30s 如 stk_mins 3600）
+    interval<=0 短路；fail-open：Valkey 故障=pacer 消失。
+    per-api 等待上限 = 完整 interval（可 >30s，如 stk_mins 3600s——全局限流语义）；
+    provider 总闸仍 30s（节奏问题不该挂更久）。"""
     if interval <= 0:
         return
-    key = f"rl:pace:{provider}:{acct}"
-    deadline = time.monotonic() + 30.0
+    key = f"rl:pace:{provider}:{acct}" + (f":{api_name}" if per_api and api_name else "")
+    # per-api 闸按真实间隔等待（stk_mins=3600s 则最多等 3600s——这才是全局限流的语义）；
+    # provider 总闸仍 30s（节奏问题不该挂更久，超则 fail-open 放行）。
+    wait_cap = float(interval) if per_api else 30.0
+    deadline = time.monotonic() + wait_cap
     while True:
         try:
             if _r().set(key, "1", nx=True, px=int(interval * 1000)):
@@ -293,10 +299,11 @@ def rate_limit_context(ds, api_name: str,
     if not breaker.allow():
         raise CircuitOpenError(
             f"数据源 {provider} 熔断打开中（连续失败达阈值，稍后半开探测）——本轮跳过")
-    _pace(provider, acct, _get_pace_interval(ds), api_name)
+    _pace(provider, acct, _get_pace_interval(ds), api_name)   # provider 总闸（≤30s）
     interval = (float(min_interval) if min_interval is not None
                 else ds.get_rate_limit(api_name))
-    limiter.acquire(api_name, interval)
+    _pace(provider, acct, interval, api_name, per_api=True)   # per-api 全局闸（跨 worker，I3）
+    limiter.acquire(api_name, interval)                       # 进程内兜底同线程节奏
     try:
         yield
     except Exception:

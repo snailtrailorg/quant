@@ -114,12 +114,13 @@ class TestBeatsRetired:
         for sid in _CRYPTO_INTRADAY_SIDS:
             assert _SYNC_ASYNC_DISPATCH[sid] == 5400
 
-    def test_sync_via_celery_has_track_switch(self):
-        """track 开关在位且默认为 True（手动触发仍建任务行，行为不变）。"""
-        from src.scheduler.tasks import sync_via_celery
-        sig = inspect.signature(sync_via_celery.run)
-        assert "track" in sig.parameters
-        assert sig.parameters["track"].default is True
+    def test_repair_sync_task_has_origin_switch(self):
+        """重构后 track 语义由 origin 参数承载：manual 建任务行、scheduler 不建。"""
+        from src.scheduler.tasks import repair_sync_task
+        sig = inspect.signature(repair_sync_task.run)
+        assert "origin" in sig.parameters
+        # origin 由 M0.submit_job 显式传（manual/scheduler），任务签名无默认值
+        assert sig.parameters["origin"].default is inspect.Parameter.empty
 
 
 # ─────────────── 2. 入口分工 ───────────────

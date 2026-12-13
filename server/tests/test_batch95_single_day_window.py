@@ -81,7 +81,9 @@ class TestRunIntegration:
                  "rebuild": "incremental", "pk_cols": ["ts_code", "trade_date"],
                  "float_cols": [], "text_cols": [], "overlap_days": None, "lag_trade_days": None}), \
              patch.object(PD, "_get_kline_adapter", return_value=_Ad()), \
-             patch.object(PD, "_get_rate_ds"), \
+             patch.object(PD, "_get_rate_ds", return_value=type("DS", (), {
+                 "provider": "tushare", "get_rate_limit": lambda self, a: 0.0,
+                 "get_param_float": lambda self, *a, **k: 0.0})()), \
              patch.object(PD, "_load_cursors", return_value={}), \
              patch.object(PD, "_sink_frame", return_value=1), \
              patch.object(PD, "_nearest_trade_day", return_value="20261016") as nd:

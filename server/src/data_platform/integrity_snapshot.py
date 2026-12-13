@@ -63,6 +63,67 @@ def read_all(freq: str) -> list[dict]:
              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
 
 
+def plan_repair(freq: str, th=None, market_meta: dict | None = None) -> dict:
+    """从快照构造画像→策略选择器→执行计划（零重活：读快照 <0.1s，禁 _compute_integrity 全量）。
+
+    重构 I7：market_meta 由层3 M2 构造注入（inception/source_earliest）——画像字段
+    early_gap/in_source_range 从真源算而非硬编码 False，选择器判据 2/5 全可达。
+    th 由调用方（层3/4）传入（层1 不 import 层3 lazy_repair）。
+    """
+    from src.data_platform.gap_profile import RawGap, profile_gaps, select_repair_strategy
+    from src.data_platform.integrity import sync_floor
+    from src.data_platform.sync_constraints import check_retention
+    market_meta = market_meta or {}
+    sid_for_retention = market_meta.get("_sid")
+    rows = read_all(freq)
+    floor = sync_floor()
+    gaps: list[RawGap] = []
+    policy_discarded = 0
+    discard_reasons: list[str] = []
+    for r in rows:
+        if float(r.get("pct") or 0) >= 100 or not r.get("first") or not r.get("last"):
+            continue
+        sym = r["symbol"]
+        start = str(r["first"])[:10].replace("-", "")
+        meta = market_meta.get(sym) or {}
+        inception = meta.get("inception")
+        source_earliest = meta.get("source_earliest")
+        early_gap = bool(inception and start <= inception.strftime("%Y%m%d"))
+        in_source_range = bool(source_earliest is None or start >= source_earliest.strftime("%Y%m%d"))
+        # policy_discard（I10 全路径一致）：全局地板前 或 落在 per-sid retention 裁剪窗内。
+        # sid 由层3 M2 经 market_meta._sid 注入（层1 不 import 层3）；M10.check_retention 唯一判定源。
+        rc = check_retention(sid_for_retention, start) if sid_for_retention else None
+        policy_discard = (bool(floor and start < floor.strftime("%Y%m%d"))
+                          or bool(rc and not rc.ok))
+        if policy_discard:
+            policy_discarded += 1
+            # 裁剪原因取自唯一判定源 M10.check_retention（I9），回填进度 note 让用户可见
+            if rc and getattr(rc, "reason", None) and rc.reason not in discard_reasons:
+                discard_reasons.append(rc.reason)
+            continue   # 地板前/裁剪窗内=主动不保留，不进回补清单（防复活已裁数据，I10）
+        gaps.append(RawGap(
+            symbol=sym, start=start,
+            end=str(r["last"])[:10].replace("-", ""),
+            trading_days=max(1, int(r.get("expected") or 0) - int(r.get("local_count") or 0)),
+            in_source_range=in_source_range, policy_discard=policy_discard, early_gap=early_gap))
+    detail = f"（{'；'.join(discard_reasons)}）" if discard_reasons else ""
+    profile = profile_gaps(gaps)
+    if profile is None:
+        reason = (f"全部 {policy_discarded} 段受地板/retention 限制（主动不保留），无需回补{detail}"
+                  if policy_discarded else "无缺口（快照真源）")
+        return {"strategy": "不补", "reason": reason, "affected_symbols": [],
+                "policy_discarded": policy_discarded, "note": reason}
+    plan = select_repair_strategy(profile, th)
+    starts = sorted(g.start for g in gaps)
+    return {"strategy": plan.strategy, "reason": plan.reason,
+            "api_calls": plan.api_calls, "rows": plan.rows,
+            "affected_symbols": sorted({g.symbol for g in gaps}),
+            "backfill_from": starts[0] if starts else None,
+            "policy_discarded": policy_discarded,
+            "note": (f"受地板/retention 限制跳过 {policy_discarded} 段（主动不保留）{detail}"
+                     if policy_discarded else "")}
+
+
 def sid_for_symbol(symbol: str, fallback: str) -> str:
     """按 SM category 真源判定该标的的 daily sid（新品类归一，禁前端后缀猜）。"""
     from src.data_platform.db import get_conn
@@ -77,6 +138,30 @@ def sid_for_symbol(symbol: str, fallback: str) -> str:
     if symbol.endswith(".XOKX"):
         return "okx_perp_daily"
     return mapping.get(cat, fallback)
+
+
+def sid_for_integrity_row(symbol: str, freq: str) -> str | None:
+    """按 SM category + freq 真源判定完整性某行的 daily/minute sid（禁前端后缀猜）。
+
+    双盲审 P0：DataIntegrity 行级修复曾前端按后缀猜 sid，convertible/fund 全误投
+    astock_daily。这里统一按 category 归一，freq 决定 daily/分钟族，未登记=返回
+    None（fail-safe，不提交）。仅有明确映射才回 sid。
+    """
+    if not symbol:
+        return None
+    crypto = symbol.endswith(".XBIN") or symbol.endswith(".XOKX")
+    if freq == "1D":
+        if symbol.endswith(".XBIN"):
+            return "binance_perp_daily"
+        if symbol.endswith(".XOKX"):
+            return "okx_perp_daily"
+        return sid_for_symbol(symbol, "") or None
+    if freq == "1min":
+        return "binance_perp_1min" if symbol.endswith(".XBIN") else (
+            "okx_perp_1min" if symbol.endswith(".XOKX") else "astock_minute")
+    if freq == "5min":
+        return "astock_minute_5min" if not crypto else None
+    return None
 
 
 def recompute_row(freq: str, symbol: str, floor_date: str | None = None) -> dict | None:

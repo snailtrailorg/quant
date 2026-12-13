@@ -4269,46 +4269,26 @@ def _expected_trade_dates(start: str, end: str) -> list[str]:
 
 def _find_gaps(kind: str, ts_code: str, first: str, last: str,
                table: str = "bar_1D") -> list[tuple[str, str]]:
-    """找该标的的缺口段（按交易日粒度，日线/分钟线通用）。
+    """找该标的缺口段——薄封装调层1 compute_gaps_bulk（算法单一真源，I1/I4）。
 
-    扫描范围只限本地数据区间（first~last）+ 尾部（last~今天），不扫上市日到今天全程
-    （老股全程要调几十次 trade_cal，且本地已有数据说明那区间基本完整）。
-    若要补上市日到 first 之间的早期缺口，用回补或全量重建。
-
-    比对预期交易日（trade_cal）与本地已有交易日，返回连续缺口段 [(start,end), ...]。
-    分钟线同样按交易日找缺口（一天多根视为一天有数据），缺口段再交给分钟线拉取按 stk_mins 限制分小段。
+    签名不变（callers sync_symbol/lazy_repair 零改）。扫描区间 first~今天；
+    expected_dates 用 _expected_trade_dates（日历真源），floor 不传（早期缺口
+    由 sync_symbol 的 auto 语义单独处理，此处只找本地区间内缺失）。
     """
     from src.data_platform.schema import to_vt_symbol
+    from src.data_platform.integrity_snapshot import compute_gaps_bulk, get_expected_dates
     vt = to_vt_symbol(ts_code)
-    today = date.today().strftime("%Y%m%d")
-
-    # 扫描区间：本地首日 ~ 今天
     if first is None:
-        return []  # 无本地数据，sync_symbol 的 cnt==0 分支已处理全量
-    scan_start = first
-    scan_end = today
-    expected = _expected_trade_dates(scan_start, scan_end)
-    local_set = set(_local_trade_dates(vt, table))
-
-    missing = [d for d in expected if d not in local_set]
-    if not missing:
         return []
-
-    # 连续交易日合并成段
-    missing.sort()
-    gaps = []
-    seg_start = missing[0]
-    prev_idx = expected.index(missing[0])
-    for d in missing[1:]:
-        idx = expected.index(d)
-        if idx == prev_idx + 1:
-            prev_idx = idx
-            continue
-        gaps.append((seg_start, expected[prev_idx]))
-        seg_start = d
-        prev_idx = idx
-    gaps.append((seg_start, expected[prev_idx]))
-    return gaps
+    today = date.today().strftime("%Y%m%d")
+    # 日历真源：优先 get_expected_dates（trade_cal），失败回落 _expected_trade_dates
+    expected = get_expected_dates() or _expected_trade_dates(first, today)
+    # compute_gaps_bulk 的 first_last 用 (first, today)——尾部也扫；表由参数指定
+    freq = {"bar_1D": "1D", "bar_1min": "1min", "bar_5min": "5min"}.get(table, "1D")
+    gaps_map = compute_gaps_bulk(
+        freq, {vt: (str(first)[:10].replace("-", ""), today)},
+        expected_dates=expected, floor_date=None)
+    return gaps_map.get(vt, [])
 
 
 def _pull_daily_df(adapter, ts_code: str, start: str, end: str, kind: str = "astock") -> "pd.DataFrame | None":

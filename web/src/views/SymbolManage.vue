@@ -79,7 +79,7 @@ import RefreshBtn from '../components/RefreshBtn.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Refresh } from '@element-plus/icons-vue'
 import { apiErr } from '../api'
-import api from '../api'
+import api, { submitJob as submitJobApi, getJobProgress } from '../api'
 
 const { t } = useI18n()
 const route = useRoute()
@@ -132,20 +132,33 @@ const load = async () => {
 }
 const onSearch = () => load()
 
+// 单标的同步改走统一作业端点（异步+轮询，替代 120s 同步 HTTP）
 const onSync = async (row) => {
   row._loading = true
   try {
-    const r = await api.post(`/sync/symbol/${syncId}/${row.ts_code}`, { mode: 'auto' }, { timeout: 120000 })
-    if (r.status === 'uptodate') {
-      ElMessage.info(t('symbol.uptodate', { code: row.ts_code }))
-    } else if (r.status === 'success') {
-      ElMessage.success(t('symbol.syncResult', { code: row.ts_code, mode: r.mode_used === 'full' ? t('backtest.modeSingle') : '', pulled: r.pulled, saved: r.saved, range: `${r.range[0]}~${r.range[1]}` }))
-    } else {
-      ElMessage.warning(t('symbol.syncWarn', { code: row.ts_code, status: r.status, error: r.error || '' }))
-    }
+    const r = await submitJobApi({ sid: syncId.value, temporal: 'increment', scope: 'symbol',
+                                   target: { symbol: row.ts_code }, decision: 'explicit' })
+    if (r.status === 'submitted') {
+      ElMessage.success(t('symbol.taskSubmitted', { id: r.job_id.slice(0, 8) }))
+      await progressUntilDone(r.job_id)
+    } else ElMessage.warning(t('symbol.syncFailed'))
     await load()
   } catch (e) { ElMessage.error(apiErr(e, t('symbol.syncFailed'))) }
   finally { row._loading = false }
+}
+// 统一进度轮询（新端点 /api/sync/jobs/{sid}/progress）
+const progressUntilDone = async (jobId) => {
+  for (let i = 0; i < 60; i++) {
+    await new Promise(r => setTimeout(r, 2000))
+    const p = await getJobProgress(syncId.value, jobId)
+    if (p.status !== 'running') {
+      if (p.status === 'success') ElMessage.success(t('symbol.backfillResult', { code: '', pulled: p.rows_pulled || 0, range: '' }))
+      else if (p.status === 'error') ElMessage.error(p.error || t('symbol.syncFailed'))
+      else if (p.status === 'stale') ElMessage.warning(p.stale_reason || t('symbol.statusQueryFailed'))
+      else if (p.status === 'skipped') ElMessage.warning(p.note || t('symbol.statusQueryFailed'))
+      break
+    }
+  }
 }
 
 const bfVisible = ref(false)
@@ -162,16 +175,16 @@ const onBackfill = (row) => {
 const doBackfill = async () => {
   bfLoading.value = true
   try {
-    const r = await api.post(`/sync/symbol/${syncId}/${bfSymbol.value}/backfill`,
-      { start: bfForm.value.start, end: bfForm.value.end }, { timeout: 120000 })
-    if (r.status === 'success') {
-      ElMessage.success(t('symbol.backfillResult', { code: bfSymbol.value, pulled: r.pulled, range: `${r.range[0]}~${r.range[1]}` }))
+    // 统一作业契约（删除的 /sync/symbol/.../backfill 不再调用）：显式单标的+历史窗口
+    const r = await submitJobApi({
+      sid: syncId.value, temporal: 'history', scope: 'symbol', decision: 'explicit',
+      target: { symbol: bfSymbol.value, window: { from: bfForm.value.start, to: bfForm.value.end } }
+    })
+    if (r.status === 'submitted') {
+      ElMessage.success(t('symbol.taskSubmitted', { id: r.job_id.slice(0, 8) }))
       bfVisible.value = false
+      await progressUntilDone(r.job_id)
       await load()
-    } else if (r.status === 'empty') {
-      ElMessage.warning(t('symbol.backfillEmpty', { code: bfSymbol.value }))
-    } else {
-      ElMessage.error(r.error || t('symbol.backfillFailed'))
     }
   } catch (e) { ElMessage.error(apiErr(e, t('symbol.backfillFailed'))) }
   finally { bfLoading.value = false }
@@ -189,8 +202,9 @@ const onDelete = async (row) => {
 const onSyncAll = async () => {
   try {
     await ElMessageBox.confirm(t('symbol.confirmSyncAll', { title: title.value }), t('symbol.syncAllTitle'), { type: 'warning' })
-    const r = await api.post(`/sync/all/${syncId}`)
-    ElMessage.success(t('symbol.taskSubmitted', { id: r.task_id.slice(0, 8) }))
+    const r = await submitJobApi({ sid: syncId.value, temporal: 'rebuild', scope: 'dataset', decision: 'explicit' })
+    taskId.value = r.job_id   // 双盲审 A-P1：不落 job_id 则进度恒 idle
+    ElMessage.success(t('symbol.taskSubmitted', { id: r.job_id.slice(0, 8) }))
     allRunning.value = true
     startProgress()
   } catch (e) { if (e !== 'cancel') ElMessage.error(t('symbol.submitFailed')) }
@@ -200,8 +214,7 @@ const startProgress = () => {
   stopProgress()
   progressTimer = setInterval(async () => {
     try {
-      const params = taskId.value ? { task_id: taskId.value } : {}
-      const p = await api.get(`/sync/all/${syncId}/progress`, { params })
+      const p = await getJobProgress(syncId.value, taskId.value)
       progress.value = p
       if (p.status === 'running') {
         allRunning.value = true
@@ -220,6 +233,10 @@ const startProgress = () => {
           await load()
         } else if (p.status === 'error') {
           stopProgress()
+        } else if (p.status === 'stale') {
+          allRunning.value = false
+          ElMessage.warning(p.stale_reason || t('symbol.statusQueryFailed'))
+          stopProgress()
         }
       }
     } catch { /* ignore */ }
@@ -233,7 +250,7 @@ onMounted(async () => {
     load(),
     (async () => {
       try {
-        const p = await api.get(`/sync/all/${syncId}/progress`)
+        const p = await getJobProgress(syncId.value, taskId.value)
         progress.value = p
         if (p.status === 'running') { allRunning.value = true; startProgress() }
       } catch (e) { console.error(e) }

@@ -309,8 +309,12 @@ def test_scheduler_returns_async_dispatch_detail():
     TZ_CN = timezone(timedelta(hours=8))
     past = (datetime.now(TZ_CN) - timedelta(days=1)).replace(tzinfo=None)
     row = ("pool_data", "*/5 * * * *", True, "idle", "20260901", past, "none")
+    # 重构后派发走 M0.submit_job（同源守卫）——mock 它而非旧 sync_via_celery.apply_async
+    from src.scheduler.submit import SubmitResult
     with patch("src.data_platform.db.get_conn", return_value=_sched_conn(row)), \
-         patch.object(tasks.sync_via_celery, "apply_async") as ap:
+         patch("src.scheduler.submit.submit_job", return_value=SubmitResult(True, job_id="t1")) as sj:
         r = tasks.data_sync_scheduler()
     assert r["triggered"] == [{"id": "pool_data", "dispatched": "async"}]
-    ap.assert_called_once()
+    sj.assert_called_once()
+    assert sj.call_args.args[0]["sid"] == "pool_data"
+    assert sj.call_args.args[0]["origin"] == "scheduler"

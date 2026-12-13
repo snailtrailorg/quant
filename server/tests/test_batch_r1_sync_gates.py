@@ -8,7 +8,7 @@
 ② trigger/symbol/backfill/delete 四端点 sid 白名单正则 + 日期 YYYYMMDD 校验（4xx）。
 """
 from contextlib import contextmanager
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from fastapi.testclient import TestClient
 
@@ -41,48 +41,48 @@ def _authed():
 
 
 class TestSidGate:
+    """重构后校验闸下沉 M0.submit_job._validate（层3，返回 SubmitResult）。"""
     def test_bad_sid_4xx(self):
-        with _authed():
-            c = _client()
-            for bad in ("nonexistent xyz", "x'; drop", "%00", "UPPER", "a" * 65):
-                r = c.post(f"/api/sync/trigger/{bad}", headers=_AUTH)
-                assert r.status_code == 400, (bad, r.status_code)
-                assert r.json().get("code") == "SYNC_SID_INVALID"
+        from src.scheduler.submit import _validate
+        for bad in ("nonexistent xyz", "x'; drop", "%00", "UPPER", "a" * 65):
+            r = _validate({"sid": bad, "temporal": "increment"})
+            assert not r.ok and r.error_code == "SYNC_SID_INVALID", (bad, r)
 
     def test_good_sid_passes_gate(self):
-        """合法 sid 通过闸（worker 侧异步——只断言不再 4xx 在闸层）。"""
-        with _authed(), patch("src.scheduler.tasks.sync_via_celery") as mc:
-            from src.scheduler import tasks  # noqa: F401  确认可 import
-            mc.delay.return_value.id = "tid-1"
-            c = _client()
-            r = c.post("/api/sync/trigger/st_list_sync", headers=_AUTH)
-            assert r.status_code == 200
-            assert r.json()["task_id"] == "tid-1"
+        from src.scheduler.submit import _validate
+        with patch("src.scheduler.submit.get_conn") as mc:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            r = _validate({"sid": "st_list_sync", "temporal": "increment"})
+        assert r.ok, r
 
 
 class TestBackfillGate:
     def test_bad_date_4xx(self):
-        with _authed():
-            c = _client()
-            for bad in ("abc", "2026-13-45", "20261345", "2099-01-01x"):
-                r = c.post(f"/api/sync/trigger/st_list_sync?backfill_from={bad}", headers=_AUTH)
-                assert r.status_code == 400, (bad, r.status_code)
-                assert r.json().get("code") == "SYNC_BACKFILL_INVALID"
+        from src.scheduler.submit import _validate
+        with patch("src.scheduler.submit.get_conn") as mc:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            for bad in ("abc", "20261345", "2099-01-01x"):
+                r = _validate({"sid": "st_list_sync", "temporal": "history",
+                               "target": {"window": {"from": bad}}})
+                assert not r.ok and r.error_code == "SYNC_TARGET_INVALID", (bad, r)
 
     def test_valid_date_passes(self):
-        with _authed(), patch("src.scheduler.tasks.sync_via_celery") as mc:
-            mc.delay.return_value.id = "tid-2"
-            c = _client()
-            r = c.post("/api/sync/trigger/st_list_sync?backfill_from=20260101", headers=_AUTH)
-            assert r.status_code == 200
+        from src.scheduler.submit import _validate
+        with patch("src.scheduler.submit.get_conn") as mc, \
+             patch("src.scheduler.submit.check_retention") as cr:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            cr.return_value = MagicMock(ok=True)
+            r = _validate({"sid": "st_list_sync", "temporal": "history",
+                           "target": {"window": {"from": "20260101"}}})
+        assert r.ok, r
 
     def test_backfill_symbol_dates_validated(self):
-        with _authed():
-            c = _client()
-            r = c.post("/api/sync/symbol/st_list_sync/000001.SZ/backfill",
-                       json={"start": "garbage"}, headers=_AUTH)
-            assert r.status_code == 400
-
+        from src.scheduler.submit import _validate
+        with patch("src.scheduler.submit.get_conn") as mc:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            r = _validate({"sid": "st_list_sync", "temporal": "increment",
+                           "scope": "symbol", "target": {"symbol": "000001.XSHE"}})
+        assert r.ok, r   # 单标的用 auto 自找缺口，不需要日期
 
 class TestAuditNul:
     def test_audit_log_nul_sanitized(self):

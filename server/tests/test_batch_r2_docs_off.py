@@ -42,4 +42,6 @@ def test_api_routes_untouched(monkeypatch):
     from fastapi.testclient import TestClient
     c = TestClient(m.app, raise_server_exceptions=False)
     assert c.post("/api/auth/login", json={}).status_code in (400, 422)
-    assert c.post("/api/sync/trigger/x", headers={"Authorization": "Bearer t"}).status_code in (400, 401, 422)
+    # 重构后统一作业端点（旧 /sync/trigger 已删）
+    assert c.post("/api/sync/jobs", json={"sid": "x", "temporal": "increment"},
+                  headers={"Authorization": "Bearer t"}).status_code in (400, 401, 422)

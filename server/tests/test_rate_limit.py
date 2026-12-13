@@ -374,13 +374,14 @@ class TestPileUp:
         from src.data_platform import rate_limit
         from src.data_platform.rate_limit import rate_limit_context
         paced = []
-        monkeypatch.setattr(rate_limit, "_pace", lambda p, a, i, n="": paced.append(i))
+        monkeypatch.setattr(rate_limit, "_pace", lambda p, a, i, n="", per_api=False: paced.append(i))
         monkeypatch.setattr(_StubDS, "get_rate_limit", lambda self, api: 0.0,
                             raising=False)   # limiter 间隔归零（不真睡）
         ds = _StubDS(interval=0.0)
         with rate_limit_context(ds, "daily"):
             pass
-        assert paced == [0.0]   # pacer 收到 ds 配置间隔（默认 0=关语义同传）
+        # 重构后两道 pacer：provider 总闸 + per-api 闸（I3 全局化）
+        assert paced == [0.0, 0.0]
 
     def test_cb_daily_failure_counted_after_wrap(self, _reset_rate_limit):
         """收编钉（A P1-2②）：cb_daily 缺口收编后 API 失败计入熔断（穿透语义——

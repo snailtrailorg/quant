@@ -61,8 +61,8 @@
         </el-table-column>
         <el-table-column :label="t('common.action')" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.status !== 'complete' && row.gap_segments > 0" size="small" type="warning"
-                       @click="openRepair(row)">{{ t('dataIntegrity.repairBtn') }}</el-button>
+            <el-button v-if="row.pct < 100 || row.status !== 'complete'" size="small" type="warning"
+                       :loading="busyRow === row.symbol" @click="openRepair(row)">{{ t('dataIntegrity.repairBtn') }}</el-button>
             <span v-else style="color: var(--text-secondary)">—</span>
           </template>
         </el-table-column>
@@ -72,48 +72,10 @@
                      v-model:current-page="page" @current-change="onPageChange" />
     </template>
 
-    <!-- 就地回补弹窗（不跳页） -->
-    <el-dialog v-model="repairVisible" :title="t('dataIntegrity.repairTitle')" width="560px">
-      <template v-if="repairRow">
-        <el-descriptions :column="1" border size="small" style="margin-bottom: var(--sp-3)">
-          <el-descriptions-item :label="t('common.symbol')">{{ repairRow.symbol }}</el-descriptions-item>
-          <el-descriptions-item :label="t('dataIntegrity.integrityPct')">{{ repairRow.pct }}%</el-descriptions-item>
-          <el-descriptions-item :label="t('dataIntegrity.suggested')">
-            {{ repairRow.suggested_strategy || t('dataIntegrity.noSuggestion') }}
-          </el-descriptions-item>
-        </el-descriptions>
-        <div style="margin-bottom: var(--sp-2)">{{ t('dataIntegrity.gapRange') }}</div>
-        <el-tag v-for="(g, i) in gaps" :key="i" size="small" style="margin-right: var(--sp-1); margin-bottom: var(--sp-1)">
-          {{ g.start }} ~ {{ g.end }}
-        </el-tag>
-        <div v-if="!gaps.length" style="color: var(--text-secondary)">{{ t('dataIntegrity.noGapDetail') }}</div>
-
-        <!-- 数据集级建议影响面提示（作用域选择，非覆盖系统策略） -->
-        <el-alert v-if="datasetScope" type="warning" :closable="false" style="margin-top: var(--sp-3)">
-          {{ t('dataIntegrity.affectedNotice', { n: gaps.length }) }} {{ t('dataIntegrity.scopeHint') }}
-        </el-alert>
-
-        <el-form :model="repairForm" label-width="120px" style="margin-top: var(--sp-3)">
-          <el-form-item :label="t('dataIntegrity.start')">
-            <el-input v-model="repairForm.start" placeholder="YYYYMMDD" />
-          </el-form-item>
-          <el-form-item :label="t('dataIntegrity.end')">
-            <el-input v-model="repairForm.end" placeholder="YYYYMMDD" />
-          </el-form-item>
-          <el-form-item v-if="datasetScope" :label="t('dataIntegrity.scope')">
-            <el-radio-group v-model="repairForm.scope">
-              <el-radio value="symbol">{{ t('dataIntegrity.onlyThisSymbol') }}</el-radio>
-              <el-radio value="dataset">{{ t('dataIntegrity.goDataset') }}</el-radio>
-            </el-radio-group>
-          </el-form-item>
-        </el-form>
-      </template>
-      <template #footer>
-        <el-button @click="repairVisible = false">{{ t('common.cancel') }}</el-button>
-        <el-button type="primary" :loading="repairing" :disabled="repairForm.scope === 'dataset'"
-                   @click="onRepair">{{ t('dataIntegrity.repairBtn') }}</el-button>
-      </template>
-    </el-dialog>
+    <!-- 统一修复确认框（三页复用）：打开即告知耗时，确认即提交 -->
+    <RepairDialog v-model="repairDlg.open" sid="auto"
+                  context="integrity" :symbol="repairDlg.symbol" :busy="!!busyRow"
+                  @submit="onConfirmRepair" @close="v => repairDlg.open = v" />
   </el-card>
 </template>
 
@@ -123,7 +85,8 @@ import TableShell from '../components/TableShell.vue'
 import { ref, computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { getDataIntegrity, scanDataIntegrity, getIntegrityGaps, repairIntegrity } from '../api'
+import { getDataIntegrity, scanDataIntegrity, submitJob as submitJobApi, apiErr } from '../api'
+import RepairDialog from '../components/RepairDialog.vue'
 import { ElMessage } from 'element-plus'
 
 const { t } = useI18n()
@@ -193,59 +156,28 @@ const gaps = ref([])
 const datasetScope = ref(false)
 const repairForm = ref({ start: '', end: '', scope: 'symbol' })
 
-const openRepair = async (row) => {
-  repairRow.value = row
-  gaps.value = []
-  datasetScope.value = ['按日批量', '全量'].includes(row.suggested_strategy)
-  repairForm.value = { start: '', end: '', scope: 'symbol' }
-  repairVisible.value = true
+// 统一修复确认框（重构 §4 M9）：打开零评估请求，确认即提交作业。
+const repairDlg = ref({ open: false, symbol: '', freq: '1D' })
+const busyRow = ref('')
+const openRepair = (row) => { repairDlg.value = { open: true, symbol: row.symbol, freq: freq.value } }
+const onConfirmRepair = async () => {
+  const { symbol: sym, freq: fr } = repairDlg.value
+  if (!sym) return
+  busyRow.value = sym
+  repairDlg.value.open = false
   try {
-    const r = await getIntegrityGaps(row.symbol, freq.value)
-    gaps.value = r.gaps || []
-    if (gaps.value.length) {
-      repairForm.value.start = gaps.value[0].start
-      repairForm.value.end = gaps.value[gaps.value.length - 1].end
-    }
-  } catch { /* 明细不可读时下方兜底 */ }
-  // 精确缺口未算出（快照 gap_segments>0 但 gaps 空）⇒ 用快照数据范围预填，不让用户面对空表单
-  if (!repairForm.value.start || !repairForm.value.end) {
-    repairForm.value.start = String(row.first || '').replace(/-/g, '')
-    repairForm.value.end = String(row.last || '').replace(/-/g, '')
-    ElMessage.warning(t('dataIntegrity.gapsFallback'))
-  }
-}
-
-const onRepair = async () => {
-  if (repairForm.value.scope === 'dataset') {
-    // 数据集级：引导到 DataManage 执行策略回补（不在本页越级触发）
-    const sid = repairRow.value.symbol?.endsWith('.XBIN') ? 'binance_perp_daily'
-      : repairRow.value.symbol?.endsWith('.XOKX') ? 'okx_perp_daily' : 'astock_daily'
-    router.push(`/data-manage/${sid}`)
-    repairVisible.value = false
-    return
-  }
-  repairing.value = true
-  try {
-    const r = await repairIntegrity({
-      sync_id: repairRow.value.symbol?.endsWith('.XBIN') ? 'binance_perp_daily'
-        : repairRow.value.symbol?.endsWith('.XOKX') ? 'okx_perp_daily' : 'astock_daily',
-      symbol: repairRow.value.symbol,
-      start: repairForm.value.start.replace(/-/g, ''),
-      end: repairForm.value.end.replace(/-/g, ''),
+    // sid='auto'：服务端按 SM category + freq 真源解析（禁前端后缀猜，双盲审 P0）
+    // 行级修复只补本标的，走 explicit+scope=symbol，不扩散到整数据集
+    const r = await submitJobApi({
+      sid: 'auto', temporal: 'increment', scope: 'symbol', decision: 'explicit',
+      target: { symbol: sym, freq: fr }
     })
-    if (r.status === 'success' || r.status === 'uptodate') {
-      if (r.warning) ElMessage.warning(r.warning)
-      else if (r.status === 'uptodate') ElMessage.info(t('dataIntegrity.repairNoGap'))
-      else ElMessage.success(t('dataIntegrity.repairDone', {
-        n: (r.gaps_filled || []).length, pulled: r.pulled || 0,
-      }))
-      repairVisible.value = false
-      await load()  // 后端已按真源重算该行快照
-    } else {
-      ElMessage.warning(r.reason || r.error || t('dataIntegrity.repairFailed'))
-    }
-  } catch { ElMessage.error(t('dataIntegrity.repairFailed')) }
-  finally { repairing.value = false }
+    if (r.status === 'submitted') {
+      ElMessage.success(t('status.submitted'))
+      setTimeout(load, 3000)  // 后台任务跑，稍后刷新快照
+    } else ElMessage.warning(t('dataIntegrity.repairFailed'))
+  } catch (e) { ElMessage.error(apiErr(e, t('dataIntegrity.repairFailed'))) }
+  finally { busyRow.value = '' }
 }
 
 load()  // 仅加载缓存快照，不扫描

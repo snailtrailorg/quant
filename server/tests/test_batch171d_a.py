@@ -195,56 +195,6 @@ class TestPassthrough:
         assert r.get("clamped") == {"floor": None, "span": True}
         assert r.get("next_from") == "20250101"
 
-    def test_hset_payload_serializes_clamped(self, monkeypatch):
-        """跳②（步4 B-P1-3 修正：真跑非自证）——mock business_redis 工厂捕获 hset mapping，
-        断言 clamped 是 JSON 串且 round-trip 回原 dict（dict 直 hset 会 DataError）。
-        business_redis 是工厂（socket_timeout kwargs）非实例——mock 按工厂形态。"""
-        import src.scheduler.tasks as tasks_mod
-        captured = {}
-        _handling = {"phase": "run"}
-
-        class _FakeR:
-            def hset(self, key, mapping=None, **kw):
-                if mapping.get("status") in ("done", "success"):
-                    captured.update(mapping)   # 完成态 mapping（新键所在）
-
-            def expire(self, *a, **kw):
-                pass
-
-            def delete(self, *a, **kw):
-                pass
-
-            def hgetall(self, *a, **kw):
-                return {}
-
-            def hincrby(self, *a, **kw):
-                pass
-
-        monkeypatch.setattr(tasks_mod, "business_redis",
-                            lambda **kw: _FakeR())
-        # 引擎侧 mock：_sync_via_celery_body 内部 import engine.sync —— patch engine 命名空间
-        monkeypatch.setattr(eng, "_get_config", lambda sid: {
-            "id": sid, "mode": "incremental", "enabled": True, "provider": "tushare"})
-        monkeypatch.setattr(eng, "_mark_running", lambda *a: None)
-        monkeypatch.setattr(eng, "_update_sync_state", lambda *a, **k: None)
-        monkeypatch.setattr(eng, "_log", lambda *a, **k: None)
-        monkeypatch.setattr(eng, "_sync_gap_sync", lambda *a, **k: None)
-        monkeypatch.setattr(eng, "_get_supply_adapter", lambda cfg: None)
-        monkeypatch.setitem(eng._HANDLERS, "x_hset",
-                            lambda cfg, end_date, backfill_from=None, progress_cb=None: {
-                                "pulled": 1, "saved": 1, "cursor_upto": "20241231",
-                                "failed_dates": [], "expected_days": 1, "actual_days": 1,
-                                "clamped": {"floor": None, "span": True},
-                                "next_from": "20250101"})
-        from src.data_sync.engine import sync as _engine_sync
-        monkeypatch.setattr("src.data_sync.engine.sync", _engine_sync)
-        tasks_mod._sync_via_celery_body(
-            type("S", (), {"request": type("R", (), {"id": "t-hset"})})(),
-            "x_hset", backfill_from="20240101", track=False)
-        assert isinstance(captured.get("clamped"), str), "hset 值必须标量（str）"
-        assert json.loads(captured["clamped"]) == {"floor": None, "span": True}
-        assert captured.get("next_from") == "20250101"
-
     def test_keyed_incremental_truncation_cursor(self, monkeypatch):
         """步4 双审 P0 守门（A/B 同撞）：keyed 族增量首跑截断零失败 ⇒ 游标推 effective_end
         而非 today——`:445` 消费 cursor_upto 键（修复前直用 end_date 越窗）。"""

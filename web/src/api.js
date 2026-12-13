@@ -56,7 +56,6 @@ export const getDataIntegrity = (freq, page = 1, size = 200) => api.get('/data-i
 // 批205：扫描持久化 + 策略回补
 export const scanDataIntegrity = freq => api.post('/data-integrity/scan', null, { params: { freq } })
 export const getIntegrityGaps = (symbol, freq) => api.get('/data-integrity/gaps', { params: { symbol, freq } })
-export const repairIntegrity = data => api.post('/data-integrity/repair', data)
 
 export const getDataSourceUsage = () => api.get('/data-source-usage')
 
@@ -217,7 +216,11 @@ export const updateSystemConfig = (key, value) => api.post(`/system-config/${key
 
 export const getSyncConfigs = () => api.get('/sync/config')
 export const updateSyncConfig = (id, data) => api.post('/sync/config/' + id, data)
-export const triggerSync = id => api.post('/sync/trigger/' + id)
+// 重构 M1：统一作业端点（提交/进度/取消）——替代 triggerSync
+export const submitJob = payload => api.post('/sync/jobs', payload)
+export const getJobProgress = (sid, jobId) => api.get(`/sync/jobs/${sid}/progress`, { params: { job_id: jobId } })
+export const cancelJob = (sid, jobId) => api.post(`/sync/jobs/${sid}/cancel`, { job_id: jobId })
+export const updateRatePolicy = (id, data) => api.patch(`/data-source/${id}/rate-policy`, data)
 export const getSyncLogs = () => api.get('/sync/log')
 export const deleteSyncData = id => api.delete('/sync/data/' + id)
 

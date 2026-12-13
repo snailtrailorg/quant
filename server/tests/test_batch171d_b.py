@@ -159,8 +159,7 @@ class TestMutexEndpoints:
 
     def test_trigger_rejects_inside_prune_window(self, monkeypatch):
         """验收 5：retention_days=60 + 回补 90 天前 ⇒ 400 SYNC_BACKFILL_RETENTION_CONFLICT。"""
-        from src.web_api.routes import sync as sync_routes
-        from src.web_api.errors import ApiError
+        from src.data_platform.sync_constraints import check_retention
         with pytest.MonkeyPatch.context() as mp:
             class _C:
                 def execute(self, sql, p=None):
@@ -179,12 +178,11 @@ class TestMutexEndpoints:
             mp.setattr("src.data_platform.db.get_conn", lambda *a, **k: _Conn())
             from datetime import date, timedelta
             old = (date.today() - timedelta(days=90)).strftime("%Y%m%d")
-            with pytest.raises(ApiError) as ei:
-                sync_routes._validate_backfill_retention("binance_perp_1min", old)
-        assert ei.value.code == "SYNC_BACKFILL_RETENTION_CONFLICT"
+            result = check_retention("binance_perp_1min", old)
+        assert result.ok is False and "裁剪窗" in result.reason
 
     def test_null_retention_days_passes(self, monkeypatch):
-        from src.web_api.routes import sync as sync_routes
+        from src.data_platform.sync_constraints import check_retention
         with pytest.MonkeyPatch.context() as mp:
             class _C:
                 def execute(self, sql, p=None):
@@ -201,4 +199,4 @@ class TestMutexEndpoints:
                     return False
 
             mp.setattr("src.data_platform.db.get_conn", lambda *a, **k: _Conn())
-            sync_routes._validate_backfill_retention("astock_daily", "20100101")  # 不抛
+            assert check_retention("astock_daily", "20100101").ok is True  # 无裁剪
