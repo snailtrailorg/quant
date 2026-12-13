@@ -151,11 +151,12 @@ const progressUntilDone = async (jobId) => {
   for (let i = 0; i < 60; i++) {
     await new Promise(r => setTimeout(r, 2000))
     const p = await getJobProgress(syncId.value, jobId)
-    if (p.status !== 'running') {
+    // queued=已入队未领取，与 running 同为进行中，继续轮询（生命周期真源）
+    if (p.status !== 'running' && p.status !== 'queued') {
       if (p.status === 'success') ElMessage.success(t('symbol.backfillResult', { code: '', pulled: p.rows_pulled || 0, range: '' }))
       else if (p.status === 'error') ElMessage.error(p.error || t('symbol.syncFailed'))
       else if (p.status === 'stale') ElMessage.warning(p.stale_reason || t('symbol.statusQueryFailed'))
-      else if (p.status === 'skipped') ElMessage.warning(p.note || t('symbol.statusQueryFailed'))
+      else if (p.status === 'skipped' || p.status === 'cancelled') ElMessage.warning(p.note || t('symbol.statusQueryFailed'))
       break
     }
   }
@@ -216,7 +217,8 @@ const startProgress = () => {
     try {
       const p = await getJobProgress(syncId.value, taskId.value)
       progress.value = p
-      if (p.status === 'running') {
+      if (p.status === 'running' || p.status === 'queued') {
+        // queued=已入队未领取，保持进行中
         allRunning.value = true
       } else if (p.status === 'idle') {
         idleSince.value += 2

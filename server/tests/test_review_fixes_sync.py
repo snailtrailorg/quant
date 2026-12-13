@@ -111,8 +111,9 @@ class TestServerSideSid:
                               "target": {"symbol": "123456.XSHG", "freq": "1D"}})
         assert out.ok and out.job_id == "job-x"
         assert rt.apply_async.call_args.kwargs["args"][0] == "cb_daily"
-        # lock_key 持久化供 progress 判活（symbol scope）
-        assert r.hgetall("sync:job:job-x").get("lock_key") == "sync:lock:symbol:cb_daily:123456.XSHG"
+        # 入队态=queued（非 running，不猜 data 锁键）——根治 E2E 两 bug
+        h = r.hgetall("sync:job:job-x")
+        assert h.get("status") == "queued" and "lock_key" not in h
 
 
 class TestMinuteRebuildGate:
@@ -149,3 +150,69 @@ class TestRatePolicyIdentity:
             merge_source_params("ds-tushare", {"pacer": {"min_interval": 0.5}})
         update_sql = conn.execute.call_args[0][0]
         assert "WHERE code=" in update_sql and "WHERE id=" not in update_sql, update_sql
+
+
+class TestJobLifecycle:
+    """作业生命周期状态机（E2E 两 bug 根治）：queued→running→terminal，取消即终态。"""
+
+    def test_effective_status_rules(self):
+        from src.data_platform.job_lifecycle import (
+            effective_status, should_block_submit, QUEUED, RUNNING, SUCCESS, CANCELLED)
+        # running 存活锁在 → running；锁失 → stale
+        assert effective_status(RUNNING, True, None) == RUNNING
+        assert effective_status(RUNNING, False, None) == "stale"
+        # queued 新鲜 → queued；超时未领取 → stale
+        assert effective_status(QUEUED, False, 5) == QUEUED
+        assert effective_status(QUEUED, False, 999) == "stale"
+        # 终态原样
+        assert effective_status(SUCCESS, False, None) == SUCCESS
+        assert effective_status(CANCELLED, False, None) == CANCELLED
+
+    def test_reentry_blocks_only_active(self):
+        from src.data_platform.job_lifecycle import should_block_submit, QUEUED, RUNNING, SUCCESS, CANCELLED
+        assert should_block_submit(RUNNING, True, None) is True      # 真在跑
+        assert should_block_submit(QUEUED, False, 5) is True         # 排队中
+        assert should_block_submit(RUNNING, False, None) is False    # 任务被杀
+        assert should_block_submit(CANCELLED, False, None) is False  # 取消后放行
+        assert should_block_submit(SUCCESS, False, None) is False
+
+    def test_submit_does_not_write_running(self):
+        """M0 入队只写 queued——根治提交即 stale。"""
+        from src.scheduler.submit import submit_job
+        r = _FakeRedis()
+        with patch("src.scheduler.submit.business_redis", lambda **kw: r), \
+             patch("src.scheduler.submit.get_conn") as mc, \
+             patch("src.scheduler.tasks.repair_sync_task") as rt:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            rt.apply_async.return_value = MagicMock(id="job-q")
+            submit_job({"sid": "astock_daily", "temporal": "increment",
+                        "scope": "dataset", "decision": "explicit"})
+        h = r.hgetall("sync:job:job-q")
+        assert h.get("status") == "queued" and h.get("queued_at")
+
+    def test_submit_blocked_by_active_queued(self):
+        """latest 作业 queued 新鲜 → 拒绝（防重复排队）。"""
+        from src.scheduler.submit import submit_job
+        from src.data_platform.job_lifecycle import now_iso
+        r = _FakeRedis()
+        r.set("sync:job:latest:astock_daily", "job-active")
+        r.hset("sync:job:job-active", {"status": "queued", "queued_at": now_iso()})
+        with patch("src.scheduler.submit.business_redis", lambda **kw: r), \
+             patch("src.scheduler.submit.get_conn") as mc:
+            mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
+            out = submit_job({"sid": "astock_daily", "temporal": "increment",
+                              "scope": "dataset", "decision": "explicit"})
+        assert not out.ok and out.error_code == "SYNC_ALREADY_RUNNING"
+
+    def test_cancel_writes_terminal(self):
+        """取消写 status=cancelled → 重入守卫放行（根治永久 409）。"""
+        from src.web_api.errors import ApiError
+        from src.web_api.routes.sync import cancel_job_api
+        r = _FakeRedis()
+        r.hset("sync:job:job-c", {"status": "running", "sid": "astock_daily"})
+        payload = {"username": "u"}
+        with patch("src.web_api.routes.sync.redis_client", lambda: r), \
+             patch("src.web_api.routes.sync.audit_log"):
+            out = cancel_job_api("astock_daily", {"job_id": "job-c"}, payload)
+        assert out["status"] == "cancelled"
+        assert r.hgetall("sync:job:job-c").get("status") == "cancelled"

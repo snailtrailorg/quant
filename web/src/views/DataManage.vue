@@ -440,7 +440,8 @@ const onToggle = async (row) => {
 // 异步同步完成提示（适配轮询 progress 结果，用 failed_dates_count）
 const notifyResult = (row, p, prefix) => {
   if (p.status === 'error') { ElMessage.error(t('dataManage.syncFailedMsg', { name: prefix, error: p.error || '' })); return }
-  // 状态说人话：skipped=已追平（游标≥today），不再伪装成"拉取0 入库0"
+  // 状态说人话：cancelled=用户取消；skipped=已追平（游标≥today），不再伪装成"拉取0 入库0"
+  if (p.status === 'cancelled') { ElMessage.info(`${prefix}: ${p.note || t('dataManage.cancelled')}`); return }
   if (p.status === 'skipped') {
     ElMessage.info(p.note
       ? `${prefix}: ${p.note}`
@@ -485,7 +486,8 @@ const startPoll = (row, name, task_id, onFinish = null, repairMode = false) => {
     try {
       const p = await getJobProgress(row.id, task_id)
       progress.value = p
-      if (p.status === 'running') {
+      if (p.status === 'running' || p.status === 'queued') {
+        // queued=已入队未领取（生命周期真源），与 running 同为进行中，继续轮询
         if (!repairMode) setRowStatus(row.id, 'running')  // 回补模式：只让回补按钮转，同步按钮不动
         idleTicks = 0
       } else if (p.status === 'idle') {

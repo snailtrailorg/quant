@@ -80,7 +80,9 @@ class TestDispatch:
             _run_task(repair_sync_task, sid="astock_daily", temporal="rebuild",
                       scope="dataset", target={}, decision="explicit", origin="manual")
         sa.assert_called_once_with("astock_daily")
-        SL.assert_called_once_with("astock_daily")  # full 持 sid 锁
+        # 两把锁：作业存活探针 job:{task_id}（生命周期）+ 全量 sid 锁（数据互斥）
+        assert any(c.args == ("astock_daily",) for c in SL.call_args_list)
+        assert any(c.args == ("job:test-job-1",) for c in SL.call_args_list)
 
     def test_auto_injects_market_meta(self):
         """auto 必须传 market_meta 给 plan_repair（画像不阉割，I7）。"""

@@ -12,6 +12,8 @@ from src.data_platform.data_source import create_sync_configs, delete_sync_confi
 from ..auth import audit_log, require_perm
 from ..errors import ApiError
 from ..redis_pool import redis_client
+from src.data_platform.job_lifecycle import (
+    CANCELLED, job_key, live_lock_key, queued_age_s, effective_status, is_terminal)
 
 logger = logging.getLogger("web_api")
 
@@ -93,19 +95,23 @@ def job_progress_api(sid: str, job_id: str | None = None,
     _INT = {"done", "total", "pct", "rows_pulled", "rows_saved", "expected_days",
             "actual_days", "failed_dates_count", "api_calls", "rows"}
     if job_id:
-        data = r.hgetall(f"sync:job:{job_id}")
+        data = r.hgetall(job_key(job_id))
         if data:
             out = {}
             for k, v in data.items():
                 ks = k.decode() if isinstance(k, bytes) else k
                 vs = v.decode() if isinstance(v, bytes) else v
                 out[ks] = int(vs) if ks in _INT and str(vs).lstrip("-").isdigit() else vs
-            # 判活用提交时持久化的真实锁键（symbol scope = symbol:{sid}:{code}），
-            # 无锁键则回落 sync:lock:{sid}（兼容重构前旧作业）（双盲审 B-P1）
-            probe = out.get("lock_key") or f"sync:lock:{sid}"
-            if out.get("status") == "running" and not r.exists(probe):
-                out["status"] = "stale"
-                out["stale_reason"] = "锁已释放但进度未收尾（任务被杀/中断）"
+            # 生命周期真源判活（单一决策源，与 submit 重入/guard 同源）：
+            #   running 但作业存活锁消失 → stale；queued 超时未领取 → stale；
+            #   其余原样（含 terminal）。存活键=sync:lock:job:{job_id} 与任务持有的探针一致。
+            live = bool(r.exists(live_lock_key(job_id)))
+            age = queued_age_s(out.get("queued_at"))
+            eff = effective_status(out.get("status"), live, age)
+            if eff != out.get("status"):
+                out["status"] = eff
+                out["stale_reason"] = ("任务已中断（存活锁释放/排队超时）" if eff == "stale"
+                                        else out.get("stale_reason", ""))
             return out
         from src.scheduler.app import app as celery_app
         res = celery_app.AsyncResult(job_id)
@@ -128,16 +134,18 @@ def cancel_job_api(sid: str, body: dict = Body(...),
     if not job_id:
         raise ApiError(400, "SYNC_TARGET_INVALID", "缺 job_id")
     r = redis_client()
-    key = f"sync:job:{job_id}"
+    key = job_key(job_id)
     data = r.hgetall(key)
     # redis_client() decode_responses=True → str（双盲审 A-P1）
     st = data.get("status", data.get(b"status")) if data else None
-    if st in ("success", "error", "skipped", b"success", b"error", b"skipped"):
+    if is_terminal(st):
         return {"status": "already_done"}
-    r.hset(key, mapping={"cancel_requested": 1})
+    # 取消即终态：cancel_requested 给运行中的任务在安全点退出；
+    # 同时写 status=cancelled，使 M0 重入守卫立刻放行（根治取消后永久 409）。
+    r.hset(key, mapping={"cancel_requested": 1, "status": CANCELLED, "note": "用户取消"})
     r.expire(key, 9000)
     audit_log(payload["username"], "cancel_job", f"{sid}:{job_id}")
-    return {"status": "cancelled", "job_id": job_id}
+    return {"status": CANCELLED, "job_id": job_id}
 
 
 @router.patch("/api/data-source/{code}/rate-policy")

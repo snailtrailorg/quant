@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 from src.data_platform.db import get_conn
 from src.data_platform.sync_constraints import check_retention
+from src.data_platform.job_lifecycle import (
+    QUEUED, job_key, latest_key, now_iso, queued_age_s, should_block_submit)
 from src.quant_common.redis_client import business_redis
 
 _SID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
@@ -109,15 +111,25 @@ def submit_job(body: dict, *, queue: str | None = None,
     scope = body.get("scope", "dataset")
     symbol = (body.get("target") or {}).get("symbol")
     lock_key = (f"sync:lock:symbol:{sid}:{symbol}" if scope == "symbol" else f"sync:lock:{sid}")
+    from src.data_platform.job_lifecycle import live_lock_key
     r = business_redis(socket_timeout=2, socket_connect_timeout=2)
+    # 第一层：物理数据锁仍在 → 确在写（best-effort 快速拒绝）
     if r.exists(lock_key):
         return SubmitResult(False, error_code="SYNC_ALREADY_RUNNING", detail=f"{sid} 正在运行（防重入）")
-    latest = r.get(f"sync:job:latest:{sid}")
+    # 第二层（权威）：最新作业生命周期判定——queued/running 且存活才阻塞；
+    # terminal/cancel/stale 一律放行（根治取消后永久 409、queued 被误判 stale）。
+    latest = r.get(latest_key(sid))
     if latest:
         jid = latest.decode() if isinstance(latest, bytes) else latest
-        data = r.hgetall(f"sync:job:{jid}")
-        if data and data.get(b"status") == b"running":
-            return SubmitResult(False, error_code="SYNC_ALREADY_RUNNING", detail=f"{sid} 正在启动")
+        data = r.hgetall(job_key(jid))
+        if data:
+            st = data.get(b"status", data.get("status"))
+            st = st.decode() if isinstance(st, bytes) else st
+            qa = data.get(b"queued_at", data.get("queued_at"))
+            qa = qa.decode() if isinstance(qa, bytes) else qa
+            if should_block_submit(st, bool(r.exists(live_lock_key(jid))), queued_age_s(qa)):
+                return SubmitResult(False, error_code="SYNC_ALREADY_RUNNING",
+                                    detail=f"{sid} 正在排队或运行（防重入）")
     from .tasks import repair_sync_task
     kwargs = {}
     if queue:
@@ -128,9 +140,10 @@ def submit_job(body: dict, *, queue: str | None = None,
         args=[sid, body.get("temporal"), scope, body.get("target") or {},
               body.get("decision", "explicit"), body.get("origin", "manual")],
         **kwargs)
-    # 持久化本作业真实锁键：进度 stale 判活按此键，而非一律 sync:lock:{sid}
-    # （双盲审 B-P1：symbol scope 持 symbol:{sid}:{code} 锁，旧逻辑误判 stale）
-    r.hset(f"sync:job:{task.id}", mapping={"lock_key": lock_key, "status": "running"})
-    r.expire(f"sync:job:{task.id}", 9000)
-    r.set(f"sync:job:latest:{sid}", task.id, ex=9000)
+    # 入队态=queued（非 running）：worker 尚未领取，绝不能判为 running/stale。
+    # status=running + 真实存活探针由 M2 在任务开头写入（生命周期真源 job_lifecycle）。
+    # 不在此猜测 data 锁键——auto 策略走逐标的时不持 sid 锁（E2E 两 bug 根因）。
+    r.hset(job_key(task.id), mapping={"status": QUEUED, "queued_at": now_iso(), "sid": sid})
+    r.expire(job_key(task.id), 9000)
+    r.set(latest_key(sid), task.id, ex=9000)
     return SubmitResult(True, job_id=task.id)
