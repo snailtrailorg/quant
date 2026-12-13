@@ -140,15 +140,18 @@ def cancel_job_api(sid: str, body: dict = Body(...),
     return {"status": "cancelled", "job_id": job_id}
 
 
-@router.patch("/api/data-source/{id}/rate-policy")
-def update_rate_policy(id: int, body: dict = Body(...),
+@router.patch("/api/data-source/{code}/rate-policy")
+def update_rate_policy(code: str, body: dict = Body(...),
                        payload: dict = Depends(require_perm("data_sync"))):
-    """改数据源限流配置（rate_limits/pacer 两键，合并不覆盖其他 params 键）。"""
+    """改数据源限流配置（rate_limits/pacer 两键，合并不覆盖其他 params 键）。
+
+    身份=code（ds-*，迁移 0192 后 data_source 主键无 id 列）。
+    """
     from src.data_platform.sync_constraints import load_source_params, merge_source_params
-    if load_source_params(id) is None:
-        raise ApiError(400, "SYNC_SID_INVALID", f"无此数据源 id={id}")
-    params = merge_source_params(id, body)
-    audit_log(payload["username"], "rate_policy", f"data_source:{id}")
+    if load_source_params(code) is None:
+        raise ApiError(400, "SYNC_SID_INVALID", f"无此数据源 code={code}")
+    params = merge_source_params(code, body)
+    audit_log(payload["username"], "rate_policy", f"data_source:{code}")
     return {"ok": True, "params": params}
 
 

@@ -220,7 +220,7 @@ export const updateSyncConfig = (id, data) => api.post('/sync/config/' + id, dat
 export const submitJob = payload => api.post('/sync/jobs', payload)
 export const getJobProgress = (sid, jobId) => api.get(`/sync/jobs/${sid}/progress`, { params: { job_id: jobId } })
 export const cancelJob = (sid, jobId) => api.post(`/sync/jobs/${sid}/cancel`, { job_id: jobId })
-export const updateRatePolicy = (id, data) => api.patch(`/data-source/${id}/rate-policy`, data)
+export const updateRatePolicy = (code, data) => api.patch(`/data-source/${code}/rate-policy`, data)
 export const getSyncLogs = () => api.get('/sync/log')
 export const deleteSyncData = id => api.delete('/sync/data/' + id)
 

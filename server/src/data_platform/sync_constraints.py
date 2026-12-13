@@ -16,24 +16,28 @@ from datetime import date as _d, datetime as _dt, timedelta as _td
 from .db import get_conn
 
 
-def load_source_params(source_id: int) -> dict | None:
-    """读 data_source.params（层1）——rate-policy 端点用，禁 web_api 内联 SQL。"""
+def load_source_params(code: str) -> dict | None:
+    """读 data_source.params（层1）——rate-policy 端点用，禁 web_api 内联 SQL。
+
+    身份=code（ds-*，迁移 0192/b189 后 data_source 主键，**无 id 列**）。
+    """
     with get_conn() as conn:
-        row = conn.execute("SELECT params FROM data_source WHERE id=%s", (source_id,)).fetchone()
+        row = conn.execute("SELECT params FROM data_source WHERE code=%s", (code,)).fetchone()
     if not row:
         return None
-    return json.loads(row[0]) if row[0] else {}
+    return json.loads(row[0]) if isinstance(row[0], str) else (row[0] or {})
 
 
-def merge_source_params(source_id: int, patch: dict) -> dict:
+def merge_source_params(code: str, patch: dict) -> dict:
     """合并写 data_source.params 指定键（rate_limits/pacer），不覆盖其他键（层1）。"""
-    params = load_source_params(source_id) or {}
+    params = load_source_params(code) or {}
     if "rate_limits" in patch:
         params["rate_limits"] = {**(params.get("rate_limits") or {}), **patch["rate_limits"]}
     if "pacer" in patch:
         params["pacer"] = {**(params.get("pacer") or {}), **patch["pacer"]}
     with get_conn() as conn:
-        conn.execute("UPDATE data_source SET params=%s WHERE id=%s", (json.dumps(params), source_id))
+        conn.execute("UPDATE data_source SET params=%s::jsonb WHERE code=%s",
+                     (json.dumps(params), code))
         conn.commit()
     return params
 

@@ -122,3 +122,30 @@ class TestMinuteRebuildGate:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
             r = _validate({"sid": "binance_perp_15min", "temporal": "rebuild"})
         assert not r.ok and r.error_code == "SYNC_TEMPORAL_UNSUPPORTED"
+
+
+class TestRatePolicyIdentity:
+    """E2E 发现的 P0：data_source 主键=code（迁移0192），旧查询 id 列不存在→500。"""
+    def test_load_uses_code_not_id(self):
+        from src.data_platform.sync_constraints import load_source_params
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = ({"rate_limits": {"daily": 0.5}},)
+        import contextlib
+        cm = contextlib.nullcontext(conn)
+        with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
+            out = load_source_params("ds-tushare")
+        sql = conn.execute.call_args.args[0]
+        assert "WHERE code=" in sql and "WHERE id=" not in sql, sql
+        assert conn.execute.call_args.args[1] == ("ds-tushare",)
+        assert out == {"rate_limits": {"daily": 0.5}}
+
+    def test_merge_uses_code_not_id(self):
+        from src.data_platform.sync_constraints import merge_source_params
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = ({},)
+        import contextlib
+        cm = contextlib.nullcontext(conn)
+        with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
+            merge_source_params("ds-tushare", {"pacer": {"min_interval": 0.5}})
+        update_sql = conn.execute.call_args[0][0]
+        assert "WHERE code=" in update_sql and "WHERE id=" not in update_sql, update_sql
