@@ -27,6 +27,11 @@ from src.quant_common.redis_client import business_redis
 logger = logging.getLogger("rate_limit")
 
 
+# --- V2 配置边界常量（六铁律之⑥：上限真源强加；V2-1 仅定义，V2-2 接调用点）---
+# provider 总闸默认非 0（修"默认 0=关"）；per-api 闸 Valkey 故障时 critical 写路径 fail-closed
+PROV_GATE_DEFAULT = 0.5       # 秒，如 daily 节奏
+CRITICAL_FAIL_CLOSED = True   # per-api 闸 Valkey 故障 → skip+告警，不静默放行
+
 _R_PID: int = 0
 _R_CLI = None
 
@@ -240,6 +245,34 @@ def _get_pace_interval(ds) -> float:
         return max(0.0, float(gpf("pacer", "min_interval", default=0.0, lo=0, hi=30)))
     except (TypeError, ValueError):
         return 0.0
+
+
+def effective_interval(ds, api_name: str, override: float | None = None) -> float:
+    """全局闸最终间隔——唯一真源是 ds.get_rate_limit(api_name)
+    （类默认 DEFAULT_RATE_LIMITS + data_source.params.rate_limits DB 覆写，data_source.py:86/142）。
+    不存在独立的"配置下限"键；此函数返回值即 V2 方案 §8 的"配置下限"。
+    返回 max(ds.get_rate_limit(api_name), float(override or 0))：override 只能收紧
+    （间隔变大），不能把配置间隔降为 0（修 V1 `min_interval=0` 抹除全局闸）。
+    V2-1 只提供此纯函数，不接 rate_limit_context 调用点（V2-2 切），零行为切换。
+    """
+    base = float(ds.get_rate_limit(api_name))
+    return max(base, float(override or 0.0))
+
+
+def provider_gate_interval(ds) -> float:
+    """provider 总闸间隔新默认值（V2-1 仅定义，未被 rate_limit_context 调用）。
+
+    读 ds.get_param_float('pacer','min_interval', default=PROV_GATE_DEFAULT, lo=0, hi=30)；
+    无该方法（裸构造/测试 ds）→ 返回 PROV_GATE_DEFAULT（非 0，修默认关闸）。
+    V2-2 切换时量化对 daily/stk_mins 节奏的影响。
+    """
+    gpf = getattr(ds, "get_param_float", None)
+    if not callable(gpf):
+        return PROV_GATE_DEFAULT
+    try:
+        return float(gpf("pacer", "min_interval", default=PROV_GATE_DEFAULT, lo=0, hi=30))
+    except (TypeError, ValueError):
+        return PROV_GATE_DEFAULT
 
 
 def _pace(provider: str, acct, interval: float, api_name: str = "", *,

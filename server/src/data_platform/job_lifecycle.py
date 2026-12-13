@@ -23,13 +23,14 @@ from datetime import datetime, timezone
 
 QUEUED = "queued"
 RUNNING = "running"
+AWAITING_INPUT = "awaiting_input"   # V2：can_auto=false 的非终态，等待用户确认
 SUCCESS = "success"
 SKIPPED = "skipped"
 ERROR = "error"
 CANCELLED = "cancelled"
 STALE = "stale"
 
-TERMINAL = frozenset({SUCCESS, SKIPPED, ERROR, CANCELLED})
+TERMINAL = frozenset({SUCCESS, SKIPPED, ERROR, CANCELLED})  # awaiting_input 非终态
 ACTIVE = frozenset({QUEUED, RUNNING})
 
 # queued 超过此时长仍未被 worker 领取 → 视为丢弃（stale），允许同 sid 重新提交
@@ -97,3 +98,43 @@ def should_block_submit(status: str | None, live_exists: bool,
     terminal 或 stale 一律放行——根治「取消后永久 409」。
     """
     return effective_status(status, live_exists, age_s) in ACTIVE
+
+
+# --- V2 状态机扩展（六铁律之③：终态单调 + 代次围栏；V2-1 仅提供纯函数，零调用点）---
+
+def can_transition(cur: str | None, new: str, *, source: str = "") -> bool:
+    """终态单调：当前态为终态 → 恒 False（新 job 提交是外部新建事件，不走本函数）。
+
+    - cur ∈ TERMINAL → False（任何来源都不得从终态转出）
+    - cur == AWAITING_INPUT → 允许转 CANCELLED 或由确认流程生成子 job
+      （子 job 是新 id，不经本函数；此处仅允许 →cancelled 的取消路径）
+    - cur ∈ {queued, running, None} → 允许任意合法新态
+    纯函数，不写 Redis。
+    """
+    if is_terminal(cur):
+        return False
+    if cur == AWAITING_INPUT and new != CANCELLED:
+        return False
+    return True
+
+
+def checkpoint_key_v2(job_id: str, generation: int) -> str:
+    """V2 续跑键（绑定 job_id + 代次），与老 checkpoint_key(sid) 并存。"""
+    return f"sync:checkpoint:{job_id}:{generation}"
+
+
+def fence_ok(current_gen: int, presented_gen: int) -> bool:
+    """代次围栏：重投递的代次 == 当前代次才放行，旧代次 worker 的写被拒。"""
+    return presented_gen == current_gen
+
+
+def reconcile_stale(status: str, *, gen: int | None = None) -> str | None:
+    """stale 的显式转终态决策（方案 §5）：effective_status 判为 stale 时返回应落地的
+    终态——CANCELLED（"任务被杀/排队超时丢弃"统一记取消）；非 stale 返回 None。
+
+    纯函数，不写 Redis；V2-2 由进度读 + reaper 调用并写终态/清 ck/围栏。
+    `gen` 入参为将来扩展保留（当前决策与代次无关）。
+    """
+    if status == STALE:
+        return CANCELLED
+    return None

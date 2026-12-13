@@ -72,3 +72,95 @@ def check_retention(sid: str, start_ymd: str | None) -> RetentionResult:
             f"回补起点 {start_ymd} 落在滚动裁剪窗内（retention_days={rd}，cutoff≈{cutoff}）；"
             "回补会复活已裁数据与 GC 互斥——调大 retention_days 或临时置 NULL")
     return RetentionResult(True, cutoff, start_ymd, "在裁剪窗外")
+
+
+# --- V2 约束单源（六铁律之④：effective_window 全路径过闸；V2-1 仅提供纯函数，零调用点）---
+
+@dataclass(frozen=True)
+class Window:
+    start_ok: bool
+    effective_start: str        # YYYYMMDD；拒绝时=有效地板 lo，放行时=start_ymd
+    reason: str
+
+
+def _ymd(value) -> str | None:
+    """任意日期形态归一成 YYYYMMDD；坏值/空返回 None（fail-open 安全侧）。"""
+    if value is None or value == "":
+        return None
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y%m%d")
+    s = str(value)[:10].replace("-", "").replace("/", "")
+    return s if len(s) == 8 and s.isdigit() else None
+
+
+def _max_ymd(*values: str | None) -> str | None:
+    """取最晚的 YYYYMMDD（None 项忽略；全 None → None）。"""
+    valid = [v for v in values if v]
+    return max(valid) if valid else None
+
+
+def effective_window(sid: str) -> tuple[str | None, str | None]:
+    """返回 (floor_ymd, retention_ceiling_ymd)，均为 YYYYMMDD 或 None。算法逐项钉死：
+
+      floor_ymd = max(inception, 全局floor) 的最晚者（None 忽略；全 None → None）。
+        inception    = security_master.list_date（列）
+        全局floor     = system_config.sync_floor_default
+        source_earliest 不在此读（adapter 能力 available_range），由 enforce_window 入参注入。
+      retention_ceiling_ymd = sync_config.retention_days=N>0 时 = today−N 天（保留窗起点，
+        早于此即已裁）；N 空/0 → None。
+
+    纯读配置，坏值 fail-open 为 None（沿用 check_retention 纪律）。
+    注意：floor_ymd 与 retention_ceiling_ymd 是两个独立下界，enforce_window 取三者 max。
+    """
+    floor_ymd: str | None = None
+    ceiling_ymd: str | None = None
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT list_date FROM security_master WHERE vt_symbol=%s", (sid,)).fetchone()
+            inception = _ymd(row[0]) if row else None
+            row = conn.execute(
+                "SELECT value FROM system_config WHERE key='sync_floor_default'").fetchone()
+            global_floor = _ymd(row[0]) if row else None
+            row = conn.execute(
+                "SELECT retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
+            rd = row[0] if row else None
+        floor_ymd = _max_ymd(inception, global_floor)
+        if rd:
+            try:
+                ceiling_ymd = (_d.today() - _td(days=int(rd))).strftime("%Y%m%d")
+            except (ValueError, TypeError):
+                ceiling_ymd = None
+    except Exception:  # noqa: BLE001 — 读配置失败 fail-open，留日志由上层告警
+        pass
+    return floor_ymd, ceiling_ymd
+
+
+def enforce_window(sid: str, start_ymd: str, end_ymd: str | None = None,
+                   *, source_earliest: str | None = None) -> Window:
+    """lo = max(有效 floor_ymd, retention_ceiling_ymd, source_earliest) 的最晚者。
+    start < lo ⇒ start_ok=False + policy_discard 理由 + effective_start=lo；否则放行。
+    与 check_retention 并存（V2-1 不替换调用点，V2-2 才全路径接线）。
+    """
+    floor_ymd, ceiling_ymd = effective_window(sid)
+    lo = _max_ymd(floor_ymd, ceiling_ymd, _ymd(source_earliest))
+    start = _ymd(start_ymd) or ""
+    if lo and start and start < lo:
+        return Window(False, lo,
+                      f"回补起点 {start_ymd} 早于有效地板 {lo}（floor/retention/source_earliest），"
+                      "属主动不保留段，拒绝复活已裁数据")
+    return Window(True, start, "在有效窗口内")
+
+
+def retain_ceiling(sids: list[str]) -> str | None:
+    """共享表 (table,provider) 的最长保留起点 = 各 sid retention_ceiling_ymd 的**最早者(min)**。
+
+    保留期最长者 cutoff 更早（sid A 365天→20251213 vs sid B 30天→20261113）；取 min
+    才保证 A 已补的 X 日行不被 B 的清道夫删（任一 sid 窗口内不删）。例：
+    A=20251213、B=20261113、C=None → 返回 '20251213'（不是 max）。None 项忽略。
+
+    纯函数，不读表；V2-2 接清道夫调用点。
+    """
+    ceilings = [effective_window(sid)[1] for sid in sids]
+    valid = [c for c in ceilings if c]
+    return min(valid) if valid else None
