@@ -216,3 +216,32 @@ class TestJobLifecycle:
             out = cancel_job_api("astock_daily", {"job_id": "job-c"}, payload)
         assert out["status"] == "cancelled"
         assert r.hgetall("sync:job:job-c").get("status") == "cancelled"
+
+
+class TestPlanRepairRealTypes:
+    """真实类型回归：market_meta 注入 str 日期不再 strftime 崩（mock 曾掩盖）。"""
+    def test_str_inception_and_source_earliest(self):
+        from src.data_platform import integrity_snapshot as snap
+        rows = [{"symbol": "600000.XSHG", "pct": 80.0, "first": "2020-01-01",
+                 "last": "2026-01-01", "expected": 100, "local_count": 80}]
+        mm = {"_sid": "astock_daily",
+              "600000.XSHG": {"inception": "20150101", "source_earliest": "20150101"}}
+        with patch.object(snap, "read_all", return_value=rows), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None), \
+             patch("src.data_platform.sync_constraints.check_retention", return_value=MagicMock(ok=True)):
+            plan = snap.plan_repair("1D", market_meta=mm)
+        assert plan["strategy"] != "不补"
+        assert "600000.XSHG" in plan["affected_symbols"]
+
+    def test_date_inception_still_works(self):
+        import datetime
+        from src.data_platform import integrity_snapshot as snap
+        rows = [{"symbol": "600000.XSHG", "pct": 80.0, "first": "2020-01-01",
+                 "last": "2026-01-01", "expected": 100, "local_count": 80}]
+        mm = {"_sid": "astock_daily",
+              "600000.XSHG": {"inception": datetime.date(2015, 1, 1), "source_earliest": None}}
+        with patch.object(snap, "read_all", return_value=rows), \
+             patch("src.data_platform.integrity.sync_floor", return_value=None), \
+             patch("src.data_platform.sync_constraints.check_retention", return_value=MagicMock(ok=True)):
+            plan = snap.plan_repair("1D", market_meta=mm)
+        assert "600000.XSHG" in plan["affected_symbols"]

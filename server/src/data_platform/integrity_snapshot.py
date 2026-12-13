@@ -63,6 +63,20 @@ def read_all(freq: str) -> list[dict]:
              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
 
 
+def _to_ymd(value) -> str | None:
+    """日期归一成 YYYYMMDD 字符串：兼容 date/datetime 与 str（YYYYMMDD 或 YYYY-MM-DD）。
+
+    market_meta.inception 来自 _get_list_date（返回 str），source_earliest 来自
+    adapter.available_range（可能是 str 或 date）——统一此处，杜绝 strftime 类型事故。
+    """
+    if value is None or value == "":
+        return None
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y%m%d")
+    s = str(value)[:10].replace("-", "")
+    return s if len(s) == 8 and s.isdigit() else None
+
+
 def plan_repair(freq: str, th=None, market_meta: dict | None = None) -> dict:
     """从快照构造画像→策略选择器→执行计划（零重活：读快照 <0.1s，禁 _compute_integrity 全量）。
 
@@ -86,10 +100,12 @@ def plan_repair(freq: str, th=None, market_meta: dict | None = None) -> dict:
         sym = r["symbol"]
         start = str(r["first"])[:10].replace("-", "")
         meta = market_meta.get(sym) or {}
-        inception = meta.get("inception")
-        source_earliest = meta.get("source_earliest")
-        early_gap = bool(inception and start <= inception.strftime("%Y%m%d"))
-        in_source_range = bool(source_earliest is None or start >= source_earliest.strftime("%Y%m%d"))
+        inception = _to_ymd(meta.get("inception"))
+        source_earliest = _to_ymd(meta.get("source_earliest"))
+        # 画像字段从真源算（I7）：_build_market_meta 注入的 inception/source_earliest
+        # 可能是 str(YYYYMMDD，_get_list_date 返回)或 date——统一成 YYYYMMDD 再比。
+        early_gap = bool(inception and start <= inception)
+        in_source_range = bool(source_earliest is None or start >= source_earliest)
         # policy_discard（I10 全路径一致）：全局地板前 或 落在 per-sid retention 裁剪窗内。
         # sid 由层3 M2 经 market_meta._sid 注入（层1 不 import 层3）；M10.check_retention 唯一判定源。
         rc = check_retention(sid_for_retention, start) if sid_for_retention else None
