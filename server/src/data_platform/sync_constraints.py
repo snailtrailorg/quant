@@ -99,33 +99,34 @@ def _max_ymd(*values: str | None) -> str | None:
     return max(valid) if valid else None
 
 
-def effective_window(sid: str) -> tuple[str | None, str | None]:
+def effective_window(sid: str, *, inception: str | None = None) -> tuple[str | None, str | None]:
     """返回 (floor_ymd, retention_ceiling_ymd)，均为 YYYYMMDD 或 None。算法逐项钉死：
 
-      floor_ymd = max(inception, 全局floor) 的最晚者（None 忽略；全 None → None）。
-        inception    = security_master.list_date（列）
+      floor_ymd = max(inception, retention(日期型), 全局floor) 的最晚者（None 忽略；全 None→None）。
+        inception    = 标的上市日——**标的级属性，由调用方按 symbol 注入**（sid 是 dataset id，
+                       与 security_master.vt_symbol 键空间不重叠，不能拿 sid 查表——历史 bug）。
+        retention    = sync_config.retention（日期型固定地板，engine.py:1448 消费，
+                       例 binance_perp_hourly=2026-09-29；不能丢，否则复活已裁段）
         全局floor     = system_config.sync_floor_default
-        source_earliest 不在此读（adapter 能力 available_range），由 enforce_window 入参注入。
-      retention_ceiling_ymd = sync_config.retention_days=N>0 时 = today−N 天（保留窗起点，
-        早于此即已裁）；N 空/0 → None。
+        source_earliest 不在此读（adapter 能力），由 enforce_window 入参注入。
+      retention_ceiling_ymd = sync_config.retention_days=N>0 时 = today−N 天（滚动保留窗起点，
+        早于此即已裁）；N 空/0 → None（该档永不裁）。
 
-    纯读配置，坏值 fail-open 为 None（沿用 check_retention 纪律）。
-    注意：floor_ymd 与 retention_ceiling_ymd 是两个独立下界，enforce_window 取三者 max。
+    与 engine.py:1448-1456 的四源 max 对齐（inception/retention/source_earliest/floor_default），
+    其中 source_earliest 标的级，注入 enforce_window。坏值 fail-open 为 None。
     """
     floor_ymd: str | None = None
     ceiling_ymd: str | None = None
     try:
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT list_date FROM security_master WHERE vt_symbol=%s", (sid,)).fetchone()
-            inception = _ymd(row[0]) if row else None
-            row = conn.execute(
                 "SELECT value FROM system_config WHERE key='sync_floor_default'").fetchone()
             global_floor = _ymd(row[0]) if row else None
             row = conn.execute(
-                "SELECT retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
-            rd = row[0] if row else None
-        floor_ymd = _max_ymd(inception, global_floor)
+                "SELECT retention, retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
+            retention = _ymd(row[0]) if row else None
+            rd = row[1] if row else None
+        floor_ymd = _max_ymd(_ymd(inception), retention, global_floor)
         if rd:
             try:
                 ceiling_ymd = (_d.today() - _td(days=int(rd))).strftime("%Y%m%d")
@@ -137,18 +138,19 @@ def effective_window(sid: str) -> tuple[str | None, str | None]:
 
 
 def enforce_window(sid: str, start_ymd: str, end_ymd: str | None = None,
-                   *, source_earliest: str | None = None) -> Window:
+                   *, source_earliest: str | None = None,
+                   inception: str | None = None) -> Window:
     """lo = max(有效 floor_ymd, retention_ceiling_ymd, source_earliest) 的最晚者。
     start < lo ⇒ start_ok=False + policy_discard 理由 + effective_start=lo；否则放行。
     与 check_retention 并存（V2-1 不替换调用点，V2-2 才全路径接线）。
     """
-    floor_ymd, ceiling_ymd = effective_window(sid)
+    floor_ymd, ceiling_ymd = effective_window(sid, inception=inception)
     lo = _max_ymd(floor_ymd, ceiling_ymd, _ymd(source_earliest))
     start = _ymd(start_ymd) or ""
     if lo and start and start < lo:
         return Window(False, lo,
-                      f"回补起点 {start_ymd} 早于有效地板 {lo}（floor/retention/source_earliest），"
-                      "属主动不保留段，拒绝复活已裁数据")
+                      f"policy_discard: 回补起点 {start_ymd} 早于有效地板 {lo}"
+                      "（inception/retention/source_earliest/floor），拒绝复活已裁数据")
     return Window(True, start, "在有效窗口内")
 
 
@@ -157,10 +159,13 @@ def retain_ceiling(sids: list[str]) -> str | None:
 
     保留期最长者 cutoff 更早（sid A 365天→20251213 vs sid B 30天→20261113）；取 min
     才保证 A 已补的 X 日行不被 B 的清道夫删（任一 sid 窗口内不删）。例：
-    A=20251213、B=20261113、C=None → 返回 '20251213'（不是 max）。None 项忽略。
+    A=20251213、B=20261113、C=None(retention_days=NULL=永不裁) → 返回 '20251213'。
+    **安全不变量**：若组内任一 sid retention_ceiling=None（永不裁档），返回 None——
+    整组不裁，杜绝共享 min cutoff 误删永不裁档的行（fail-safe）。
 
     纯函数，不读表；V2-2 接清道夫调用点。
     """
     ceilings = [effective_window(sid)[1] for sid in sids]
-    valid = [c for c in ceilings if c]
-    return min(valid) if valid else None
+    if not ceilings or any(c is None for c in ceilings):
+        return None   # 永不裁档在组内 → 整组不裁（fail-safe）
+    return min(ceilings)

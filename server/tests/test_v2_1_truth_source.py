@@ -82,6 +82,28 @@ class TestWindowConstraints:
         with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
             assert effective_window("nope") == (None, None)
 
+    def test_effective_window_extracts_real_rows(self):
+        """三条查询+_ymd+max+ceiling 真跑（B-P2）：inception 注入、retention 日期型进 floor、
+        retention_days 进 ceiling；列/键写错会由本测试暴露（不再被 try/except 静默吞）。"""
+        from src.data_platform.sync_constraints import effective_window
+        from datetime import date
+        conn = MagicMock()
+        # execute 顺序：① system_config.floor ② sync_config.retention/retention_days
+        rows = [
+            MagicMock(fetchone=MagicMock(return_value=("2020-01-01",))),   # 全局 floor
+            MagicMock(fetchone=MagicMock(return_value=(date(2019, 1, 1), 30))),  # retention + days
+        ]
+        conn.execute.side_effect = rows
+        cm = contextlib.nullcontext(conn)
+        with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
+            floor, ceiling = effective_window("sid", inception="20150101")
+        # floor = max(inception 20150101, retention 20190101, floor 20200101) = 20200101
+        assert floor == "20200101"
+        assert ceiling is not None and ceiling.startswith("20")  # today-30
+        # 确认第二条查询读的是 retention, retention_days 两列
+        assert "retention_days" in conn.execute.call_args_list[1].args[0]
+        assert "retention" in conn.execute.call_args_list[1].args[0]
+
     def test_enforce_window_policy_discard(self):
         from src.data_platform.sync_constraints import enforce_window
         with patch("src.data_platform.sync_constraints.effective_window",
@@ -89,7 +111,7 @@ class TestWindowConstraints:
             r = enforce_window("sid", "20250101")
         assert r.start_ok is False
         assert r.effective_start == "20260301"   # lo = max(floor, ceiling, source)=ceiling
-        assert "policy_discard" in r.reason or "地板" in r.reason
+        assert "policy_discard" in r.reason       # 精确 token，不放水
 
     def test_enforce_window_ok(self):
         from src.data_platform.sync_constraints import enforce_window
@@ -101,16 +123,24 @@ class TestWindowConstraints:
     def test_retain_ceiling_min(self):
         """最长保留者 cutoff 更早 → 取 min，A 已补数据不被 B 清道夫删。"""
         from src.data_platform.sync_constraints import retain_ceiling
-        ceilings = {"A": "20251213", "B": "20261113", "C": None}
+        ceilings = {"A": "20251213", "B": "20261113"}
         with patch("src.data_platform.sync_constraints.effective_window",
                    side_effect=lambda sid: (None, ceilings[sid])):
-            assert retain_ceiling(["A", "B", "C"]) == "20251213"   # min，不是 max
-            assert retain_ceiling(["B", "C"]) == "20261113"
+            assert retain_ceiling(["A", "B"]) == "20251213"   # min，不是 max
+
+    def test_retain_ceiling_none_group_fail_safe(self):
+        """任一 sid 永不裁(retention_days=NULL) → 整组 None（不裁），杜绝误删永不裁档。"""
+        from src.data_platform.sync_constraints import retain_ceiling
+        ceilings = {"A": "20251213", "B": "20261113", "C": None}
+        with patch("src.data_platform.sync_constraints.effective_window",
+                   side_effect=lambda sid, **kw: (None, ceilings[sid])):
+            assert retain_ceiling(["A", "B"]) == "20251213"
+            assert retain_ceiling(["A", "C"]) is None   # C 永不裁 → 整组不裁
             assert retain_ceiling(["C"]) is None
 
 
 class TestWriteFence:
-    """写围栏：enabled=False no-op；enabled=True 区分 sync_id/key。"""
+    """写围栏：enabled=False no-op；enabled=True 抢锁成功才执行、抢不到 fail-closed。"""
 
     def test_disabled_noop(self):
         from src.data_sync.write_fence import write_fence
@@ -119,26 +149,47 @@ class TestWriteFence:
                 pass
         SL.assert_not_called()
 
-    def test_enabled_key(self):
+    def test_enabled_acquires_and_yields(self):
         from src.data_sync.write_fence import write_fence
         with patch("src.data_sync.write_fence.SyncLock") as SL:
+            lock = SL.return_value
+            lock.acquired = True
+            executed = []
             with write_fence("bar_1D", "600000.XSHG", enabled=True):
-                pass
+                executed.append("critical")
         SL.assert_called_once_with("write:bar_1D:600000.XSHG")
-        # key 由 SyncLock 拼成 sync:lock:{sync_id}（验证真实 SyncLock 拼法）
-        from src.data_sync.sync_lock import SyncLock
-        real = SyncLock("write:bar_1D:600000.XSHG")
-        assert real.sync_id == "write:bar_1D:600000.XSHG"
-        assert real.key == "sync:lock:write:bar_1D:600000.XSHG"
+        lock.acquire.assert_called_once()
+        lock.release.assert_called_once()
+        assert executed == ["critical"]
+
+    def test_enabled_busy_fails_closed(self):
+        """P0：抢不到锁必须抛错拒绝裸写，绝不静默执行临界体。"""
+        from src.data_sync.write_fence import write_fence, WriteFenceBusy
+        with patch("src.data_sync.write_fence.SyncLock") as SL:
+            lock = SL.return_value
+            lock.acquired = False   # 另一 writer 持锁
+            executed = []
+            with pytest.raises(WriteFenceBusy):
+                with write_fence("bar_1D", "600000.XSHG", enabled=True):
+                    executed.append("critical")
+        assert executed == []          # 临界体没执行
+        lock.release.assert_not_called()
 
     def test_enabled_releases_on_exception(self):
         from src.data_sync.write_fence import write_fence
         with patch("src.data_sync.write_fence.SyncLock") as SL:
-            lock = SL.return_value.__enter__.return_value
+            lock = SL.return_value
+            lock.acquired = True
             with pytest.raises(RuntimeError):
                 with write_fence("bar_1D", "600000.XSHG", enabled=True):
                     raise RuntimeError("boom")
-        SL.return_value.__exit__.assert_called_once()
+        lock.release.assert_called_once()
+
+    def test_sync_id_vs_key(self):
+        from src.data_sync.sync_lock import SyncLock
+        real = SyncLock("write:bar_1D:600000.XSHG")
+        assert real.sync_id == "write:bar_1D:600000.XSHG"
+        assert real.key == "sync:lock:write:bar_1D:600000.XSHG"
 
 
 class TestEffectiveInterval:

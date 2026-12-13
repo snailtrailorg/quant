@@ -16,13 +16,19 @@ from contextlib import contextmanager
 from .sync_lock import SyncLock
 
 
+class WriteFenceBusy(RuntimeError):
+    """(table,symbol) 已被其他 writer 持有——fail-closed，拒绝裸写。"""
+
+
 @contextmanager
 def write_fence(table: str, symbol: str, *, enabled: bool = False):
-    """(table,symbol) 短临界区写围栏。
+    """(table,symbol) 短临界区写围栏（non-blocking try-lock + fail-closed）。
 
     enabled=False（默认）：no-op yield，零锁、零行为变化。
-    enabled=True：持 SyncLock(f"write:{table}:{symbol}") 包临界区，退出（含异常）释放。
-    锁的 key = f"sync:lock:write:{table}:{symbol}"（sync_lock.py:37 拼 sync:lock:）。
+    enabled=True：acquire 分布式锁，**只有抢到锁才 yield**；抢不到抛 WriteFenceBusy
+    （绝不静默放行——否则两 writer 同 (table,symbol) 裸写，D5 污染根因复现）。
+    退出（含异常）释放。沿用全仓非阻塞锁惯例（send/sync/pool lock 皆 `if not acquired`），
+    不引入阻塞自旋锁新原语；重试策略由调用方（V2-2）决定。
 
     用法（V2-2）：
         with write_fence("bar_1D", "600000.XSHG", enabled=True):
@@ -31,5 +37,11 @@ def write_fence(table: str, symbol: str, *, enabled: bool = False):
     if not enabled:
         yield
         return
-    with SyncLock(f"write:{table}:{symbol}"):
+    lock = SyncLock(f"write:{table}:{symbol}")
+    lock.acquire()
+    if not lock.acquired:
+        raise WriteFenceBusy(f"写围栏被占用: write:{table}:{symbol}")
+    try:
         yield
+    finally:
+        lock.release()
