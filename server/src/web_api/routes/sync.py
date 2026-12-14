@@ -103,6 +103,15 @@ def job_progress_api(job_id: str, payload: dict = Depends(require_perm("read")))
                 ks = k.decode() if isinstance(k, bytes) else k
                 vs = v.decode() if isinstance(v, bytes) else v
                 out[ks] = int(vs) if ks in _INT and str(vs).lstrip("-").isdigit() else vs
+            # §2.2 契约：awaiting_input 时把 plan_json 解析为 plan 对象返回，供前端展示
+            # 成本摘要（strategy/api_calls/rows/reason），让"采纳执行"的二次授权有据可依。
+            pj = out.get("plan_json")
+            if pj:
+                import json as _json
+                try:
+                    out["plan"] = _json.loads(pj)
+                except (ValueError, TypeError):
+                    pass
             # 生命周期真源判活（单一决策源，与 submit 重入/guard 同源）：
             #   running 但作业存活锁消失 → stale；queued 超时未领取 → stale；
             #   其余原样（含 terminal）。awaiting_input 非终态，不受存活锁影响。

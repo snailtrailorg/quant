@@ -253,6 +253,7 @@ onMounted(async () => {
   await Promise.all([
     load(),
     (async () => {
+      if (!taskId.value) return   // 无在途 job——不打 /sync/jobs//progress 死请求
       try {
         const p = await getJobProgress(taskId.value)
         progress.value = p

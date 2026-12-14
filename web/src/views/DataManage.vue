@@ -362,9 +362,10 @@ const logColOn = k => logVisible.value.includes(k)
 
 const PER_SYMBOL_IDS = ['astock_daily', 'listed_fund_daily', 'cb_daily', 'astock_minute', 'astock_minute_5min']
 // 全量重建能力＝per-symbol 族 + crypto perp（sync_all 均支持；批量侧无 per-symbol 维度不显示）
+// 分钟族 sid（*_1min/_15min）不走 job 契约的 rebuild（submit.py 正则拒绝，per-api 3600s 超任务时限）
+// ——不纳入全量重建按钮，避免点了必 400 的死按钮。
 const FULL_REBUILD_IDS = [...PER_SYMBOL_IDS, 'binance_perp_daily', 'binance_perp_hourly',
-  'binance_perp_1min', 'binance_perp_15min', 'okx_perp_daily', 'okx_perp_hourly',
-  'okx_perp_1min', 'okx_perp_15min']
+  'okx_perp_daily', 'okx_perp_hourly']
 const isPerSymbol = id => PER_SYMBOL_IDS.includes(id)
 const hasFullRebuild = id => FULL_REBUILD_IDS.includes(id)
 const goSymbols = row => router.push(`/data-manage/${row.id}`)
@@ -533,8 +534,11 @@ const startPoll = (row, name, task_id, onFinish = null, repairMode = false, payl
             else { if (onFinish) onFinish(); notifyResult(row, rr, name) }
           } catch (e) { if (onFinish) onFinish(); ElMessage.error(apiErr(e, t('common.failed'))) }
         }).catch((action) => {
-          // 改为显式动作：释放 busy 后打开确认框让用户选具体动作
-          if (action === 'cancel') { if (onFinish) onFinish(); openRepairDialog(row, 'auto') }
+          // V2：改为显式动作≠回到 auto-repair（那会 can_auto 再 false→死循环）。
+          // 主界面已有增量/回补/全量三个显式按钮——释放 busy 后提示用户直接选。
+          // close（点 X）同样必须释放 busy，否则该行按钮永久 loading。
+          if (onFinish) onFinish()
+          if (action === 'cancel') ElMessage.info(t('dataManage.chooseExplicitAction'))
         })
         return
       } else {

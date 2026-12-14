@@ -3134,6 +3134,9 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                     _progress(status=AWAITING_INPUT, strategy=strategy, reason=plan_reason,
                               note=plan_note, api_calls=plan.get("api_calls", 0),
                               rows=plan.get("rows", 0), confirm_token=tok,
+                              # §2.2 契约：progress 带 plan 对象供前端展示成本摘要（安全二次授权）。
+                              # M1 progress 把 plan_json 解析为 plan 字段返回。
+                              plan_json=json.dumps(plan, ensure_ascii=False),
                               total=len(plan.get("affected_symbols") or []))
                     complete_task(task_id, "pending_confirm", "等待用户确认")
                     return {"status": AWAITING_INPUT, "confirm_token": tok}

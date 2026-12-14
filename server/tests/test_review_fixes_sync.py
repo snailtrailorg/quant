@@ -248,3 +248,23 @@ class TestPlanRepairRealTypes:
              patch("src.data_platform.sync_constraints.check_retention", return_value=MagicMock(ok=True)):
             plan = snap.plan_repair("1D", market_meta=mm)
         assert "600000.XSHG" in plan["affected_symbols"]
+
+
+class TestProgressPlanObject:
+    """§2.2：awaiting_input 时 progress 把 plan_json 解析为 plan 对象（安全二次授权展示）。"""
+
+    def test_progress_returns_plan_object(self):
+        import json
+        from src.web_api.routes.sync import job_progress_api
+        r = _FakeRedis()
+        plan = {"strategy": "全量", "api_calls": 4241, "rows": 11046,
+                "reason": "缺口过大", "auto_allowed": False, "budget_exceeded": True}
+        r.hset("sync:job:job-plan", {
+            "status": "awaiting_input", "sid": "cb_daily", "action": "auto-repair",
+            "confirm_token": "tok", "plan_json": json.dumps(plan, ensure_ascii=False),
+        })
+        with patch("src.web_api.routes.sync.redis_client", lambda: r):
+            out = job_progress_api("job-plan", {"username": "tester"})
+        assert out["status"] == "awaiting_input"
+        assert out["plan"] == plan, out
+        assert out["plan"]["api_calls"] == 4241
