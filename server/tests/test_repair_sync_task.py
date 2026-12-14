@@ -28,6 +28,8 @@ class _FakeRedis:
         return v.encode() if isinstance(v, str) else v
     def set(self, key, v, ex=None):
         self.data[key] = v
+    def delete(self, key):
+        self.data.pop(key, None)
     def expire(self, key, ttl):
         pass
 
@@ -63,8 +65,8 @@ class TestDispatch:
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_sync.engine.sync", return_value={"status": "success"}) as s:
-            out = _run_task(repair_sync_task, sid="astock_daily", temporal="increment",
-                            scope="dataset", target={}, decision="explicit", origin="manual")
+            out = _run_task(repair_sync_task, sid="astock_daily", action="sync",
+                            scope="dataset", target={}, origin="manual", gen=1)
         s.assert_called_once()
         assert out["status"] == "success"
 
@@ -77,8 +79,8 @@ class TestDispatch:
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_sync.engine.sync_all", return_value={"status": "success"}) as sa:
             SL.return_value.acquired = True
-            _run_task(repair_sync_task, sid="astock_daily", temporal="rebuild",
-                      scope="dataset", target={}, decision="explicit", origin="manual")
+            _run_task(repair_sync_task, sid="astock_daily", action="rebuild",
+                      scope="dataset", target={}, origin="manual", gen=1)
         sa.assert_called_once_with("astock_daily")
         # 两把锁：作业存活探针 job:{task_id}（生命周期）+ 全量 sid 锁（数据互斥）
         assert any(c.args == ("astock_daily",) for c in SL.call_args_list)
@@ -92,23 +94,24 @@ class TestDispatch:
         with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_platform.repair_policy.can_auto", return_value=True), \
              patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
              patch("src.scheduler.tasks._build_market_meta", return_value={"A": {"inception": None, "source_earliest": None}}), \
              patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
              patch("src.data_platform.integrity_snapshot.plan_repair", return_value=plan) as pr:
-            _run_task(repair_sync_task, sid="astock_daily", temporal="history",
-                      scope="dataset", target={}, decision="auto", origin="manual")
+            _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
+                      scope="dataset", target={}, origin="manual", gen=1)
         assert pr.called
         assert "market_meta" in pr.call_args.kwargs, "plan_repair 必须收到 market_meta"
 
 
 class TestLifecycle:
     def test_checkpoint_resume_skips_done(self):
-        """checkpoint 按 sid，重提从 last_done 续跑（I8）。"""
+        """checkpoint 按 job_id+gen（V2 代次围栏），重投从 last_done 续跑（I8）。"""
         from src.scheduler.tasks import repair_sync_task
         r = _FakeRedis()
-        r.data["sync:checkpoint:astock_daily"] = {
-            b"job_id": b"old", b"last_done": b"B",
+        r.data["sync:checkpoint:test-job-1:1"] = {
+            b"job_id": b"test-job-1", b"gen": 1, b"last_done": b"B",
             b"scope": b"dataset", b"target": b"{}", b"ts": b"t"}
         calls = []
         with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
@@ -117,15 +120,16 @@ class TestLifecycle:
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}):
             SL.return_value.acquired = True
-            # 逐标的策略：用 explicit+symbol 仅一个标的，改测 auto 逐标的
-            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+            # 逐标的策略：auto-repair 逐标的
+            with patch("src.data_platform.repair_policy.can_auto", return_value=True), \
+                 patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
                  patch("src.scheduler.tasks._build_market_meta", return_value={}), \
                  patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
                  patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
                      "strategy": "逐标的", "reason": "test",
                      "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
-                _run_task(repair_sync_task, sid="astock_daily", temporal="history",
-                          scope="dataset", target={}, decision="auto", origin="manual")
+                _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
+                          scope="dataset", target={}, origin="manual", gen=1)
         # 断点 B：跳过 A，从 B 开始补 B、C
         assert calls == ["B", "C"], f"应从 last_done 续跑，实际 {calls}"
 
@@ -144,15 +148,16 @@ class TestLifecycle:
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_sync.engine.sync_symbol", side_effect=_sync):
             SL.return_value.acquired = True
-            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+            with patch("src.data_platform.repair_policy.can_auto", return_value=True), \
+                 patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
                  patch("src.scheduler.tasks._build_market_meta", return_value={}), \
                  patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
                  patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
                      "strategy": "逐标的", "reason": "test",
                      "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
-                out = _run_task(repair_sync_task, sid="astock_daily", temporal="history",
-                                scope="dataset", target={}, decision="auto", origin="manual")
-        assert out["status"] == "skipped"
+                out = _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
+                                scope="dataset", target={}, origin="manual", gen=1)
+        assert out["status"] == "cancelled"
         assert calls == ["A"], f"取消后应在当前标的完成即停，实际 {calls}"
 
 
@@ -190,9 +195,9 @@ class TestProgressPayload:
              patch("src.data_sync.engine.sync", return_value={
                  "status": "success", "clamped": {"floor": None, "span": True},
                  "next_from": "20250101"}):
-            _run_task(repair_sync_task, sid="astock_daily", temporal="history",
+            _run_task(repair_sync_task, sid="astock_daily", action="backfill",
                       scope="dataset", target={"window": {"from": "20240101"}},
-                      decision="explicit", origin="manual")
+                      origin="manual", gen=1)
         assert isinstance(captured.get("clamped"), str)
         assert json.loads(captured["clamped"]) == {"floor": None, "span": True}
         assert captured.get("next_from") == "20250101"

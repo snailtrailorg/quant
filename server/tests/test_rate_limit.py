@@ -236,7 +236,8 @@ class TestRateLimitContext:
         assert ds.calls == calls_before          # Open 时不再查限速配置（快速失败）
 
     def test_min_interval_override(self):
-        """min_interval 显式覆盖 ds 间隔（engine sleep_s 兼容，0=关闭等待）。"""
+        """min_interval 只能收紧不能抹除配置（V2 effective_interval=max(config,override)）：
+        override=0 时仍按 ds 配置间隔 0.5s 等待。"""
         clk, waits = self._seed_limiter(0.5)
         ds = _StubDS(interval=0.5)
         with rate_limit_context(ds, "daily", min_interval=0):
@@ -244,7 +245,7 @@ class TestRateLimitContext:
         clk.advance(0.0)
         with rate_limit_context(ds, "daily", min_interval=0):
             pass
-        assert waits == []                       # 两次都立即
+        assert len(waits) == 1 and abs(waits[0] - 0.5) < 1e-9   # 配置间隔未被 0 抹除
 
     def test_breaker_shared_across_apis(self):
         """D2：熔断按 DataSource 级——不同 api 的失败累积到同一熔断器。"""
@@ -380,8 +381,9 @@ class TestPileUp:
         ds = _StubDS(interval=0.0)
         with rate_limit_context(ds, "daily"):
             pass
-        # 重构后两道 pacer：provider 总闸 + per-api 闸（I3 全局化）
-        assert paced == [0.0, 0.0]
+        # 重构后两道 pacer：provider 总闸（无 get_param_float 的裸 ds 用默认 0.5）
+        # + per-api 闸（effective_interval=max(0.0,0.0)=0.0）
+        assert paced == [0.5, 0.0]
 
     def test_cb_daily_failure_counted_after_wrap(self, _reset_rate_limit):
         """收编钉（A P1-2②）：cb_daily 缺口收编后 API 失败计入熔断（穿透语义——

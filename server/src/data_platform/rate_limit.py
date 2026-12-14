@@ -233,38 +233,23 @@ def reset_registries() -> None:
         _BREAKERS.clear()
 
 
-def _get_pace_interval(ds) -> float:
-    """provider 总闸间隔（params.pacer.min_interval，默认 0=关——机制落地+配置驱动开启，
-    批 74 多源激活时按 provider 配真值）。取参在 breaker.allow() 之后（Open 快速失败不触
-    配置读）。lo=0 保 default=0 过钳位=「0=关」语义；_StubDS 无方法跳过（v2 #11）。"""
-    gpf = getattr(ds, "get_param_float", None)
-    if not callable(gpf):
-        return 0.0
-    try:
-        # hi=30 与 _pace 的 30s 等待上限对齐（双盲 B P2-6：配 >30s 每调用必告警+放行=总闸失效）
-        return max(0.0, float(gpf("pacer", "min_interval", default=0.0, lo=0, hi=30)))
-    except (TypeError, ValueError):
-        return 0.0
-
-
 def effective_interval(ds, api_name: str, override: float | None = None) -> float:
     """全局闸最终间隔——唯一真源是 ds.get_rate_limit(api_name)
     （类默认 DEFAULT_RATE_LIMITS + data_source.params.rate_limits DB 覆写，data_source.py:86/142）。
     不存在独立的"配置下限"键；此函数返回值即 V2 方案 §8 的"配置下限"。
     返回 max(ds.get_rate_limit(api_name), float(override or 0))：override 只能收紧
     （间隔变大），不能把配置间隔降为 0（修 V1 `min_interval=0` 抹除全局闸）。
-    V2-1 只提供此纯函数，不接 rate_limit_context 调用点（V2-2 切），零行为切换。
+    V2-2 已接 rate_limit_context（per-api 全局闸）。
     """
     base = float(ds.get_rate_limit(api_name))
     return max(base, float(override or 0.0))
 
 
 def provider_gate_interval(ds) -> float:
-    """provider 总闸间隔新默认值（V2-1 仅定义，未被 rate_limit_context 调用）。
+    """provider 总闸间隔（V2-2 已接 rate_limit_context）。
 
     读 ds.get_param_float('pacer','min_interval', default=PROV_GATE_DEFAULT, lo=0, hi=30)；
     无该方法（裸构造/测试 ds）→ 返回 PROV_GATE_DEFAULT（非 0，修默认关闸）。
-    V2-2 切换时量化对 daily/stk_mins 节奏的影响。
     """
     gpf = getattr(ds, "get_param_float", None)
     if not callable(gpf):
@@ -332,9 +317,10 @@ def rate_limit_context(ds, api_name: str,
     if not breaker.allow():
         raise CircuitOpenError(
             f"数据源 {provider} 熔断打开中（连续失败达阈值，稍后半开探测）——本轮跳过")
-    _pace(provider, acct, _get_pace_interval(ds), api_name)   # provider 总闸（≤30s）
-    interval = (float(min_interval) if min_interval is not None
-                else ds.get_rate_limit(api_name))
+    # V2 限流单源：provider 总闸默认从配置读（非 0=关）；per-api 闸由 effective_interval
+    # 强加配置下限——min_interval 只能收紧（变大），不能把全局闸抹除为 0。
+    _pace(provider, acct, provider_gate_interval(ds), api_name)   # provider 总闸（配置默认，≤30s）
+    interval = effective_interval(ds, api_name, min_interval)
     _pace(provider, acct, interval, api_name, per_api=True)   # per-api 全局闸（跨 worker，I3）
     limiter.acquire(api_name, interval)                       # 进程内兜底同线程节奏
     try:

@@ -58,5 +58,5 @@ class Store:
         读 system_config 键缺省 1 会回退成 1）；②ON CONFLICT 跳过的存量行不该被统一回写当前版本
         （版本推进由迁移/数据变更批负责）。version 参数保留（frozen_or_current 语义，M5 版本冻结接）。
         """
-        from .db import save_bars
-        return save_bars(frame.freq, list(frame.rows))
+        from .db import save_bars_overwrite
+        return save_bars_overwrite(frame.freq, list(frame.rows))

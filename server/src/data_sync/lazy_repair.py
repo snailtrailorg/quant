@@ -16,8 +16,7 @@ import threading
 import time
 from datetime import date
 
-from src.data_platform.gap_profile import (GapProfile, budget_exceeded,
-                                            select_repair_strategy)
+from src.data_platform.gap_profile import GapProfile, select_repair_strategy
 
 logger = logging.getLogger("data_sync.lazy_repair")
 
@@ -166,9 +165,11 @@ def on_bars_read(sync_id: str, symbol: str, freq: str, start: str, end: str) -> 
     # 落画像与建议到 sync_gap（可观测，即使不自动修）
     _record_gap(sync_id, vt, plan, profile)
 
-    if not (plan.auto_allowed and _cooled(key) and not budget_exceeded(plan, th)):
-        return
-    if not _budget_ok(plan.api_calls, th.api_budget):
+    # V2 自动闸单源：can_auto（唯一自动决策源）+ lazy 阶段态冷却。
+    # budget_ok 即 _budget_ok（一次调用，避免重复扣减预算）。
+    from src.data_platform.repair_policy import can_auto
+    if not (can_auto(plan, th, budget_ok=_budget_ok(plan.api_calls, th.api_budget))
+            and _cooled(key)):
         return
     from src.data_sync.engine import backfill_symbol
     r = backfill_symbol(sync_id, vt, gap_start, gap_end)

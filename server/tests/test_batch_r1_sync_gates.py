@@ -45,14 +45,14 @@ class TestSidGate:
     def test_bad_sid_4xx(self):
         from src.scheduler.submit import _validate
         for bad in ("nonexistent xyz", "x'; drop", "%00", "UPPER", "a" * 65):
-            r = _validate({"sid": bad, "temporal": "increment"})
+            r = _validate({"sid": bad, "action": "sync"})
             assert not r.ok and r.error_code == "SYNC_SID_INVALID", (bad, r)
 
     def test_good_sid_passes_gate(self):
         from src.scheduler.submit import _validate
         with patch("src.scheduler.submit.get_conn") as mc:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
-            r = _validate({"sid": "st_list_sync", "temporal": "increment"})
+            r = _validate({"sid": "st_list_sync", "action": "sync"})
         assert r.ok, r
 
 
@@ -62,7 +62,7 @@ class TestBackfillGate:
         with patch("src.scheduler.submit.get_conn") as mc:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
             for bad in ("abc", "20261345", "2099-01-01x"):
-                r = _validate({"sid": "st_list_sync", "temporal": "history",
+                r = _validate({"sid": "st_list_sync", "action": "backfill",
                                "target": {"window": {"from": bad}}})
                 assert not r.ok and r.error_code == "SYNC_TARGET_INVALID", (bad, r)
 
@@ -72,7 +72,7 @@ class TestBackfillGate:
              patch("src.scheduler.submit.check_retention") as cr:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
             cr.return_value = MagicMock(ok=True)
-            r = _validate({"sid": "st_list_sync", "temporal": "history",
+            r = _validate({"sid": "st_list_sync", "action": "backfill",
                            "target": {"window": {"from": "20260101"}}})
         assert r.ok, r
 
@@ -80,7 +80,7 @@ class TestBackfillGate:
         from src.scheduler.submit import _validate
         with patch("src.scheduler.submit.get_conn") as mc:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
-            r = _validate({"sid": "st_list_sync", "temporal": "increment",
+            r = _validate({"sid": "st_list_sync", "action": "sync",
                            "scope": "symbol", "target": {"symbol": "000001.XSHE"}})
         assert r.ok, r   # 单标的用 auto 自找缺口，不需要日期
 

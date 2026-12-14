@@ -27,12 +27,12 @@ _DATE_RE = _re.compile(r"^\d{8}$")                    # YYYYMMDD（引擎契约�
 _CODE_STATUS = {
     "SYNC_ALREADY_RUNNING": 409,
     "SYNC_SID_INVALID": 400,
-    "SYNC_TEMPORAL_INVALID": 400,
-    "SYNC_TEMPORAL_UNSUPPORTED": 400,
+    "SYNC_ACTION_INVALID": 400,
+    "SYNC_ACTION_SCOPE_INVALID": 400,
     "SYNC_SCOPE_INVALID": 400,
-    "SYNC_DECISION_SCOPE_INVALID": 400,
     "SYNC_TARGET_INVALID": 400,
     "SYNC_BACKFILL_RETENTION_CONFLICT": 400,
+    "SYNC_CONFIRM_INVALID": 400,
 }
 
 
@@ -76,24 +76,25 @@ def _validate_backfill(backfill_from: str | None) -> None:
 
 @router.post("/api/sync/jobs")
 def submit_job_api(body: dict = Body(...), payload: dict = Depends(require_perm("data_sync"))):
-    """提交同步作业（零评估，委托层3 M0）。"""
+    """提交同步作业（零评估，委托层3 M0）。V2：action 契约 + 两段提交 confirm_token。"""
     from src.scheduler.submit import submit_job
     result = submit_job(body)
     if not result.ok:
         raise ApiError(_CODE_STATUS.get(result.error_code or "", 400),
                        result.error_code or "SYNC_BAD_REQUEST", result.detail or "提交失败")
-    sid = str(body["sid"])
-    return {"status": "submitted", "job_id": result.job_id, "sid": sid,
+    # 回显解析后的真实 sid（V1 回显未解析的 'auto' 是 bug）；confirm_token 由 M2 落 awaiting_input 后
+    # 经进度返回——此处仅在入队即带 token（未来扩展）时透传。
+    return {"status": "submitted", "job_id": result.job_id, "sid": result.sid,
+            "action": body.get("action"),
             "progress": f"sync:job:{result.job_id}"}
 
 
-@router.get("/api/sync/jobs/{sid}/progress")
-def job_progress_api(sid: str, job_id: str | None = None,
-                     payload: dict = Depends(require_perm("read"))):
-    """查作业进度（统一 sync:job:{job_id}，AsyncResult 兜底 + stale 判活）。"""
+@router.get("/api/sync/jobs/{job_id}/progress")
+def job_progress_api(job_id: str, payload: dict = Depends(require_perm("read"))):
+    """查作业进度（V2：job_id 唯一路由；单一源 sync:job:{job_id} + stale 判活 + reconcile_stale）。"""
     r = redis_client()
     _INT = {"done", "total", "pct", "rows_pulled", "rows_saved", "expected_days",
-            "actual_days", "failed_dates_count", "api_calls", "rows"}
+            "actual_days", "failed_dates_count", "api_calls", "rows", "checkpoint_generation"}
     if job_id:
         data = r.hgetall(job_key(job_id))
         if data:
@@ -104,7 +105,7 @@ def job_progress_api(sid: str, job_id: str | None = None,
                 out[ks] = int(vs) if ks in _INT and str(vs).lstrip("-").isdigit() else vs
             # 生命周期真源判活（单一决策源，与 submit 重入/guard 同源）：
             #   running 但作业存活锁消失 → stale；queued 超时未领取 → stale；
-            #   其余原样（含 terminal）。存活键=sync:lock:job:{job_id} 与任务持有的探针一致。
+            #   其余原样（含 terminal）。awaiting_input 非终态，不受存活锁影响。
             live = bool(r.exists(live_lock_key(job_id)))
             age = queued_age_s(out.get("queued_at"))
             eff = effective_status(out.get("status"), live, age)
@@ -112,6 +113,19 @@ def job_progress_api(sid: str, job_id: str | None = None,
                 out["status"] = eff
                 out["stale_reason"] = ("任务已中断（存活锁释放/排队超时）" if eff == "stale"
                                         else out.get("stale_reason", ""))
+            # reconcile_stale：判为 stale 时显式转终态（cancelled）+ 清 ck + 围栏。
+            # 纯函数判定+幂等写；不在这里做重活。
+            if out["status"] == "stale":
+                from src.data_platform.job_lifecycle import reconcile_stale
+                terminal = reconcile_stale("stale", gen=out.get("checkpoint_generation"))
+                if terminal:
+                    out["status"] = terminal
+                    r.hset(job_key(job_id), mapping={"status": terminal,
+                           "note": out.get("stale_reason", "任务中断已转终态")})
+                    # 清 checkpoint（绑 job_id+gen）
+                    from src.data_platform.job_lifecycle import checkpoint_key_v2
+                    ck = checkpoint_key_v2(job_id, out.get("checkpoint_generation", 0))
+                    r.delete(ck)
             return out
         from src.scheduler.app import app as celery_app
         res = celery_app.AsyncResult(job_id)
@@ -126,13 +140,10 @@ def job_progress_api(sid: str, job_id: str | None = None,
     return {"status": "idle"}
 
 
-@router.post("/api/sync/jobs/{sid}/cancel")
-def cancel_job_api(sid: str, body: dict = Body(...),
+@router.post("/api/sync/jobs/{job_id}/cancel")
+def cancel_job_api(job_id: str, body: dict = Body(default={}),
                    payload: dict = Depends(require_perm("data_sync"))):
-    """协作式取消：写 cancel_requested=1，任务在标的边界安全点退出。"""
-    job_id = str(body.get("job_id") or "")
-    if not job_id:
-        raise ApiError(400, "SYNC_TARGET_INVALID", "缺 job_id")
+    """协作式取消（V2：job_id 唯一路由，body 不再需要 job_id）。终态单调不可翻转。"""
     r = redis_client()
     key = job_key(job_id)
     data = r.hgetall(key)
@@ -144,7 +155,9 @@ def cancel_job_api(sid: str, body: dict = Body(...),
     # 同时写 status=cancelled，使 M0 重入守卫立刻放行（根治取消后永久 409）。
     r.hset(key, mapping={"cancel_requested": 1, "status": CANCELLED, "note": "用户取消"})
     r.expire(key, 9000)
-    audit_log(payload["username"], "cancel_job", f"{sid}:{job_id}")
+    job_sid = data.get("sid", data.get(b"sid", "")) if data else ""
+    job_sid = job_sid.decode() if isinstance(job_sid, bytes) else job_sid
+    audit_log(payload["username"], "cancel_job", f"{job_sid}:{job_id}")
     return {"status": CANCELLED, "job_id": job_id}
 
 

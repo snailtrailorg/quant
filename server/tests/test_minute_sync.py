@@ -60,7 +60,7 @@ def test_via_kind_minute_incremental():
     from src.data_sync import engine
     with patch("src.data_sync.engine._list_static_ts_codes", return_value=["600000.SH", "000001.SZ"]), \
          patch("src.data_sync.engine._fetch_supply", return_value=MagicMock(rows=["r1"])), \
-         patch("src.data_platform.db.save_bars", return_value=1) as msave:
+         patch("src.data_platform.db.save_bars_overwrite", return_value=1) as msave:
         r = engine._sync_via_kind_minute(MagicMock(provider="tushare"),
                                          sync_id="astock_minute", start="20260808", end_date="20260808")
     assert r["pulled"] == 2          # 2 只 × 1 行
@@ -75,7 +75,7 @@ def test_via_kind_minute_5min_freq():
     from src.data_sync import engine
     with patch("src.data_sync.engine._list_static_ts_codes", return_value=["600000.SH"]), \
          patch("src.data_sync.engine._fetch_supply", return_value=MagicMock(rows=["r1"])), \
-         patch("src.data_platform.db.save_bars", return_value=1) as msave:
+         patch("src.data_platform.db.save_bars_overwrite", return_value=1) as msave:
         engine._sync_via_kind_minute(MagicMock(provider="tushare"),
                                      sync_id="astock_minute_5min", start="20260808", end_date="20260808")
     assert msave.call_args.args[0] == "5min"
@@ -86,7 +86,7 @@ def test_via_kind_minute_start_passthrough():
     from src.data_sync import engine
     with patch("src.data_sync.engine._list_static_ts_codes", return_value=["600000.SH"]), \
          patch("src.data_sync.engine._fetch_supply", return_value=MagicMock(rows=["r1"])), \
-         patch("src.data_platform.db.save_bars", return_value=1):
+         patch("src.data_platform.db.save_bars_overwrite", return_value=1):
         r = engine._sync_via_kind_minute(MagicMock(provider="tushare"),
                                          sync_id="astock_minute", start="20260801", end_date="20260808")
     assert r["start"] == "20260801"
@@ -114,7 +114,7 @@ def test_via_kind_minute_failed_symbol():
         return MagicMock(rows=["r1"])
     with patch("src.data_sync.engine._list_static_ts_codes", return_value=["600000.SH", "000001.SZ"]), \
          patch("src.data_sync.engine._fetch_supply", side_effect=_supply), \
-         patch("src.data_platform.db.save_bars", return_value=1):
+         patch("src.data_platform.db.save_bars_overwrite", return_value=1):
         r = engine._sync_via_kind_minute(MagicMock(provider="tushare"),
                                          sync_id="astock_minute", start="20260808", end_date="20260808")
     assert r["pulled"] == 1

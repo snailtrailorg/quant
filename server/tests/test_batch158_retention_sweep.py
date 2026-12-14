@@ -56,9 +56,14 @@ class _CfgConn:
 
 def _install(monkeypatch, plan, cfg_rows, veto_rows):
     import src.data_platform.db as DB
+    from src.data_platform import sync_constraints as SC
     inner = _InnerConn(plan)
     conn = _CfgConn(cfg_rows, veto_rows, inner)
     monkeypatch.setattr(DB, "get_conn", lambda: conn)
+    # V2：清道夫改由 retain_ceiling 取同表最长保留起点（纯函数，其内部 get_conn
+    # 在模块导入时绑定，上面的 DB.get_conn patch 够不到）——桩成固定 YYYYMMDD，
+    # 让本钉专注 SQL 形状/分批/上限，不真读配置库。
+    monkeypatch.setattr(SC, "retain_ceiling", lambda sids: "20260101")
     return inner
 
 
@@ -71,8 +76,9 @@ def test_source_match_and_cutoff(monkeypatch):
     assert del_sqls
     sql0 = del_sqls[0]
     assert "source=%s" in sql0
-    # 步4盲审 B-P2-6：timestamptz 算术（now()-interval，天然 UTC）替代 AT TIME ZONE 'utc'（naive 会随会话漂移）
-    assert "now() - interval '7 days'" in sql0
+    # V2：cutoff 由 retain_ceiling 纯函数按同表最长保留期算出，作参数传入（ts < %s），
+    # 不再在 SQL 内用 now()-interval 算术（跨档一致性由单一真源保证）。
+    assert "ts < %s" in sql0
     assert "FOR UPDATE SKIP LOCKED" in sql0
 
 

@@ -1144,8 +1144,8 @@ def _save_bars(rows: list[tuple]) -> int:
     自引入 0 次成功）已删——质量校验上移至持 Tushare 原生 df 的调用侧（_log_bar_quality）。"""
     if not rows:
         return 0
-    from src.data_platform.db import save_bars
-    return save_bars("1D", rows)
+    from src.data_platform.db import save_bars_overwrite
+    return save_bars_overwrite("1D", rows)
 
 
 def _quality_snapshot(df, label: str) -> dict | None:
@@ -2787,7 +2787,7 @@ def _repull_symbol(adapter, kind: str, sub_kind: str | None, freq: str,
     engine 零形态知识——历史教训：调用方剥后缀成裸码（批 137a）或 engine 手调归一
     （本次方案 A 前），都会造成漂移或职责分散。
     """
-    from src.data_platform.db import save_bars
+    from src.data_platform.db import save_bars_overwrite
     from src.data_platform.rate_limit import rate_limit_context
     with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
         df = adapter.fetch_supply(
@@ -2796,7 +2796,7 @@ def _repull_symbol(adapter, kind: str, sub_kind: str | None, freq: str,
     if df is None or df.empty:
         return 0
     rows = adapter.to_bar_rows(df, freq)
-    return save_bars(freq, rows) if rows else 0
+    return save_bars_overwrite(freq, rows) if rows else 0
 
 
 def _sm_universe(category: str, venue: str | None = None) -> list[tuple[str, object, object]]:
@@ -3548,7 +3548,7 @@ def _sync_via_kind_minute(adapter, *, sync_id: str, start: str, end_date: str,
 
     DB 写在 rate_limit_context 外（归因拆分，同已退役 _sync_astock_minute）；无 last_success_date。
     """
-    from src.data_platform.db import save_bars
+    from src.data_platform.db import save_bars_overwrite
     from src.data_platform.rate_limit import rate_limit_context
     ds = _get_rate_ds(adapter.provider)
     freq = _MINUTE_FREQ.get(sync_id)
@@ -3567,7 +3567,7 @@ def _sync_via_kind_minute(adapter, *, sync_id: str, start: str, end_date: str,
                 frame = _fetch_supply(adapter, kind="bar_minute", sub_kind=None, symbols=(tc,),
                                       start=start, end=end_date, freq=freq, preserve=preserve)
             if frame.rows:
-                total_saved += save_bars(freq, list(frame.rows))
+                total_saved += save_bars_overwrite(freq, list(frame.rows))
                 total_pulled += len(frame.rows)
         except Exception as ex:
             failed.append(f"{tc}:{type(ex).__name__}:{str(ex)[:40]}")
@@ -4415,11 +4415,13 @@ def sync_symbol(sync_id: str, ts_code: str, mode: str = "auto") -> dict:
         return {"status": "error", "error": f"不支持 per-symbol 同步: {sync_id}"}
 
     # 统一 per-symbol 锁（统一规划 §10.3）：与 lazy read-repair 共用同键，防竞态。
-    from .sync_lock import SyncLock
-    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
-        if not lock.acquired:
-            return {"status": "skipped", "reason": "该标的正在同步/回补"}
-        return _sync_symbol_locked(sync_id, ts_code, mode, adapter, kind, freq, bar_type)
+    # V2 写互斥单源：write_fence（key=symbol:{sid}:{code}，与 submit 重入守卫同键）。
+    from .write_fence import write_fence, WriteFenceBusy
+    try:
+        with write_fence(sync_id, ts_code, enabled=True):
+            return _sync_symbol_locked(sync_id, ts_code, mode, adapter, kind, freq, bar_type)
+    except WriteFenceBusy:
+        return {"status": "skipped", "reason": "该标的正在同步/回补"}
 
 
 def _sync_symbol_locked(sync_id: str, ts_code: str, mode: str, adapter, kind, freq, bar_type) -> dict:
@@ -4504,11 +4506,12 @@ def backfill_symbol(sync_id: str, ts_code: str, start: str, end: str) -> dict:
         return {"status": "error", "error": f"不支持 per-symbol 回补: {sync_id}"}
 
     # 统一 per-symbol 锁（与 sync_symbol/lazy 共用同键）
-    from .sync_lock import SyncLock
-    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
-        if not lock.acquired:
-            return {"status": "skipped", "reason": "该标的正在同步/回补"}
-        return _backfill_symbol_locked(sync_id, ts_code, start, end, adapter, kind, freq, bar_type)
+    from .write_fence import write_fence, WriteFenceBusy
+    try:
+        with write_fence(sync_id, ts_code, enabled=True):
+            return _backfill_symbol_locked(sync_id, ts_code, start, end, adapter, kind, freq, bar_type)
+    except WriteFenceBusy:
+        return {"status": "skipped", "reason": "该标的正在同步/回补"}
 
 
 def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
@@ -4565,21 +4568,22 @@ def delete_symbol(sync_id: str, ts_code: str) -> dict:
     meta = _PER_SYMBOL_META.get(sync_id)
     if meta is None:
         return {"status": "error", "error": f"不支持 per-symbol 删除: {sync_id}"}
-    # 统一 per-symbol 锁（与同步/回补/lazy 互斥，删除全程持锁）
-    from .sync_lock import SyncLock
-    with SyncLock(f"symbol:{sync_id}:{ts_code}") as lock:
-        if not lock.acquired:
-            return {"status": "skipped", "reason": "该标的正在同步/回补"}
-        table = meta[1]
-        vt = to_vt_symbol(ts_code)
-        with get_conn() as conn:
-            try:
-                cur = conn.execute(f'DELETE FROM {table} WHERE symbol=%s', (vt,))
-                deleted = cur.rowcount
-                conn.commit()
-            except psycopg.errors.UndefinedTable:
-                deleted = 0
-                conn.commit()
+    # V2 写互斥单源：write_fence（key=symbol:{sid}:{code}，与同步/回补/lazy 同键）。
+    from .write_fence import write_fence, WriteFenceBusy
+    table = meta[1]
+    vt = to_vt_symbol(ts_code)
+    try:
+        with write_fence(sync_id, ts_code, enabled=True):
+            with get_conn() as conn:
+                try:
+                    cur = conn.execute(f'DELETE FROM {table} WHERE symbol=%s', (vt,))
+                    deleted = cur.rowcount
+                    conn.commit()
+                except psycopg.errors.UndefinedTable:
+                    deleted = 0
+                    conn.commit()
+    except WriteFenceBusy:
+        return {"status": "skipped", "reason": "该标的正在同步/回补"}
     return {"status": "success", "deleted": deleted, "symbol": vt}
 
 

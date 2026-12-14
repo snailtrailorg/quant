@@ -36,7 +36,7 @@
 - 改 `server/src/scheduler/tasks.py`（M2 + 定时派发 + 清道夫 + save_bars 写点）：新签名 + plan→can_auto/awaiting_input + confirm_token 跳过闸 + 代次围栏 + reconcile_stale + 全路径 enforce_window + write_fence + N+1 批量化；`tasks.py:1637` body 改 action；`tasks.py:2487 bar_retention_sweep` 接 retain_ceiling；`tasks.py:819` save_bars 收编。
 - 改 `server/src/web_api/routes/sync.py`（M1）：进度/取消改 job_id 唯一路由、error code 映射（含 SYNC_CONFIRM_INVALID）、**无独立 confirm 端点**。
 - 改 `server/src/data_sync/lazy_repair.py`：`:169/:171` 两处自判改调 can_auto。
-- 改 `server/src/data_sync/engine.py`：save_bars 写点收编 overwrite + 围栏 + 调用 rate_limit_context + floor 链过闸。
+- 改 `server/src/data_sync/engine.py`：save_bars 写点收编 overwrite；sync_symbol/backfill_symbol/delete_symbol 的 `SyncLock(symbol:...)` 改用 write_fence（收敛真源）；调用 rate_limit_context + floor 链过闸。
 - 改 `server/src/data_platform/rate_limit.py`：`rate_limit_context` 接 effective_interval/provider_gate_interval（:335/:336-337）。
 - 改 `server/src/data_platform/store.py:62`：save_bars 收编 overwrite。
 - 新增 `server/src/data_platform/sync_confirm.py`（层1）：confirm_token 生成/消费（GETDEL）+ plan 指纹。
@@ -110,13 +110,13 @@ def plan_fingerprint(plan) -> str
 - **代次**：ck 键 `checkpoint_key_v2(job_id, gen)`；续跑前 `fence_ok(gen, ck.gen)`，旧代次丢弃；success/stale 删 ck。
 - **reconcile_stale**：进度读判 stale 时调 `reconcile_stale()` 落 CANCELLED + 清 ck + 围栏。
 - **全路径约束**：write bar 前 `enforce_window(sid, first_date, *, inception, source_earliest)`；floor 链经 M0 或同款。
-- **写围栏**：save_bars 调用点包 `write_fence(table, symbol, enabled=True)`（WriteFenceBusy → 跳过+告警，不裸写）。
+- **写围栏（收敛真源，用户裁定）**：`write_fence(sync_id, symbol)` key=`symbol:{sid}:{code}`（与 submit 重入守卫同键），**替换**（非叠加）`sync_symbol`/`backfill_symbol`/`delete_symbol`/lazy 散落的 `SyncLock(symbol:...)`；抢不到抛 WriteFenceBusy → 跳过。**禁止叠加 V2-1 的异键 `write:{table}:{symbol}`**（异键双锁不互斥 + 死锁）。save_bars 口径已全仓统一 overwrite（D5 根因），无需在 save_bars 点逐行加锁。
 - **N+1 根治**：`available_range(kind)` 按 kind 查一次复用；`_get_list_date` 改 `WHERE vt_symbol=ANY(%s)` 批量。
 - **清道夫**（`tasks.py:2487`）：`bar_retention_sweep` 改调 `retain_ceiling(sids)` 取组内 min cutoff（任一 None→整组不裁）替换逐 sid 自身 cutoff——修 A-P0-3。
 - **定时派发**（`tasks.py:1637`）：body 改 `{sid, action:"sync", scope:"dataset", target:{}, origin:"scheduler"}`——修 B-P0。
 
 ### engine.py / rate_limit.py / store.py / lazy_repair.py
-- **engine.py**：直调 write 点 `1148/2799/3570` 与包装 `_save_bars`（3429/3487/3508/4721）统一 `save_bars_overwrite` + 围栏 + 写前 enforce_window；调 rate_limit_context；floor 链过闸。engine 只调 rate_limit_context（:691），不改其实现。
+- **engine.py**：直调 write 点 `1148/2799/3570` 与包装 `_save_bars`（3429/3487/3508/4721）统一 `save_bars_overwrite`；`sync_symbol`/`backfill_symbol`/`delete_symbol` 三处 `SyncLock(symbol:...)` 改用 `write_fence(sync_id, sym, enabled=True)`（key=`symbol:{sid}:{code}`，与 submit 重入守卫同键），lazy 经 backfill_symbol 间接持围栏；调 rate_limit_context；floor 链过闸。engine 只调 rate_limit_context（:691），不改其实现。
 - **rate_limit.py**（修 A-P1-4）：`rate_limit_context` 的 `:335` 改 `provider_gate_interval(ds)`；`:336-337` 改 `interval = effective_interval(ds, api_name, min_interval)`；critical 写路径 Valkey 故障 fail-closed。
 - **store.py:62** + **tasks.py:819**：DO NOTHING 写点收编 overwrite；AST 守门 grep 全仓至无 DO NOTHING 口径（实测边界见 §现状 4）。
 - **lazy_repair.py**：`:169` 的 `plan.auto_allowed and _cooled(key) and not budget_exceeded(plan, th)` 改为 `can_auto(plan, th, budget_ok=_budget_ok(plan.api_calls, th.api_budget)) and _cooled(key)`；`:171` 的 `_budget_ok` 调用并入（避免重复扣减——二选一在此定死：can_auto 的 budget_ok 即 _budget_ok，调用一次）。

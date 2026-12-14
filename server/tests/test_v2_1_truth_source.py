@@ -145,7 +145,7 @@ class TestWriteFence:
     def test_disabled_noop(self):
         from src.data_sync.write_fence import write_fence
         with patch("src.data_sync.write_fence.SyncLock") as SL:
-            with write_fence("bar_1D", "600000.XSHG", enabled=False):
+            with write_fence("cb_daily", "110059.SH", enabled=False):
                 pass
         SL.assert_not_called()
 
@@ -155,9 +155,9 @@ class TestWriteFence:
             lock = SL.return_value
             lock.acquired = True
             executed = []
-            with write_fence("bar_1D", "600000.XSHG", enabled=True):
+            with write_fence("cb_daily", "110059.SH", enabled=True):
                 executed.append("critical")
-        SL.assert_called_once_with("write:bar_1D:600000.XSHG")
+        SL.assert_called_once_with("symbol:cb_daily:110059.SH")
         lock.acquire.assert_called_once()
         lock.release.assert_called_once()
         assert executed == ["critical"]
@@ -170,7 +170,7 @@ class TestWriteFence:
             lock.acquired = False   # 另一 writer 持锁
             executed = []
             with pytest.raises(WriteFenceBusy):
-                with write_fence("bar_1D", "600000.XSHG", enabled=True):
+                with write_fence("cb_daily", "110059.SH", enabled=True):
                     executed.append("critical")
         assert executed == []          # 临界体没执行
         lock.release.assert_not_called()
@@ -181,15 +181,16 @@ class TestWriteFence:
             lock = SL.return_value
             lock.acquired = True
             with pytest.raises(RuntimeError):
-                with write_fence("bar_1D", "600000.XSHG", enabled=True):
+                with write_fence("cb_daily", "110059.SH", enabled=True):
                     raise RuntimeError("boom")
         lock.release.assert_called_once()
 
-    def test_sync_id_vs_key(self):
+    def test_sync_id_vs_key_matches_reentry_guard(self):
+        """围栏 key 必须与 submit.py 重入守卫 sync:lock:symbol:{sid}:{code} 同键。"""
         from src.data_sync.sync_lock import SyncLock
-        real = SyncLock("write:bar_1D:600000.XSHG")
-        assert real.sync_id == "write:bar_1D:600000.XSHG"
-        assert real.key == "sync:lock:write:bar_1D:600000.XSHG"
+        real = SyncLock("symbol:cb_daily:110059.SH")
+        assert real.sync_id == "symbol:cb_daily:110059.SH"
+        assert real.key == "sync:lock:symbol:cb_daily:110059.SH"
 
 
 class TestEffectiveInterval:

@@ -98,23 +98,32 @@ class TestAutoRepair:
 
 
 class TestPerSymbolLock:
+    """V2：标的级写互斥收敛到 write_fence（key=symbol:{sid}:{code}，与 lazy 同键）。"""
+
     def test_sync_symbol_uses_symbol_lock(self):
-        """sync_symbol 持 symbol 锁（与 lazy 同键），取不到则 skipped。"""
+        """sync_symbol 持 write_fence（与 lazy/重入守卫同键），取不到则 skipped。"""
         from src.data_sync import engine
-        fake_lock = MagicMock()
-        fake_lock.__enter__.return_value.acquired = False
-        with patch("src.data_sync.sync_lock.SyncLock", return_value=fake_lock) as sl, \
+        from contextlib import contextmanager
+        from src.data_sync.write_fence import WriteFenceBusy
+        seen = []
+        def busy(sync_id, symbol, *, enabled=False):
+            seen.append((sync_id, symbol))
+            raise WriteFenceBusy("busy")
+        with patch("src.data_sync.write_fence.write_fence", side_effect=busy), \
              patch("src.data_sync.engine._get_pro_api", return_value=(MagicMock(), "astock", "1D", "daily")):
             r = engine.sync_symbol("astock_daily", "000001.XSHE")
         assert r["status"] == "skipped"
-        assert sl.call_args.args[0] == "symbol:astock_daily:000001.XSHE"
+        assert seen == [("astock_daily", "000001.XSHE")]
 
     def test_backfill_symbol_uses_symbol_lock(self):
         from src.data_sync import engine
-        fake_lock = MagicMock()
-        fake_lock.__enter__.return_value.acquired = False
-        with patch("src.data_sync.sync_lock.SyncLock", return_value=fake_lock) as sl, \
+        from src.data_sync.write_fence import WriteFenceBusy
+        seen = []
+        def busy(sync_id, symbol, *, enabled=False):
+            seen.append((sync_id, symbol))
+            raise WriteFenceBusy("busy")
+        with patch("src.data_sync.write_fence.write_fence", side_effect=busy), \
              patch("src.data_sync.engine._get_pro_api", return_value=(MagicMock(), "astock", "1D", "daily")):
             r = engine.backfill_symbol("astock_daily", "000001.XSHE", "20260101", "20260105")
         assert r["status"] == "skipped"
-        assert sl.call_args.args[0] == "symbol:astock_daily:000001.XSHE"
+        assert seen == [("astock_daily", "000001.XSHE")]

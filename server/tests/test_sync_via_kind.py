@@ -177,7 +177,7 @@ class TestLanding:
              patch("src.data_platform.rate_limit.rate_limit_context", return_value=MagicMock()), \
              patch.object(engine, "_list_static_ts_codes", return_value=["600000.SH"]), \
              patch.object(engine, "_fetch_supply", return_value=_frame_mock()), \
-             patch("src.data_platform.db.save_bars", return_value=2) as sb:
+             patch("src.data_platform.db.save_bars_overwrite", return_value=2) as sb:
             r = engine._sync_via_kind_minute(MagicMock(), sync_id="astock_minute_5min",
                                              start="20260901", end_date="20260921")
         sb.assert_called_once()   # freq 从 _MINUTE_FREQ 取 5min
@@ -212,7 +212,7 @@ class TestRealFetchPath:
         adapter.fetch.return_value = MagicMock(rows=["r1"])
         adapter.provider = "tushare"
         with patch.object(engine, "_list_static_ts_codes", return_value=["600000.SH"]), \
-             patch("src.data_platform.db.save_bars", return_value=1):
+             patch("src.data_platform.db.save_bars_overwrite", return_value=1):
             r = engine._sync_via_kind_minute(adapter, sync_id="astock_minute",
                                              start="20260901", end_date="20260921")
         assert r["pulled"] == 1 and r["saved"] == 1

@@ -807,7 +807,7 @@ def data_continuity_check(self):
                                    .replace(".SHSE", ".SH").replace(".SZSE", ".SZ").replace(".BSE", ".BJ"))
                         from src.data_platform.adapters.base import TushareAdapter
                         from src.data_platform.adapters.tushare_adapter import pull_daily
-                        from src.data_platform.db import save_bars
+                        from src.data_platform.db import save_bars_overwrite
                         # 批 171e（A-P1-1）：裸 pull_daily 零限速——包 rate_limit_context
                         #（每小时轮补采与增量波次叠加时该侧无闸）。
                         from src.data_platform.rate_limit import rate_limit_context
@@ -816,7 +816,7 @@ def data_continuity_check(self):
                             df = pull_daily(ts_code, week_ago.strftime("%Y%m%d"), today.strftime("%Y%m%d"))
                         if not df.empty:
                             rws = TushareAdapter().to_bar_rows(df, "1D")
-                            repaired = save_bars("1D", rws)
+                            repaired = save_bars_overwrite("1D", rws)
                             if repaired > 0:
                                 repaired_any = True
                     except Exception as e:
@@ -1635,8 +1635,8 @@ def data_sync_scheduler():
             # 手动/定时同源提交（I11）：均走 M0 守卫，撞锁→skipped 不排队，不绕过 409。
             from .submit import submit_job
             _res = submit_job(
-                {"sid": sid, "temporal": "increment", "scope": "dataset",
-                 "decision": "explicit", "origin": "scheduler"},
+                {"sid": sid, "action": "sync", "scope": "dataset",
+                 "target": {}, "origin": "scheduler"},
                 queue="data", expires=_SYNC_ASYNC_DISPATCH[sid])
             if _res.ok:
                 triggered.append({"id": sid, "dispatched": "async"})
@@ -2529,18 +2529,28 @@ def bar_retention_sweep(self):
                 continue
             # 盲审 P1-2：逐表容错——单表异常不炸整轮（pruned 日志照落，其余表继续）
             try:
-                for sid, _tbl, provider, days in entries:
-                    if not isinstance(days, int) or days < 1:   # 盲审 P1：防御坏值（API 校验是第一道闸）
-                        _note(f"{sid} 跳过（retention_days 非法：{days!r}）")
-                        continue
-                    # 盲审 P2-6：timestamptz 算术（天然 UTC）——AT TIME ZONE 'utc' 产 naive 会随会话时区漂移
-                    cutoff = f"now() - interval '{int(days)} days'"
+                # V2 约束单源：同表共写按**最长保留期**（min cutoff）裁，保证任一 sid 窗口内不删。
+                # retain_ceiling：组内任一 sid retention_ceiling=None（永不裁）→ 整组不裁（fail-safe）。
+                from src.data_platform.sync_constraints import retain_ceiling
+                valid_entries = [(s, t, p, d) for s, t, p, d in entries
+                                 if isinstance(d, int) and d >= 1]
+                invalid = [(s, d) for s, t, p, d in entries
+                           if not (isinstance(d, int) and d >= 1)]
+                for s, d in invalid:
+                    _note(f"{s} 跳过（retention_days 非法：{d!r}）")
+                group_cutoff = retain_ceiling([s for s, _, _, _ in valid_entries]) if valid_entries else None
+                if group_cutoff is None:
+                    _note(f"表 {tbl} 组内存在永不裁档或无可裁项，整组跳过")
+                    continue
+                import datetime as _dt
+                cutoff_date = _dt.datetime.strptime(group_cutoff, "%Y%m%d").date()
+                for sid, _tbl, provider, days in valid_entries:
                     deleted = 0
                     while deleted < _CAP:
                         cur = conn.execute(
                             f"DELETE FROM {tbl} WHERE ctid IN ("
-                            f"  SELECT ctid FROM {tbl} WHERE source=%s AND ts < {cutoff} "
-                            f"  LIMIT {_BATCH} FOR UPDATE SKIP LOCKED)", (provider,))
+                            f"  SELECT ctid FROM {tbl} WHERE source=%s AND ts < %s "
+                            f"  LIMIT {_BATCH} FOR UPDATE SKIP LOCKED)", (provider, cutoff_date))
                         n = cur.rowcount if cur.rowcount is not None else 0
                         conn.commit()
                         if n == 0:
@@ -2551,7 +2561,7 @@ def bar_retention_sweep(self):
                             break
                     if deleted:
                         total_deleted += deleted
-                        _note(f"{sid}({tbl},source={provider}) 裁 {deleted} 行（<{int(days)} 天）")
+                        _note(f"{sid}({tbl},source={provider}) 裁 {deleted} 行（<{group_cutoff} 最长保留期）")
             except Exception as _tbl_e:
                 conn.rollback()
                 _note(f"表 {tbl} 异常跳过：{str(_tbl_e)[:120]}")
@@ -3002,14 +3012,15 @@ def floor_reconcile_discard(self, new_floor_iso: str):
 
 @app.task(name="src.scheduler.tasks.repair_sync_task", bind=True,
           soft_time_limit=7800, time_limit=8400)
-def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
-                     decision: str, origin: str):
-    """统一同步/回补执行任务（重构 §4 M2）——唯一执行面。
+def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
+                     origin: str, gen: int, *, confirm_token: str | None = None):
+    """统一同步/回补执行任务（V2 §4 M2）——唯一执行面。
 
-    decision=auto 时任务内 plan_repair（读快照 <0.1s）判断策略并直接执行，
-    判断完同一函数内分派，无二次询问。explicit 按 temporal/scope 直译。
-    进度写 sync:job:{job_id}（单一源），checkpoint 按 sid 存（续跑真源），
-    协作式取消在标的边界检查。所有分支保证同 sid 写串行（I2）。
+    V2 breaking 契约：入参 action∈{sync,backfill,rebuild,auto-repair}×scope。
+    auto-repair：plan_repair → can_auto（V2-1 唯一闸）→ true 执行 / false 落
+    awaiting_input + confirm_token（跳过闸的子 job 由 M0 写 confirmed 标记）。
+    进度写 sync:job:{job_id}（单一源）；checkpoint 绑 job_id+gen（代次围栏）；
+    终态单调（can_transition）；协作式取消在标的边界检查。
     """
     import json
     from src.data_sync.engine import sync, sync_all, sync_symbol, backfill_symbol
@@ -3020,17 +3031,25 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
     from src.data_sync.lazy_repair import read_threshold
     from src.task_manager import complete_task, create_task, update_heartbeat
     from src.data_platform.job_lifecycle import (
-        RUNNING, CANCELLED, live_lock_key, job_key, latest_key, now_iso)
+        RUNNING, CANCELLED, AWAITING_INPUT, checkpoint_key_v2, fence_ok, can_transition,
+        live_lock_key, job_key, latest_key, now_iso)
+    from src.data_platform.repair_policy import can_auto
 
     task_id = self.request.id
     if origin == "manual":
         create_task(task_id, f"同步 {sid}", "sync", "manual", "system",
-                    {"sid": sid, "temporal": temporal, "scope": scope, "decision": decision})
+                    {"sid": sid, "action": action, "scope": scope, "gen": gen})
     r = business_redis(socket_timeout=2, socket_connect_timeout=2)
     key = f"sync:job:{task_id}"
-    ck_key = f"sync:checkpoint:{sid}"
+    ck_key = checkpoint_key_v2(task_id, gen)   # V2：绑 job_id+代次（老 sid 键不再续跑）
 
     def _progress(**fields):
+        # 终态单调：已落终态（含 cancel 写的 cancelled）不得被后续进度覆盖。
+        cur = r.hget(key, "status")
+        cur = cur.decode() if isinstance(cur, bytes) else cur
+        new = fields.get("status")
+        if cur and new and not can_transition(cur, new):
+            return
         r.hset(key, mapping={**fields, "ts": _dt_now_iso()})
         r.expire(key, 9000)
         update_heartbeat(task_id, {"step": fields.get("done", 0),
@@ -3056,63 +3075,93 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
         # 排队期间已被取消 → 直接落终态 cancelled，不转 running、不做任何工作
         if _cancelled():
             _progress(status=CANCELLED, sid=sid, note="排队中取消", reason="排队中取消")
-            complete_task(task_id, "skipped", "排队中取消")
+            complete_task(task_id, "cancelled", "排队中取消")
             return {"status": CANCELLED, "reason": "排队中取消"}
         # 进度初值：worker 真正领取后才转 running（M0 入队只写 queued）
-        _progress(status=RUNNING, sid=sid, temporal=temporal, scope=scope,
-                  decision=decision, done=0, total=0, pct=0, current="",
+        _progress(status=RUNNING, sid=sid, action=action, scope=scope,
+                  checkpoint_generation=gen, done=0, total=0, pct=0, current="",
                   strategy="", reason="")   # 不写 cancel_requested——避免覆盖提交后提前 cancel 的 1
-        # checkpoint 续跑：同 sid 同 scope/target 才续
+
+        # checkpoint 续跑：本 job_id+gen 键，且仅同 scope/target 才续（代次围栏）。
+        # ck 里存 gen，旧代次（重投递/worker 重启后的旧 gen）直接丢弃。
         ck = r.hgetall(ck_key)
         resume_from = None
         if ck:
-            ck_scope = ck.get(b"scope", ck.get("scope", b"")).decode() if isinstance(ck.get("scope", ck.get(b"scope")), bytes) else ck.get("scope", ck.get(b"scope", ""))
-            ck_target = ck.get(b"target", ck.get("target", ""))
-            ck_target = ck_target.decode() if isinstance(ck_target, bytes) else ck_target
-            if ck_scope == scope and ck_target == json.dumps(target, sort_keys=True, ensure_ascii=False):
-                last = ck.get(b"last_done", ck.get("last_done", ""))
-                resume_from = last.decode() if isinstance(last, bytes) else last
+            ck_gen = ck.get(b"gen", ck.get("gen", 0))
+            ck_gen = int(ck_gen.decode() if isinstance(ck_gen, bytes) else ck_gen or 0)
+            if fence_ok(gen, ck_gen):
+                ck_scope = ck.get(b"scope", ck.get("scope", ""))
+                ck_scope = ck_scope.decode() if isinstance(ck_scope, bytes) else ck_scope
+                ck_target = ck.get(b"target", ck.get("target", ""))
+                ck_target = ck_target.decode() if isinstance(ck_target, bytes) else ck_target
+                if ck_scope == scope and ck_target == json.dumps(target, sort_keys=True, ensure_ascii=False):
+                    last = ck.get(b"last_done", ck.get("last_done", ""))
+                    resume_from = last.decode() if isinstance(last, bytes) else last
 
         strategy = None
         plan_from = None
         plan_reason = ""
         plan_note = ""
-        if decision == "auto":
-            # 任务内评估（<0.1s）：market_meta 由层3 M2 构造注入层1 M5（分层正确）
-            freq = freq_of(sid)
-            if not freq:
-                _progress(status="success", reason="该类别不纳入完整性缺口计算", done=0, total=0, pct=100)
-                complete_task(task_id, "completed")
-                return {"status": "success", "reason": "skip freq"}
-            market_meta = _build_market_meta(sid, freq, target)  # 见下方 helper
-            plan = plan_repair(freq, th=read_threshold(), market_meta=market_meta)
-            strategy = plan["strategy"]
-            plan_from = plan.get("backfill_from")
-            plan_reason = plan.get("reason", "")
-            plan_note = plan.get("note", "")
+        plan = {}
+        confirmed_raw = r.hget(key, "confirmed")
+        confirmed = (confirmed_raw.decode() if isinstance(confirmed_raw, bytes) else confirmed_raw) == "1"
+
+        if action == "auto-repair":
+            if confirmed:
+                # confirm_token 子 job：M0 已 GETDEL 消费并写入 plan_json，跳过 can_auto 直接执行。
+                plan_json = r.hget(key, "plan_json")
+                plan = json.loads(plan_json.decode() if isinstance(plan_json, bytes) else (plan_json or "{}"))
+                strategy = plan.get("strategy") or "逐标的"
+                plan_reason, plan_note = plan.get("reason", ""), plan.get("note", "")
+                plan_from = plan.get("backfill_from")
+            else:
+                # 首次提交：任务内 plan_repair（读快照 <0.1s）→ can_auto 唯一闸。
+                freq = freq_of(sid)
+                if not freq:
+                    _progress(status="success", reason="该类别不纳入完整性缺口计算", done=0, total=0, pct=100)
+                    complete_task(task_id, "completed")
+                    return {"status": "success", "reason": "skip freq"}
+                market_meta = _build_market_meta(sid, freq, target)
+                plan = plan_repair(freq, th=read_threshold(), market_meta=market_meta)
+                strategy = plan["strategy"]
+                plan_from = plan.get("backfill_from")
+                plan_reason, plan_note = plan.get("reason", ""), plan.get("note", "")
+                if not can_auto(plan, read_threshold()):
+                    # can_auto=false（全量/超预算/画像不允许）→ 落 awaiting_input 非终态 + token。
+                    from src.data_platform.sync_confirm import make_confirm_token
+                    tok = make_confirm_token(job_id=task_id, sid=sid, action=action,
+                                             scope=scope, target=target, plan=plan, gen=gen)
+                    _progress(status=AWAITING_INPUT, strategy=strategy, reason=plan_reason,
+                              note=plan_note, api_calls=plan.get("api_calls", 0),
+                              rows=plan.get("rows", 0), confirm_token=tok,
+                              total=len(plan.get("affected_symbols") or []))
+                    complete_task(task_id, "pending_confirm", "等待用户确认")
+                    return {"status": AWAITING_INPUT, "confirm_token": tok}
             _progress(strategy=strategy, reason=plan_reason, note=plan_note,
                       api_calls=plan.get("api_calls", 0), rows=plan.get("rows", 0),
                       total=len(plan.get("affected_symbols") or []))
             if strategy == "不补":
-                _progress(status="success", done=0, pct=100, reason=plan["reason"])
+                _progress(status="success", done=0, pct=100, reason=plan.get("reason", ""))
                 complete_task(task_id, "completed")
                 return {"status": "success", "strategy": "不补"}
-        else:
-            strategy = "按日批量" if temporal == "history" else (
-                "全量" if temporal == "rebuild" else "增量")
-            _progress(strategy=strategy)  # 双盲审 A-P1：显式分支策略也要落进度
+        elif action == "rebuild":
+            strategy = "全量"
+        elif action == "backfill":
+            strategy = "按日批量" if scope == "dataset" else "逐标的"
+        else:  # sync
+            strategy = "逐标的" if scope == "symbol" else "增量"
+        _progress(strategy=strategy)  # 显式分支策略也要落进度
 
         try:
-            # 逐标的清单来源：auto=plan.affected_symbols；explicit symbol=target.symbol
-            symbols = list(plan.get("affected_symbols") or []) if decision == "auto" else []
-            if decision == "explicit" and scope == "symbol":
+            # 逐标的清单来源：auto-repair=plan.affected_symbols；scope=symbol=target.symbol
+            symbols = list(plan.get("affected_symbols") or []) if action == "auto-repair" else []
+            if scope == "symbol":
                 symbols = [target.get("symbol")]
-            if strategy in ("逐标的",) or (decision == "explicit" and scope == "symbol"):
+            if strategy == "逐标的" or scope == "symbol":
                 # 逐标的：互斥由 sync_symbol/backfill_symbol 内部的 symbol:{sid}:{code} 锁承担；
                 # 不加外层 SyncLock(sid)——否则同 sid 多标的被串行化（双盲审 A-P1/I2）。
                 done = 0
                 total = len(symbols)
-                # 断点仅在确实属于本次清单时才生效，否则 resume_from 永不命中→全跳过（双盲审 B-P2）
                 skip_until = resume_from if (resume_from and resume_from in symbols) else None
                 win = target.get("window") or {}
                 for sym in symbols:
@@ -3121,14 +3170,13 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
                     if skip_until and sym == skip_until:
                         skip_until = None  # 从断点标的开始补
                     if _cancelled():
-                        _progress(status="skipped", note="用户取消", done=done, total=total,
+                        _progress(status=CANCELLED, note="用户取消", done=done, total=total,
                                   pct=round(done / total * 100, 1) if total else 0)
-                        complete_task(task_id, "skipped", "用户取消")
-                        return {"status": "skipped", "reason": "用户取消"}
-                    if (decision == "explicit" and scope == "symbol"
-                            and temporal == "history" and win.get("from")):
-                        # 显式单标的按窗口回补：sync_symbol(auto) 会忽略窗口，必须走 backfill_symbol
-                        res = backfill_symbol(sid, sym, str(win.get("from")),
+                        complete_task(task_id, "cancelled", "用户取消")
+                        return {"status": CANCELLED, "reason": "用户取消"}
+                    # 单标的按窗口回补：sync_symbol(auto) 会忽略窗口，必须走 backfill_symbol。
+                    if (action == "backfill" or (scope == "symbol" and win.get("from"))):
+                        res = backfill_symbol(sid, sym, str(win.get("from") or plan_from or ""),
                                               str(win.get("to") or ""))
                     else:
                         res = sync_symbol(sid, sym, mode="auto")
@@ -3136,13 +3184,15 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
                     _progress(status="running", done=done, total=total, current=sym,
                               pct=round(done / total * 100, 1) if total else 0,
                               rows_pulled=res.get("pulled", 0), rows_saved=res.get("saved", 0))
-                    r.hset(ck_key, mapping={"job_id": task_id, "last_done": sym,
+                    r.hset(ck_key, mapping={"job_id": task_id, "gen": gen, "last_done": sym,
                                             "scope": scope, "target": json.dumps(target, sort_keys=True, ensure_ascii=False),
                                             "ts": _dt_now_iso()})
                     r.expire(ck_key, 9000)
+                # 成功终态：删 ck（代次续跑仅用于同 job 重投递，不跨新任务）。
+                r.delete(ck_key)
                 final = {"status": "success", "done": done, "total": total}
-            elif strategy == "全量" or (decision == "explicit" and temporal == "rebuild"):
-                _check_cancel()  # 全量启动前检查取消（双盲审 A-P1）
+            elif strategy == "全量":
+                _check_cancel()  # 全量启动前检查取消
                 with SyncLock(sid) as lock:
                     if not lock.acquired:
                         _progress(status="skipped", reason="sid 锁被占用")
@@ -3151,7 +3201,19 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
                 final = {"status": result.get("status", "success"), **result}
             else:
                 # 按日批量 / 增量：sync() 自持 sid 锁
-                frm = (target.get("window") or {}).get("from") if temporal == "history" else plan_from
+                frm = (target.get("window") or {}).get("from") if action == "backfill" else plan_from
+                # V2 约束全路径：显式 backfill 起点过 enforce_window 最终闸（四源 max：
+                # inception/日期型 retention/source_earliest/全局 floor；M0 已用 check_retention
+                # 做提交时快反馈，此处是执行前最终闸，防配置在提交后被改）。
+                # 标的级 inception/source_earliest 在逐标的路径由 backfill_symbol 内部处理；
+                # dataset 级用 sid 级 floor/ceiling 判。
+                if action == "backfill" and frm:
+                    from src.data_platform.sync_constraints import enforce_window
+                    win = enforce_window(sid, str(frm))
+                    if not win.start_ok:
+                        _progress(status="skipped", reason=win.reason, note="policy_discard")
+                        complete_task(task_id, "skipped", win.reason)
+                        return {"status": "skipped", "reason": win.reason}
                 def _bulk_progress(i, t, c):
                     _check_cancel()  # 逐日协作取消
                     _progress(status="running", done=i, total=t, current=c,
@@ -3171,9 +3233,9 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
             complete_task(task_id, "completed" if final["status"] in ("success", "") else "failed")
             return final
         except _Cancelled:
-            _progress(status="skipped", note="用户取消")
-            complete_task(task_id, "skipped", "用户取消")
-            return {"status": "skipped", "reason": "用户取消"}
+            _progress(status=CANCELLED, note="用户取消")
+            complete_task(task_id, "cancelled", "用户取消")
+            return {"status": CANCELLED, "reason": "用户取消"}
         except Exception as e:  # noqa: BLE001
             logger.exception("repair_sync_task %s 失败", sid)
             _progress(status="error", error=f"{type(e).__name__}: {str(e)[:120]}")
@@ -3183,25 +3245,33 @@ def repair_sync_task(self, sid: str, temporal: str, scope: str, target: dict,
 
 def _build_market_meta(sid: str, freq: str, target: dict) -> dict:
     """构造层1 plan_repair 所需的 market_meta（层3 合法调层3/层2）。"""
-    from src.data_platform.schema import to_ts_code
     from src.data_platform.db import get_conn
-    from src.data_sync.engine import _get_pro_api, _get_list_date
+    from src.data_sync.engine import _get_pro_api
     adapter, kind, _freq, _bt = _get_pro_api(sid)
     out = {"_sid": sid}   # sid 注入，供层1 plan_repair 调 check_retention 判 per-sid retention（I10）
+    # available_range 是 kind 级固定能力——查一次复用，避免全标的 N 次（设计层 P1-2 零 N+1）。
+    try:
+        src_range = adapter.available_range(kind)
+        source_earliest = src_range[0] if src_range else None
+    except Exception:
+        source_earliest = None
     symbols = target.get("symbols") or ([target["symbol"]] if target.get("symbol") else [])
     if not symbols:
         with get_conn() as conn:
             symbols = [r[0] for r in conn.execute(
                 "SELECT symbol FROM integrity_snapshot WHERE freq=%s", (freq,)).fetchall()]
+    # inception 逐标的——批量取（ANY），避免每标的各开一次连接。
+    # integrity_snapshot.symbol 已是 vt_symbol 形态（与 security_master.vt_symbol 同键空间）。
+    inception_by_vt: dict[str, str] = {}
+    try:
+        with get_conn() as conn:
+            for row in conn.execute(
+                    "SELECT vt_symbol, list_date FROM security_master WHERE vt_symbol = ANY(%s)",
+                    (list(symbols),)).fetchall():
+                inception_by_vt[row[0]] = row[1]
+    except Exception:
+        pass
     for sym in symbols:
-        try:
-            inception = _get_list_date(kind, to_ts_code(sym))
-        except Exception:
-            inception = None
-        try:
-            src_range = adapter.available_range(kind)
-            source_earliest = src_range[0] if src_range else None
-        except Exception:
-            source_earliest = None
-        out[sym] = {"inception": inception, "source_earliest": source_earliest}
+        out[sym] = {"inception": inception_by_vt.get(sym),
+                    "source_earliest": source_earliest}
     return out

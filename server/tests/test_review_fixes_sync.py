@@ -30,6 +30,10 @@ class _FakeRedis:
         return v.encode() if isinstance(v, str) else v
     def set(self, key, v, ex=None):
         self.data[key] = self._v(v)
+    def incr(self, key):
+        v = int(self.data.get(key, 0) or 0) + 1
+        self.data[key] = self._v(v)
+        return v
     def expire(self, key, ttl):
         pass
     def hget(self, key, field):
@@ -106,8 +110,7 @@ class TestServerSideSid:
                    return_value="cb_daily"):
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
             rt.apply_async.return_value = MagicMock(id="job-x")
-            out = submit_job({"sid": "auto", "temporal": "increment", "scope": "symbol",
-                              "decision": "explicit",
+            out = submit_job({"sid": "auto", "action": "sync", "scope": "symbol",
                               "target": {"symbol": "123456.XSHG", "freq": "1D"}})
         assert out.ok and out.job_id == "job-x"
         assert rt.apply_async.call_args.kwargs["args"][0] == "cb_daily"
@@ -121,8 +124,8 @@ class TestMinuteRebuildGate:
         from src.scheduler.submit import _validate
         with patch("src.scheduler.submit.get_conn") as mc:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
-            r = _validate({"sid": "binance_perp_15min", "temporal": "rebuild"})
-        assert not r.ok and r.error_code == "SYNC_TEMPORAL_UNSUPPORTED"
+            r = _validate({"sid": "binance_perp_15min", "action": "rebuild"})
+        assert not r.ok and r.error_code == "SYNC_ACTION_INVALID"
 
 
 class TestRatePolicyIdentity:
@@ -185,8 +188,8 @@ class TestJobLifecycle:
              patch("src.scheduler.tasks.repair_sync_task") as rt:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
             rt.apply_async.return_value = MagicMock(id="job-q")
-            submit_job({"sid": "astock_daily", "temporal": "increment",
-                        "scope": "dataset", "decision": "explicit"})
+            submit_job({"sid": "astock_daily", "action": "sync",
+                        "scope": "dataset"})
         h = r.hgetall("sync:job:job-q")
         assert h.get("status") == "queued" and h.get("queued_at")
 
@@ -200,8 +203,8 @@ class TestJobLifecycle:
         with patch("src.scheduler.submit.business_redis", lambda **kw: r), \
              patch("src.scheduler.submit.get_conn") as mc:
             mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = (1,)
-            out = submit_job({"sid": "astock_daily", "temporal": "increment",
-                              "scope": "dataset", "decision": "explicit"})
+            out = submit_job({"sid": "astock_daily", "action": "sync",
+                              "scope": "dataset"})
         assert not out.ok and out.error_code == "SYNC_ALREADY_RUNNING"
 
     def test_cancel_writes_terminal(self):
@@ -213,7 +216,7 @@ class TestJobLifecycle:
         payload = {"username": "u"}
         with patch("src.web_api.routes.sync.redis_client", lambda: r), \
              patch("src.web_api.routes.sync.audit_log"):
-            out = cancel_job_api("astock_daily", {"job_id": "job-c"}, payload)
+            out = cancel_job_api("job-c", {}, payload)
         assert out["status"] == "cancelled"
         assert r.hgetall("sync:job:job-c").get("status") == "cancelled"
 
