@@ -247,3 +247,31 @@ class TestPolicyDiscardReal:
             plan = snap.plan_repair("1D", market_meta={"_sid": "astock_daily"})
         assert plan["policy_discarded"] == 0
         assert "600000.XSHG" in plan.get("affected_symbols", [])
+
+
+class TestAutoGateE2E:
+    """§10 自动闸验收：auto-repair 落 awaiting_input 且 sync_all 零调用（安全二次授权）。"""
+
+    def test_full_plan_lands_awaiting_input_without_sync_all(self):
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        # S_FULL 画像 + can_auto=false（超预算/不可自动）→ 应落 awaiting_input。
+        plan = {"strategy": "全量", "reason": "缺口过大需确认", "affected_symbols": [],
+                "backfill_from": None, "api_calls": 4241, "rows": 11046}
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_platform.repair_policy.can_auto", return_value=False), \
+             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+             patch("src.scheduler.tasks._build_market_meta", return_value={"_sid": "cb_daily"}), \
+             patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
+             patch("src.data_platform.integrity_snapshot.plan_repair", return_value=plan), \
+             patch("src.data_platform.sync_confirm.make_confirm_token", return_value="tok-e2e"), \
+             patch("src.data_sync.engine.sync_all") as sall, \
+             patch("src.data_sync.sync_lock.SyncLock") as SL:
+            SL.return_value.acquired = True
+            out = _run_task(repair_sync_task, sid="cb_daily", action="auto-repair",
+                            scope="dataset", target={}, origin="manual", gen=1)
+        assert out.get("status") == "awaiting_input", out
+        assert out.get("confirm_token") == "tok-e2e"
+        sall.assert_not_called()   # 全量绝不被自动执行
