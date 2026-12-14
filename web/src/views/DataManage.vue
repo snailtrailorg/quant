@@ -244,7 +244,7 @@ import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
-import api, { meOnce, submitJob as submitJobApi, getJobProgress } from '../api'
+import api, { meOnce, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
 import RepairDialog from '../components/RepairDialog.vue'
 
 const { t } = useI18n()
@@ -402,7 +402,7 @@ const changeProvider = async (row, newProvider) => {
     // 批27-23：后端事务化（原子：改 provider+删旧数据一次提交）→ 前端只两步（切换→全历史重建）
     const r = await api.post(`/sync/switch-provider/${row.id}`, { provider: newProvider })
     if (r.status !== 'success') throw new Error(r.error || 'switch failed')
-    await submitJobApi({ sid: row.id, temporal: 'rebuild', scope: 'dataset', decision: 'explicit' })   // 重建走统一作业端点
+    await submitJobApi({ sid: row.id, action: 'rebuild', scope: 'dataset' })   // 重建走统一作业端点
     ElMessage.success(t('dataManage.providerSwitched'))
     await load()
   } catch (e) { ElMessage.error(apiErr(e, t('common.saveFailed'))) }
@@ -464,7 +464,7 @@ const notifyResult = (row, p, prefix) => {
       }).then(async () => {
         setRowStatus(row.id, 'running')
         try {
-          const r = await submitJobApi({ sid: row.id, temporal: 'history', scope: 'dataset', decision: 'explicit', target: { window: { from: p.next_from } } })
+          const r = await submitJobApi({ sid: row.id, action: 'backfill', scope: 'dataset', target: { window: { from: p.next_from } } })
           if (r.status === 'submitted') startPoll(row, t('dataManage.backfillTaskName', { name: row.name, value: p.next_from }), r.job_id)
           else { notifyResult(row, r, t('dataManage.backfillTaskName', { name: row.name, value: p.next_from })); setRowStatus(row.id, 'idle') }
         } catch { ElMessage.error(t('dataManage.submitFailed')); setRowStatus(row.id, 'idle') }
@@ -475,16 +475,17 @@ const notifyResult = (row, p, prefix) => {
   ElMessage[p.failed_dates_count ? 'warning' : 'success'](msg)
 }
 
-// 轮询统一作业进度（重构后 HTTP 立即返回 task_id，轮询 /api/sync/jobs/{sid}/progress）
+// 轮询统一作业进度（V2：path 参数即 job_id，轮询 /api/sync/jobs/{job_id}/progress）
 // repairMode=true（回补/全量）时不写 row.status——避免同步按钮误转，loading 由 busyBySid 管
-const startPoll = (row, name, task_id, onFinish = null, repairMode = false) => {
+// payload=本次提交载荷，awaiting_input 采纳执行时复用其 scope/target 重新提交
+const startPoll = (row, name, task_id, onFinish = null, repairMode = false, payload = null) => {
   stopPoll()
   _pollingActive.value = true
   currentSync.value = { sid: row.id, name, task_id }
   let idleTicks = 0
   pollTimer = setInterval(async () => {
     try {
-      const p = await getJobProgress(row.id, task_id)
+      const p = await getJobProgress(task_id)
       progress.value = p
       if (p.status === 'running' || p.status === 'queued') {
         // queued=已入队未领取（生命周期真源），与 running 同为进行中，继续轮询
@@ -501,7 +502,7 @@ const startPoll = (row, name, task_id, onFinish = null, repairMode = false) => {
         // 批 157 步4盲审（A/B 同撞）：stale=锁已释放但进度键未收尾（任务被杀/中断）——
         // 不是成功。二次确认（防释锁到写终态的 ms 级瞬态误报）后定性。
         await new Promise(r => setTimeout(r, 1500))
-        const p2 = await getJobProgress(row.id, task_id)
+        const p2 = await getJobProgress(task_id)
         if (p2.status !== 'stale') return   // 瞬态：下轮轮询自然走正常分支
         stopPoll()
         if (onFinish) onFinish()
@@ -509,6 +510,33 @@ const startPoll = (row, name, task_id, onFinish = null, repairMode = false) => {
         currentSync.value = null; progress.value = {}
         setRowStatus(row.id, 'idle')
         await load()
+      } else if (p.status === 'awaiting_input') {
+        // V2：系统判定全量/超预算不可自动——停轮询，展示计划摘要让用户决定
+        stopPoll()
+        const plan = p.plan || {}
+        const detail = t('dataManage.planSummary', {
+          calls: plan.api_calls ?? 0, rows: plan.rows ?? 0, reason: plan.reason || '',
+        })
+        ElMessageBox.confirm(t('dataManage.awaitingConfirm') + '\n' + detail, name, {
+          confirmButtonText: t('dataManage.adoptAndRun'),
+          cancelButtonText: t('dataManage.changeAction'),
+          distinguishCancelAndClose: true, type: 'warning',
+        }).then(async () => {
+          // 采纳执行：复用 submitJob 端点，带 confirm_token 重新提交
+          try {
+            const rr = await submitJobApi({
+              sid: row.id, action: 'auto-repair', confirm_token: p.confirm_token,
+              scope: (payload && payload.scope) || 'dataset',
+              ...(payload && payload.target ? { target: payload.target } : {}),
+            })
+            if (rr.status === 'submitted') startPoll(row, name, rr.job_id, onFinish, repairMode, payload)
+            else { if (onFinish) onFinish(); notifyResult(row, rr, name) }
+          } catch (e) { if (onFinish) onFinish(); ElMessage.error(apiErr(e, t('common.failed'))) }
+        }).catch((action) => {
+          // 改为显式动作：释放 busy 后打开确认框让用户选具体动作
+          if (action === 'cancel') { if (onFinish) onFinish(); openRepairDialog(row, 'auto') }
+        })
+        return
       } else {
         stopPoll()
         if (onFinish) onFinish()
@@ -534,7 +562,7 @@ const submitJob = async (row, payload, nameKey, busyTemporal) => {
   try {
     const r = await submitJobApi(payload)
     if (r.status === 'submitted') {
-      startPoll(row, nameKey, r.job_id, release, busyTemporal !== 'increment')
+      startPoll(row, nameKey, r.job_id, release, busyTemporal !== 'increment', payload)
     } else {
       release(); ElMessage.success(t('status.submitted')); await load()
     }
@@ -546,7 +574,7 @@ const submitJob = async (row, payload, nameKey, busyTemporal) => {
 // 轻操作：增量一键提交
 const onTrigger = (row) => submitJob(
   row,
-  { sid: row.id, temporal: 'increment', scope: 'dataset', decision: 'explicit' },
+  { sid: row.id, action: 'sync', scope: 'dataset' },
   t('dataManage.syncTaskName', { name: row.name }), 'increment')
 
 // 重操作：统一确认框（打开零评估请求），确认后提交
@@ -559,10 +587,9 @@ const onConfirmRepair = () => {
   const { row, temporal, from } = repairDlg.value
   if (!row) return
   repairDlg.value = { ...repairDlg.value, open: false }
-  // UI 'auto' 意图 → temporal=increment 占位（不需 window）+ decision=auto（系统全权覆盖）
-  const payloadTemporal = temporal === 'auto' ? 'increment' : temporal
-  const payload = { sid: row.id, temporal: payloadTemporal, scope: 'dataset',
-                    decision: temporal === 'rebuild' ? 'explicit' : 'auto' }
+  // UI temporal 仅作弹窗意图；V2 payload 统一改 action（auto→auto-repair / rebuild→rebuild / history→backfill）
+  const action = temporal === 'auto' ? 'auto-repair' : temporal === 'rebuild' ? 'rebuild' : 'backfill'
+  const payload = { sid: row.id, action, scope: 'dataset' }
   if (from) payload.target = { window: { from } }
   const nameKey = temporal === 'rebuild' ? t('dataManage.fullRebuild') : t('dataManage.strategyRepair')
   submitJob(row, payload, nameKey, temporal)

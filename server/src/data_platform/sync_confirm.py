@@ -79,3 +79,19 @@ def consume_confirm_token(token: str) -> dict | None:
     except (ValueError, TypeError):
         return None
 
+
+
+def payload_intact(payload: dict) -> bool:
+    """校验 token 载荷完整性与 plan 指纹（防 Redis 中 payload 被篡改/损坏后误执行）。
+
+    payload 是 server 写入、用户只持 token 字符串——本校验是防御纵深（非安全边界），
+    确保 consume 出的 plan_hash 与内嵌 plan 一致、关键字段齐全（P2-1：plan_hash 不再是死字段）。
+    """
+    try:
+        plan = payload["plan"]
+        return (bool(payload.get("sid")) and bool(payload.get("action"))
+                and bool(payload.get("scope"))
+                and payload.get("plan_hash") == plan_fingerprint(plan)
+                and int(payload.get("gen", -1)) >= 0)
+    except (ValueError, TypeError, KeyError):
+        return False

@@ -114,11 +114,14 @@ def job_progress_api(job_id: str, payload: dict = Depends(require_perm("read")))
                 out["stale_reason"] = ("任务已中断（存活锁释放/排队超时）" if eff == "stale"
                                         else out.get("stale_reason", ""))
             # reconcile_stale：判为 stale 时显式转终态（cancelled）+ 清 ck + 围栏。
-            # 纯函数判定+幂等写；不在这里做重活。
+            # 终态单调：仅当存储态仍是非终态（running/queued）才落 CANCELLED——
+            # 防 M2 刚写 success/cancel 而存活锁释放的竞态被误判 stale 覆盖终态（P2-3）。
             if out["status"] == "stale":
-                from src.data_platform.job_lifecycle import reconcile_stale
+                from src.data_platform.job_lifecycle import reconcile_stale, can_transition
+                raw = data.get(b"status", data.get("status"))
+                raw = raw.decode() if isinstance(raw, bytes) else raw
                 terminal = reconcile_stale("stale", gen=out.get("checkpoint_generation"))
-                if terminal:
+                if terminal and can_transition(raw, terminal):
                     out["status"] = terminal
                     r.hset(job_key(job_id), mapping={"status": terminal,
                            "note": out.get("stale_reason", "任务中断已转终态")})
@@ -126,6 +129,10 @@ def job_progress_api(job_id: str, payload: dict = Depends(require_perm("read")))
                     from src.data_platform.job_lifecycle import checkpoint_key_v2
                     ck = checkpoint_key_v2(job_id, out.get("checkpoint_generation", 0))
                     r.delete(ck)
+                elif terminal:
+                    # 已被写终态（success/cancel 竞态）——以存储态为准，不误报 stale。
+                    out["status"] = raw or terminal
+                    out.pop("stale_reason", None)
             return out
         from src.scheduler.app import app as celery_app
         res = celery_app.AsyncResult(job_id)

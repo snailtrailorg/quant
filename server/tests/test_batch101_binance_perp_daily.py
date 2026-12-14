@@ -548,7 +548,7 @@ class TestHandler:
         r, sb, so = self._run(_FakeAdapter(symbols=("BTCUSDT", "ETHUSDT")))
         assert r["pulled"] == 2, "2 符号 × 各 1 行（to_bar_rows 产出）"
         assert r["saved"] == 4, "save_bars 被调 2 次、每次 mock 返回 2"
-        assert sb.call_count == 2 and so.call_count == 0     # 增量走 save_bars
+        assert so.call_count == 2 and sb.call_count == 0     # V2 写口径统一 overwrite
         assert r["failed_dates"] == []
         # 批 101b 修正：游标＝**实际取到数据的最后一日**（假行 ts=2024-01-02），不是窗口上界。
         # 原口径（=窗口上界 20240131）与批量站发布滞后叠加会吃日成洞，见 _make_binance_bar_handler。

@@ -153,8 +153,8 @@ def submit_job(body: dict, *, queue: str | None = None,
 
     if token:
         payload = sync_confirm.consume_confirm_token(token)
-        if not payload:
-            return _fail("SYNC_CONFIRM_INVALID", "确认令牌无效或已过期（防重放）")
+        if not payload or not sync_confirm.payload_intact(payload):
+            return _fail("SYNC_CONFIRM_INVALID", "确认令牌无效/已过期/载荷损坏（防重放）")
         sid = str(payload["sid"])
         action = str(payload["action"])
         scope = str(payload["scope"])
@@ -162,8 +162,20 @@ def submit_job(body: dict, *, queue: str | None = None,
         gen = int(payload["gen"])
         plan = payload.get("plan") or {}
         origin = str(body.get("origin", "manual"))
+        # 原 job 落终态（P1-1）：awaiting_input → CANCELLED（can_transition 允许）。
+        # 否则原 job 永远停 awaiting_input、进度面板"采纳"常亮，二次点击 token 已被 GETDEL→400。
+        from src.data_platform.job_lifecycle import CANCELLED, can_transition, job_key as _jk
+        parent_id = str(payload.get("parent_job_id") or "")
+        if parent_id:
+            pdata = r.hgetall(_jk(parent_id))
+            pst = pdata.get(b"status", pdata.get("status")) if pdata else None
+            pst = pst.decode() if isinstance(pst, bytes) else pst
+            if can_transition(pst, CANCELLED):
+                r.hset(_jk(parent_id), mapping={
+                    "status": CANCELLED, "note": "用户已确认，转子 job 执行"})
+                r.expire(_jk(parent_id), 9000)
         # 子 job：继承 gen + confirmed 标记 + plan 摘要（M2 跳过 can_auto、反查 plan 直接执行）。
-        extra = {"confirmed": 1, "parent_job_id": payload.get("parent_job_id") or "",
+        extra = {"confirmed": 1, "parent_job_id": parent_id,
                  "plan_json": json.dumps(plan, ensure_ascii=False)}
         jid = _enqueue(r, sid=sid, action=action, scope=scope, target=target,
                        origin=origin, gen=gen, extra=extra)
@@ -173,12 +185,17 @@ def submit_job(body: dict, *, queue: str | None = None,
     # sid='auto'：按标的+频率走服务端 category+freq 真源解析（禁前端后缀猜）。
     if str(body.get("sid") or "") == "auto":
         target0 = body.get("target") or {}
+        sym0 = str(target0.get("symbol") or "")
+        freq0 = str(target0.get("freq") or "")
+        # 方案 §2.1：sid=auto 时 target.symbol 与 target.freq 均必填（禁静默按 1D 猜错 sid）。
+        if not sym0 or not freq0:
+            return _fail("SYNC_TARGET_INVALID",
+                         "sid=auto 须显式提供 target.symbol 与 target.freq")
         from src.data_platform.integrity_snapshot import sid_for_integrity_row
-        resolved = sid_for_integrity_row(str(target0.get("symbol") or ""),
-                                         str(target0.get("freq") or "1D"))
+        resolved = sid_for_integrity_row(sym0, freq0)
         if not resolved:
             return _fail("SYNC_SID_INVALID",
-                         f"无法从标的+频率解析 sid: {target0.get('symbol')}/{target0.get('freq')}")
+                         f"无法从标的+频率解析 sid: {sym0}/{freq0}")
         body["sid"] = resolved
     result = _validate(body)
     if not result.ok:

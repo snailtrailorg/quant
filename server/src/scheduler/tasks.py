@@ -3200,20 +3200,11 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                     result = sync_all(sid)
                 final = {"status": result.get("status", "success"), **result}
             else:
-                # 按日批量 / 增量：sync() 自持 sid 锁
+                # 按日批量 / 增量：sync() 自持 sid 锁。
+                # 约束判定不在 M2 重复——engine.sync() 的 _handler 逐标的走 _window_floors
+                # 四源地板真源（含 policy_discard 登记），M0 submit 另过 check_retention 快反馈。
+                # 双真源（M2 enforce_window + engine _window_floors）曾导致判定不一致，已收敛。
                 frm = (target.get("window") or {}).get("from") if action == "backfill" else plan_from
-                # V2 约束全路径：显式 backfill 起点过 enforce_window 最终闸（四源 max：
-                # inception/日期型 retention/source_earliest/全局 floor；M0 已用 check_retention
-                # 做提交时快反馈，此处是执行前最终闸，防配置在提交后被改）。
-                # 标的级 inception/source_earliest 在逐标的路径由 backfill_symbol 内部处理；
-                # dataset 级用 sid 级 floor/ceiling 判。
-                if action == "backfill" and frm:
-                    from src.data_platform.sync_constraints import enforce_window
-                    win = enforce_window(sid, str(frm))
-                    if not win.start_ok:
-                        _progress(status="skipped", reason=win.reason, note="policy_discard")
-                        complete_task(task_id, "skipped", win.reason)
-                        return {"status": "skipped", "reason": win.reason}
                 def _bulk_progress(i, t, c):
                     _check_cancel()  # 逐日协作取消
                     _progress(status="running", done=i, total=t, current=c,

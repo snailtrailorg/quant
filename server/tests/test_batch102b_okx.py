@@ -559,7 +559,7 @@ class TestHandler:
     def test_writes_rows_and_cursor_is_last_data_day(self):
         r, sb, so = self._run(_FakeAdapter())
         assert r["pulled"] == 2 and r["saved"] == 4
-        assert sb.call_count == 2 and so.call_count == 0
+        assert so.call_count == 2 and sb.call_count == 0   # V2 写口径统一 overwrite
         assert r["failed_dates"] == []
         assert r["cursor_upto"] == "20240102", "游标必须落在真取到数据的那一日（非窗口上界）"
         assert r["start"] == "20240102"

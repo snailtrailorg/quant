@@ -43,10 +43,14 @@ def write_fence(sync_id: str, symbol: str, *, enabled: bool = False):
     if not enabled:
         yield
         return
-    lock = SyncLock(f"symbol:{sync_id}:{symbol}")
+    # 形态归一（P1-2）：调用方可能传 TS(600000.SH) 或 VT(600000.XSHG)——
+    # to_vt_symbol 幂等，统一到内部 canonical，确保同标的不同形态落同一把锁。
+    from src.data_platform.schema import to_vt_symbol
+    canon = to_vt_symbol(symbol)
+    lock = SyncLock(f"symbol:{sync_id}:{canon}")
     lock.acquire()
     if not lock.acquired:
-        raise WriteFenceBusy(f"标的写围栏被占用: symbol:{sync_id}:{symbol}")
+        raise WriteFenceBusy(f"标的写围栏被占用: symbol:{sync_id}:{canon}")
     try:
         yield
     finally:

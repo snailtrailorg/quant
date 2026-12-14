@@ -184,12 +184,12 @@ class TestRateLimitShared:
         cfg = {"id": "okx_perp_hourly", "provider": "okx", "last_sync_date": None,
                "retention": date(2026, 10, 13)}
         with patch.object(engine, "_get_supply_adapter", return_value=ad), \
-             patch("src.data_platform.db.save_bars", return_value=1) as sb, \
-             patch("src.data_platform.db.save_bars_overwrite", return_value=1):
+             patch("src.data_platform.db.save_bars", return_value=1), \
+             patch("src.data_platform.db.save_bars_overwrite", return_value=1) as so:
             r = engine._HANDLERS["okx_perp_hourly"](cfg, "20261019", None)
         assert r["pulled"] >= 1 and r["failed_dates"] == [], r
         assert r["cursor_upto"] == "20261019", r
-        assert sb.call_args[0][2] == "1h" if len(sb.call_args[0]) > 2 else True  # 落表 freq
+        assert so.call_args[0][0] == "1h", so.call_args  # V2 overwrite 统一写口径，落表 freq
 
     def test_retry_exhaustion_attempts_six_times(self):
         """步 4 盲审 A-P2-a：_MAX_RETRY=5 ⇒ 总尝试 6 次、退避 5 次（2/4/8/16/32）。"""

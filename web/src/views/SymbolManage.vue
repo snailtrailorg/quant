@@ -136,8 +136,8 @@ const onSearch = () => load()
 const onSync = async (row) => {
   row._loading = true
   try {
-    const r = await submitJobApi({ sid: syncId.value, temporal: 'increment', scope: 'symbol',
-                                   target: { symbol: row.ts_code }, decision: 'explicit' })
+    const r = await submitJobApi({ sid: syncId, action: 'sync', scope: 'symbol',
+                                   target: { symbol: row.ts_code } })
     if (r.status === 'submitted') {
       ElMessage.success(t('symbol.taskSubmitted', { id: r.job_id.slice(0, 8) }))
       await progressUntilDone(r.job_id)
@@ -150,13 +150,14 @@ const onSync = async (row) => {
 const progressUntilDone = async (jobId) => {
   for (let i = 0; i < 60; i++) {
     await new Promise(r => setTimeout(r, 2000))
-    const p = await getJobProgress(syncId.value, jobId)
+    const p = await getJobProgress(jobId)
     // queued=已入队未领取，与 running 同为进行中，继续轮询（生命周期真源）
     if (p.status !== 'running' && p.status !== 'queued') {
       if (p.status === 'success') ElMessage.success(t('symbol.backfillResult', { code: '', pulled: p.rows_pulled || 0, range: '' }))
       else if (p.status === 'error') ElMessage.error(p.error || t('symbol.syncFailed'))
       else if (p.status === 'stale') ElMessage.warning(p.stale_reason || t('symbol.statusQueryFailed'))
       else if (p.status === 'skipped' || p.status === 'cancelled') ElMessage.warning(p.note || t('symbol.statusQueryFailed'))
+      else if (p.status === 'awaiting_input') ElMessage.info(t('dataManage.awaitingConfirm'))
       break
     }
   }
@@ -178,7 +179,7 @@ const doBackfill = async () => {
   try {
     // 统一作业契约（删除的 /sync/symbol/.../backfill 不再调用）：显式单标的+历史窗口
     const r = await submitJobApi({
-      sid: syncId.value, temporal: 'history', scope: 'symbol', decision: 'explicit',
+      sid: syncId, action: 'backfill', scope: 'symbol',
       target: { symbol: bfSymbol.value, window: { from: bfForm.value.start, to: bfForm.value.end } }
     })
     if (r.status === 'submitted') {
@@ -203,7 +204,7 @@ const onDelete = async (row) => {
 const onSyncAll = async () => {
   try {
     await ElMessageBox.confirm(t('symbol.confirmSyncAll', { title: title.value }), t('symbol.syncAllTitle'), { type: 'warning' })
-    const r = await submitJobApi({ sid: syncId.value, temporal: 'rebuild', scope: 'dataset', decision: 'explicit' })
+    const r = await submitJobApi({ sid: syncId, action: 'rebuild', scope: 'dataset' })
     taskId.value = r.job_id   // 双盲审 A-P1：不落 job_id 则进度恒 idle
     ElMessage.success(t('symbol.taskSubmitted', { id: r.job_id.slice(0, 8) }))
     allRunning.value = true
@@ -215,7 +216,7 @@ const startProgress = () => {
   stopProgress()
   progressTimer = setInterval(async () => {
     try {
-      const p = await getJobProgress(syncId.value, taskId.value)
+      const p = await getJobProgress(taskId.value)
       progress.value = p
       if (p.status === 'running' || p.status === 'queued') {
         // queued=已入队未领取，保持进行中
@@ -231,15 +232,16 @@ const startProgress = () => {
         allRunning.value = false
         if (p.status === 'success' || p.status === 'partial') {
           ElMessage.success(t('symbol.syncAllDone', { ok: p.ok || 0, total: p.total, saved: p.saved || 0, failed: p.failed_count || 0 }))
-          stopProgress()
           await load()
-        } else if (p.status === 'error') {
-          stopProgress()
         } else if (p.status === 'stale') {
-          allRunning.value = false
           ElMessage.warning(p.stale_reason || t('symbol.statusQueryFailed'))
-          stopProgress()
+        } else if (p.status === 'awaiting_input') {
+          ElMessage.info(t('dataManage.awaitingConfirm'))
+        } else if (p.status === 'cancelled' || p.status === 'skipped') {
+          ElMessage.info(p.note || t('symbol.statusQueryFailed'))
         }
+        // 任何非进行中状态都停轮询（含 cancelled/skipped/awaiting_input，堵 2s timer 泄漏）
+        stopProgress()
       }
     } catch { /* ignore */ }
   }, 2000)
@@ -252,7 +254,7 @@ onMounted(async () => {
     load(),
     (async () => {
       try {
-        const p = await getJobProgress(syncId.value, taskId.value)
+        const p = await getJobProgress(taskId.value)
         progress.value = p
         if (p.status === 'running') { allRunning.value = true; startProgress() }
       } catch (e) { console.error(e) }

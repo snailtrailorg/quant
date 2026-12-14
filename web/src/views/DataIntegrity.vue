@@ -85,7 +85,7 @@ import TableShell from '../components/TableShell.vue'
 import { ref, computed, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { getDataIntegrity, scanDataIntegrity, submitJob as submitJobApi, apiErr } from '../api'
+import { getDataIntegrity, scanDataIntegrity, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
 import RepairDialog from '../components/RepairDialog.vue'
 import { ElMessage } from 'element-plus'
 
@@ -167,14 +167,26 @@ const onConfirmRepair = async () => {
   repairDlg.value.open = false
   try {
     // sid='auto'：服务端按 SM category + freq 真源解析（禁前端后缀猜，双盲审 P0）
-    // 行级修复只补本标的，走 explicit+scope=symbol，不扩散到整数据集
+    // 行级修复只补本标的，走 auto-repair+scope=symbol，不扩散到整数据集
     const r = await submitJobApi({
-      sid: 'auto', temporal: 'increment', scope: 'symbol', decision: 'explicit',
+      sid: 'auto', action: 'auto-repair', scope: 'symbol',
       target: { symbol: sym, freq: fr }
     })
     if (r.status === 'submitted') {
       ElMessage.success(t('status.submitted'))
-      setTimeout(load, 3000)  // 后台任务跑，稍后刷新快照
+      // 轮询到终态再刷新快照（原 setTimeout(load,3000) 只刷一次，任务未完就显示旧态）
+      for (let i = 0; i < 30; i++) {
+        await new Promise(res => setTimeout(res, 2000))
+        const p = await getJobProgress(r.job_id)
+        if (p.status === 'running' || p.status === 'queued') continue
+        if (p.status === 'success' || p.status === 'partial') ElMessage.success(t('common.success'))
+        else if (p.status === 'awaiting_input') ElMessage.info(t('dataManage.awaitingConfirm'))
+        else if (p.status === 'error') ElMessage.error(p.error || t('dataIntegrity.repairFailed'))
+        else if (p.status === 'stale') ElMessage.warning(p.stale_reason || t('dataIntegrity.repairFailed'))
+        else if (p.status === 'skipped' || p.status === 'cancelled') ElMessage.info(p.note || t('dataIntegrity.repairFailed'))
+        break
+      }
+      await load()
     } else ElMessage.warning(t('dataIntegrity.repairFailed'))
   } catch (e) { ElMessage.error(apiErr(e, t('dataIntegrity.repairFailed'))) }
   finally { busyRow.value = '' }

@@ -157,7 +157,7 @@ class TestWriteFence:
             executed = []
             with write_fence("cb_daily", "110059.SH", enabled=True):
                 executed.append("critical")
-        SL.assert_called_once_with("symbol:cb_daily:110059.SH")
+        SL.assert_called_once_with("symbol:cb_daily:110059.XSHG")
         lock.acquire.assert_called_once()
         lock.release.assert_called_once()
         assert executed == ["critical"]
@@ -188,9 +188,9 @@ class TestWriteFence:
     def test_sync_id_vs_key_matches_reentry_guard(self):
         """围栏 key 必须与 submit.py 重入守卫 sync:lock:symbol:{sid}:{code} 同键。"""
         from src.data_sync.sync_lock import SyncLock
-        real = SyncLock("symbol:cb_daily:110059.SH")
-        assert real.sync_id == "symbol:cb_daily:110059.SH"
-        assert real.key == "sync:lock:symbol:cb_daily:110059.SH"
+        real = SyncLock("symbol:cb_daily:110059.XSHG")
+        assert real.sync_id == "symbol:cb_daily:110059.XSHG"
+        assert real.key == "sync:lock:symbol:cb_daily:110059.XSHG"
 
 
 class TestEffectiveInterval:

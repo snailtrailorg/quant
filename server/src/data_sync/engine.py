@@ -1713,8 +1713,9 @@ def _make_crypto_bar_handler(sync_id: str, kind: str, sub_kind: str, freq: str,
         pulled = saved = 0
         failed: dict[str, str] = {}   # sym → 首轮错误（dict 便于二轮补拉按标的清账）
         reached = ""      # 实际取到数据的最后一日（游标真值，见上方契约）
-        # 回补用 overwrite：本地可能已存不完整/旧值，手动回补优先级最高（同 db.save_bars_overwrite 立法）
-        write = save_bars_overwrite if backfill_from else save_bars
+        # V2 写口径单源：全路径恒 overwrite（幂等 upsert，上游修正历史也能覆盖本地旧值）。
+        # backfill_from 参数仅决定拉取范围/游标，不影响写口径。
+        write = save_bars_overwrite
         # 排除段登记（§5.3）：per-symbol inception 才产出 → 按 (symbol, kind, from, to) 去重
         excl: dict[str, dict] = {
             f"{e.get('symbol', '')}|{e['kind']}|{e['from']}|{e['to']}": e for e in _fam_excl}
@@ -4369,10 +4370,10 @@ def _save_minute(adapter, df: pd.DataFrame, freq: str, overwrite: bool = False) 
     归因拆分（2026-09-03）：调用方把它放 rate_limit_context 外，DB 写失败计入 failed
     而非数据源熔断。
     """
-    from src.data_platform.db import save_bars, save_bars_overwrite
-    save_fn = save_bars_overwrite if overwrite else save_bars
+    from src.data_platform.db import save_bars_overwrite
+    # V2 写口径单源：恒 overwrite（overwrite 参数仅保留兼容调用签名，不再切 DO NOTHING）。
     rows = adapter.to_bar_rows(df, freq, None)
-    return save_fn(freq, rows)
+    return save_bars_overwrite(freq, rows)
 
 
 def _fetch_minute_and_save(adapter, ts_code: str, freq: str, start: str, end: str,
@@ -4530,6 +4531,20 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
 
     # 日线分支（原逻辑）
     from src.data_platform.rate_limit import rate_limit_context
+    from src.data_platform.schema import to_vt_symbol
+    # V2 约束全路径（P1-3）：backfill_symbol 此前直接用用户 start 拉取，绕过了
+    # _window_floors 四源地板——落在 retention 裁剪段的 start 会复活已裁数据。
+    # 此处夹断 start=max(用户起点, 四源地板)；inception 由 _window_floors 按 vt 查 SM。
+    vt = to_vt_symbol(ts_code)
+    try:
+        cfg = _get_config(sync_id)
+        floor, _excl = _window_floors(adapter, kind, cfg, sym=vt)
+        if floor is not None and _ymd(start) < floor:
+            # 落在策略裁剪段内的起点顶到四源地板（data_platform.enforce_window 等价语义，
+            # 走 engine 自身 _window_floors 真源，避免两套判定）。
+            start = floor.strftime("%Y%m%d")
+    except Exception:
+        pass   # 地板读取失败 fail-open（不阻断回补；M0 check_retention 已过第一道闸）
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
             df = adapter.pull_daily(ts_code, start, end, kind=kind)

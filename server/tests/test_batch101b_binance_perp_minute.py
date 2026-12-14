@@ -246,11 +246,11 @@ class TestHandlerFactory:
     def test_freq_and_table_follow_spec(self):
         """落库 freq 必须是该 sync_id 的 spec freq（`bar_{freq.lower()}` 才能对上）。"""
         ad = _FakeBinance(day=date(2026, 1, 20))
-        _r, sb, _so = _run("binance_perp_hourly", ad)
-        assert sb.call_args[0][0] == "1h", sb.call_args
+        _r, _sb, so = _run("binance_perp_hourly", ad)
+        assert so.call_args[0][0] == "1h", so.call_args
         ad = _FakeBinance(day=date(2026, 1, 20))
-        _r, sb, _so = _run("binance_perp_15min", ad)
-        assert sb.call_args[0][0] == "15min", sb.call_args
+        _r, _sb, so = _run("binance_perp_15min", ad)
+        assert so.call_args[0][0] == "15min", so.call_args
 
     def test_fetch_uses_kind_subkind_and_freq(self):
         ad = _FakeBinance(day=date(2026, 1, 20))
