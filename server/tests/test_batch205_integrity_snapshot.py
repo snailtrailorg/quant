@@ -85,11 +85,11 @@ class TestSnapshotSQL:
     def test_aggregate_by_freq(self):
         from src.data_platform import integrity_snapshot as snap
         conn = MagicMock()
-        conn.execute.return_value.fetchone.return_value = (100, 80, 15, 5, 20, "2026-12-10T00:00:00+00:00", 82.5)
+        conn.execute.return_value.fetchall.return_value = [("astock_daily", 100, 80, 15, 5, 20, "2026-12-10T00:00:00+00:00", 82.5)]
         with patch.object(snap, "get_conn", lambda: _Cm(conn)):
             out = snap.aggregate_for_sync_ids({"1D": ["astock_daily", "cb_daily"]})
-        assert out["1D"]["gap_segments"] == 20
-        assert out["1D"]["pct"] == 82.5
+        assert out["astock_daily"]["gap_segments"] == 20
+        assert out["astock_daily"]["pct"] == 82.5
 
 
 class _Cm:
@@ -110,7 +110,7 @@ class TestManualTrigger:
              patch("src.data_platform.integrity_snapshot.latest_scan_time", return_value=None):
             out = risk.data_integrity_api(freq="1D", payload={"username": "t"})
         compute.assert_not_called()
-        rp.assert_called_once_with("1D", 1, 200)  # 分页读缓存
+        rp.assert_called_once_with("1D", 1, 200, sid=None)  # 分页读缓存
         assert out["scanned_at"] is None
         assert out["items"] == []
 

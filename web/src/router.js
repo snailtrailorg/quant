@@ -72,7 +72,6 @@ const routes = [
       { path: 'account', redirect: '/integrations?tab=tradeInterfaces' },  // 批189 R2：账户/密钥归交易接口页
       { path: 'logs', redirect: '/observe?tab=logs' },
       { path: 'data-manage', redirect: '/dataops/sync' },   // 批166 子路径化
-      { path: 'data-integrity', redirect: '/dataops/quality' },   // 批166：并入数据检查页
       { path: 'data-manage/:syncId', name: 'symbol-manage', component: () => import('./views/SymbolManage.vue'), meta: { admin: true } },
       { path: 'audit', redirect: '/observe?tab=audit' },
       { path: 'llm-models', redirect: '/integrations?tab=llm' },

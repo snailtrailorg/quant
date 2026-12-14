@@ -237,11 +237,16 @@ class TestConfigEndpoint:
                 return False
 
             def execute(self, sql, args=()):
-                assert "supports_backfill" in sql and "retention" in sql and "start_floor" not in sql, \
-                    "路由 SQL 必须显式取能力列 + retention（批 108·步 3 换列；该端点用列清单）"
-                return SimpleNamespace(fetchall=lambda: [row])
+                if "supports_backfill" in sql:
+                    assert "retention" in sql and "start_floor" not in sql, \
+                        "路由 SQL 必须显式取能力列 + retention（批 108·步 3 换列；该端点用列清单）"
+                    return SimpleNamespace(fetchall=lambda: [row])
+                # 其余查询（如 integrity_snapshot 按 sid 聚合）：返回空，integrity 字段=None 不影响本组断言
+                return SimpleNamespace(fetchall=lambda: [], fetchone=lambda: None)
 
-        with patch.object(sync_routes, "get_conn", return_value=_C()):
+        from src.data_platform import integrity_snapshot as _snap
+        with patch.object(sync_routes, "get_conn", return_value=_C()), \
+             patch.object(_snap, "get_conn", return_value=_C()):
             return sync_routes.list_sync_config()
 
     def test_serializes_capability_and_retention(self):

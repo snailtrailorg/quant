@@ -7,24 +7,22 @@
           <span v-if="scannedAt" :style="{ color: stale ? 'var(--warn-fill)' : 'var(--text-secondary)', fontSize: 'var(--fs-sm)' }">
             {{ t('dataIntegrity.lastScan') }}: {{ scannedAt }} · {{ stale ? t('dataIntegrity.stale') : t('dataIntegrity.fresh') }}
           </span>
-          <el-radio-group v-model="freq" @change="onFreqChange">
-            <el-radio-button value="1D">{{ t('dataIntegrity.daily') }}</el-radio-button>
-            <el-radio-button value="1min">{{ t('dataIntegrity.min1') }}</el-radio-button>
-            <el-radio-button value="5min">{{ t('dataIntegrity.min5') }}</el-radio-button>
-          </el-radio-group>
-          <el-button size="small" type="primary" :loading="scanning" :disabled="navReadonly"
+          <el-button v-if="sid !== '__unclassified__'" size="small" type="primary" :loading="scanning" :disabled="navReadonly"
                      @click="onScan">{{ t('dataIntegrity.scanNow') }}</el-button>
         </div>
       </div>
     </template>
 
-    <el-alert type="info" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
+    <el-alert v-if="sid === '__unclassified__'" type="warning" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
+      {{ t('dataIntegrity.unclassifiedHint') }}
+    </el-alert>
+    <el-alert v-else type="info" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
       {{ t('dataIntegrity.repairHint') }}
     </el-alert>
 
     <!-- 空态 CTA：无快照时明确引导扫描，不留白 -->
     <el-empty v-if="!scannedAt && !loading" :description="t('dataIntegrity.notScanned')">
-      <el-button type="primary" :loading="scanning" @click="onScan">{{ t('dataIntegrity.scanNow') }}</el-button>
+      <el-button v-if="sid !== '__unclassified__'" type="primary" :loading="scanning" @click="onScan">{{ t('dataIntegrity.scanNow') }}</el-button>
     </el-empty>
 
     <template v-if="scannedAt || loading">
@@ -35,7 +33,7 @@
         <el-col :span="6"><el-card><div style="color:var(--text-secondary)">{{ t('dataIntegrity.completeRate') }}</div><div style="font-size: var(--fs-kpi)">{{ completePct }}%</div></el-card></el-col>
       </el-row>
 
-      <TableShell :data="items" :loading="loading" style="width: 100%" fill :fill-reserve="60" storage-key="data-integrity">
+      <TableShell :data="items" :loading="loading" style="width: 100%" fill :fill-reserve="60" :storage-key="'data-integrity-' + sid">
         <el-table-column prop="symbol" :label="t('common.symbol')" min-width="120" />
         <el-table-column prop="local_count" :label="t('dataIntegrity.localCount')" min-width="120" />
         <el-table-column prop="first" :label="t('dataIntegrity.first')" min-width="120" />
@@ -56,12 +54,9 @@
         <el-table-column prop="status" :label="t('common.status')" min-width="100">
           <template #default="{ row }"><StatusTag :value="row.status" /></template>
         </el-table-column>
-        <el-table-column v-if="freq === '1D'" prop="suggested_strategy" :label="t('dataIntegrity.suggested')" min-width="110">
-          <template #default="{ row }">{{ row.suggested_strategy || t('dataIntegrity.noSuggestion') }}</template>
-        </el-table-column>
         <el-table-column :label="t('common.action')" width="100" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.pct < 100 || row.status !== 'complete'" size="small" type="warning"
+            <el-button v-if="sid !== '__unclassified__' && (row.pct < 100 || row.status !== 'complete')" size="small" type="warning"
                        :loading="busyRow === row.symbol" @click="openRepair(row)">{{ t('dataIntegrity.repairBtn') }}</el-button>
             <span v-else style="color: var(--text-secondary)">—</span>
           </template>
@@ -73,7 +68,7 @@
     </template>
 
     <!-- 统一修复确认框（三页复用）：打开即告知耗时，确认即提交 -->
-    <RepairDialog v-model="repairDlg.open" sid="auto"
+    <RepairDialog v-model="repairDlg.open"
                   context="integrity" :symbol="repairDlg.symbol" :busy="!!busyRow"
                   @submit="onConfirmRepair" @close="v => repairDlg.open = v" />
   </el-card>
@@ -82,19 +77,17 @@
 <script setup>
 import StatusTag from '../components/StatusTag.vue'
 import TableShell from '../components/TableShell.vue'
-import { ref, computed, inject } from 'vue'
+import { ref, computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
 import { getDataIntegrity, scanDataIntegrity, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
 import RepairDialog from '../components/RepairDialog.vue'
 import { ElMessage } from 'element-plus'
 
+const props = defineProps({ sid: { type: String, default: '' }, freq: { type: String, default: '1D' } })
 const { t } = useI18n()
-const router = useRouter()
 const navReadonly = inject('navReadonly', ref(false))
 const items = ref([])
 const summary = ref({})
-const freq = ref('1D')
 const page = ref(1)
 const pageSize = 200
 const loading = ref(false)
@@ -108,12 +101,13 @@ const completePct = computed(() => {
   return total ? Math.round((summary.value.complete || 0) / total * 100) : 0
 })
 
-// 只读快照——打开页面不自动扫描（用户明确手动触发）
+// V2-5：按 sid 读当前数据集快照（sid 来自页签 prop）
 const load = async () => {
+  if (!props.sid) return
   loading.value = true
   loadFailed.value = false
   try {
-    const r = await getDataIntegrity(freq.value, page.value, pageSize)
+    const r = await getDataIntegrity(props.freq, page.value, pageSize, props.sid)
     if (r.error) { loadFailed.value = true; items.value = []; summary.value = {}; return }
     items.value = r.items || []
     summary.value = r.summary || {}
@@ -124,17 +118,15 @@ const load = async () => {
   finally { loading.value = false }
 }
 
-// 切 freq 重置到第 1 页（不同 freq 快照独立）
-const onFreqChange = () => { page.value = 1; lastLoadedPage.value = 1; load() }
-
-// 分页初值挂载会触发一次 current-change——用 lastLoadedPage 守卫跳过非用户翻页
 const lastLoadedPage = ref(1)
+// 切页签（sid 变化）重置分页 + 重载（immediate 覆盖首次挂载）
+watch(() => props.sid, () => { page.value = 1; lastLoadedPage.value = 1; load() }, { immediate: true })
 const onPageChange = (p) => { if (p === lastLoadedPage.value) return; lastLoadedPage.value = p; load() }
 
 const onScan = async () => {
   scanning.value = true
   try {
-    const r = await scanDataIntegrity(freq.value)
+    const r = await scanDataIntegrity(props.freq, props.sid)
     if (r.status === 'success') {
       ElMessage.success(t('dataIntegrity.scanDone', { n: r.count }))
       page.value = 1
@@ -148,33 +140,23 @@ const onScan = async () => {
   finally { scanning.value = false }
 }
 
-// 就地回补：从 gaps 端点读缺口区间（真源=派生视图只读消费）
-const repairVisible = ref(false)
-const repairing = ref(false)
-const repairRow = ref(null)
-const gaps = ref([])
-const datasetScope = ref(false)
-const repairForm = ref({ start: '', end: '', scope: 'symbol' })
-
-// 统一修复确认框（重构 §4 M9）：打开零评估请求，确认即提交作业。
-const repairDlg = ref({ open: false, symbol: '', freq: '1D' })
+// 统一修复确认框（重构 §4 M9）：打开零评估请求，确认即提交
+const repairDlg = ref({ open: false, symbol: '' })
 const busyRow = ref('')
-const openRepair = (row) => { repairDlg.value = { open: true, symbol: row.symbol, freq: freq.value } }
+const openRepair = (row) => { repairDlg.value = { open: true, symbol: row.symbol } }
 const onConfirmRepair = async () => {
-  const { symbol: sym, freq: fr } = repairDlg.value
-  if (!sym) return
+  const sym = repairDlg.value.symbol
+  if (!sym || !props.sid) return
   busyRow.value = sym
   repairDlg.value.open = false
   try {
-    // sid='auto'：服务端按 SM category + freq 真源解析（禁前端后缀猜，双盲审 P0）
-    // 行级修复只补本标的，走 auto-repair+scope=symbol，不扩散到整数据集
+    // V2-5：sid 从页签直取，作 submitJob 顶层 sid（_validate_sid 读 body['sid']）；target 只留 symbol/freq。
     const r = await submitJobApi({
-      sid: 'auto', action: 'auto-repair', scope: 'symbol',
-      target: { symbol: sym, freq: fr }
+      sid: props.sid, action: 'auto-repair', scope: 'symbol',
+      target: { symbol: sym, freq: props.freq }
     })
     if (r.status === 'submitted') {
       ElMessage.success(t('status.submitted'))
-      // 轮询到终态再刷新快照（原 setTimeout(load,3000) 只刷一次，任务未完就显示旧态）
       for (let i = 0; i < 30; i++) {
         await new Promise(res => setTimeout(res, 2000))
         const p = await getJobProgress(r.job_id)
@@ -191,6 +173,4 @@ const onConfirmRepair = async () => {
   } catch (e) { ElMessage.error(apiErr(e, t('dataIntegrity.repairFailed'))) }
   finally { busyRow.value = '' }
 }
-
-load()  // 仅加载缓存快照，不扫描
 </script>

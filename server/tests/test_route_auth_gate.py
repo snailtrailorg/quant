@@ -107,19 +107,3 @@ def test_allowlist_still_accurate():
         f"白名单条目已不再是『无认证端点』（端点加了认证，请从白名单删除）：{sorted(stale)}")
 
 
-def test_sm_reconcile_rejects_unauthenticated():
-    """行为级回归钉（批 79 待办根因）：裸 curl 不再 200——缺 token 422/401，假 token 401/403。"""
-    from unittest.mock import patch
-    from fastapi.testclient import TestClient
-    from src.web_api.main import app
-    client = TestClient(app)
-    r1 = client.get("/api/quality/sm-reconcile")
-    assert r1.status_code != 200, "未认证请求竟返回 200——require_perm 依赖又没挂上"
-    assert r1.status_code in (401, 403, 422)
-    with patch("src.web_api.auth.verify_jwt",
-               return_value={"sub": 1, "username": "admin", "role": "admin", "db_role": "admin"}), \
-         patch("src.web_api.auth.load_effective_permissions",
-               return_value=({"system_config", "read"}, set())):
-        client.headers.update({"Authorization": "Bearer faketoken"})
-        r2 = client.get("/api/quality/sm-reconcile")
-    assert r2.status_code == 200, f"带合法 token 应 200，实得 {r2.status_code}"

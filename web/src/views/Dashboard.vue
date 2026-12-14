@@ -88,7 +88,7 @@
         <EmptyState size="small" :description="t('dashboard.noOrders')" />
       </el-card></el-col>
       <el-col :xs="24" :sm="12" :md="6"><el-card>
-        <template #header><div style="display:flex; justify-content:space-between">{{ t('dashboard.dataHealth') }}<el-button text size="small" @click="$router.push('/data-integrity')">{{ t('dashboard.more') }}→</el-button></div></template>
+        <template #header><div style="display:flex; justify-content:space-between">{{ t('dashboard.dataHealth') }}<el-button text size="small" @click="$router.push('/dataops/quality')">{{ t('dashboard.more') }}→</el-button></div></template>
         <div class="evt-row">{{ t('dashboard.complete') }}: <b class="num" style="color: var(--success)">{{ integrity.complete || 0 }}</b></div>
         <div class="evt-row">{{ t('dashboard.missing') }}: <b class="num" style="color: var(--critical)">{{ integrity.missing || 0 }}</b></div>
         <div class="evt-row" style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('dashboard.dataHealthNote') }}</div>

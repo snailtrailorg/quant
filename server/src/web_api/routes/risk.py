@@ -909,14 +909,15 @@ def get_audit(before: str | None = None, limit: int = 100,
 
 
 
-def _compute_integrity(freq: str) -> dict:
+def _compute_integrity(freq: str, sid: str | None = None) -> dict:
     """完整性计算链（纯计算，不缓存、不落库）——GET 读快照 / POST scan 落库共用同一口径。
 
     freq: 1D / 1min / 5min。预期根数按**市场**算（批170）：A 股/场内基金走 trade_cal 交易日
     × 240/48 根；加密（BINANCE/OKX）24/7 × 1440/288 根——口径真源 data_platform.integrity。
+    V2-5：sid 给定时按该数据集的 symbol 子集聚合（走 (symbol,ts) 索引）；sid=None 全 freq
+    （GET 读快照兼容路径不用本函数，仅 POST scan 按 sid 调）。
     返回 {items:[{symbol, local_count, first, last, expected, pct, status}], summary}
     status: complete(>=99%) / partial(>0%) / missing(0)
-    批27-26：全表聚合按 freq 分键 60s 缓存（_METRICS_CACHE 先例——viewer 可反复刷的 DB 压力点）。
     """
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
@@ -927,19 +928,25 @@ def _compute_integrity(freq: str) -> dict:
     # 不回补/不删/不算完整性（floor 读 system_config.sync_floor_default，data_platform 层内聚）。
     # 分子同步截断：全表聚合多取一列 count(*) FILTER (WHERE ts>=floor)，零 N+1。
     _floor = sync_floor()
+    # V2-5：按 sid 收窄 symbol 集（层1派生）；空集直接返回空（该 sid 无 symbol，不扫全表）
+    _syms: list[str] | None = None
+    if sid is not None:
+        from src.data_platform.integrity_snapshot import symbols_for_sid
+        _syms = symbols_for_sid(sid, freq)
+        if not _syms:
+            return {"items": [], "summary": {"total": 0, "complete": 0, "partial": 0, "missing": 0}}
     try:
-        # 批 91：① 时区转换移出聚合——min/max 直接作用于索引列 ts（dev 1371 万行实测
-        #          1.87s→1.00s）；② 只读全表聚合放宽 statement_timeout（prod 10s 过紧）。
         with get_conn_for_heavy_read() as conn:
-            # 2026-12-09 地板截断：多取一列「地板后行数」做分子（floor=NULL 时与 count(*) 恒等）。
             # ts 为 timestamptz；floor 经参数绑定传入（零字符串拼接，防注入）。
+            # _syms 给定时 WHERE symbol=ANY 走 (symbol,ts) 索引（V2-5 按 sid 扫描）
+            _where = " WHERE symbol = ANY(%(syms)s)" if _syms is not None else ""
             cur = conn.execute(
                 f"SELECT symbol, count(*), "
                 f"count(*) FILTER (WHERE ts >= %(floor)s::timestamp), "
                 f"(min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
                 f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date "
-                f"FROM {table} GROUP BY symbol ORDER BY symbol",
-                {"floor": _floor})
+                f"FROM {table}{_where} GROUP BY symbol ORDER BY symbol",
+                {"floor": _floor, "syms": _syms})
             rows = cur.fetchall()
             # 批170：取有序开市日（完整性口径按市场分别算预期——见 data_platform.integrity）
             cur = conn.execute("SELECT cal_date FROM trade_cal WHERE is_open=1 ORDER BY cal_date")
@@ -967,7 +974,8 @@ def _compute_integrity(freq: str) -> dict:
     _susp = (suspend_days_bulk(min((r[3] for r in rows if r[3]), default=_d(2000, 1, 1)),
                                _d.today(), _non_crypto)
              if _non_crypto else {})
-    _delist = delist_map_bulk()
+    # V2-5：加密 sid 无退市/停牌概念，传空 categories 跳过 SM delist 全表查询（P2 优化）
+    _delist = delist_map_bulk(()) if (sid and sid.startswith(("binance", "okx"))) else delist_map_bulk()
     _suspended_total = 0   # 批 171j：面板级净化规模（Σ 已扣停牌日数）
     for sym, cnt, cnt_eff, first, last in rows:
         if not first or not last or cnt == 0:
@@ -1030,17 +1038,43 @@ def _compute_integrity(freq: str) -> dict:
 
 # --- 批205：完整性扫描持久化 + 策略回补 UI（方案《完整性扫描持久化和策略回补UI》）---
 
+@router.get("/api/data-integrity/checkable-sids")
+def checkable_sids_api(payload: dict = Depends(require_perm("read"))):
+    """V2-5：可校验 sid 列表（页签列表真源）——checkable=True 且 sync_config 有行，+ 未分类伪页签。
+    label 用 market_key 走前端 i18n，不返回中文 name。"""
+    from src.data_platform.integrity_freq_map import (INTEGRITY_CHECKABLE,
+                                                      validate_registry, existing_sids)
+    errs = validate_registry()
+    if errs:
+        logger.warning("INTEGRITY_CHECKABLE 登记守卫失败：%s", errs)
+    existing = existing_sids()
+    out = []
+    for sid, meta in INTEGRITY_CHECKABLE.items():
+        if meta["checkable"] and sid in existing:
+            out.append({"sid": sid, "market_key": meta["market_key"], "freq": meta["freq"]})
+    out.append({"sid": "__unclassified__", "market_key": "dataIntegrity.unclassified", "freq": "1D"})
+    return out
+
+
 @router.get("/api/data-integrity")
 def data_integrity_api(freq: str = "1D", page: int = 1, size: int = 200,
+                       sid: str | None = None,
                        payload: dict = Depends(require_perm("read"))):
-    """分页读完整性快照（读缓存快路径：SQL 聚合 summary，不拉全表）。无快照 → items 空。"""
+    """分页读完整性快照（读缓存快路径：SQL 聚合 summary，不拉全表）。sid 可选收窄（V2-5）。"""
     from src.data_platform.integrity_snapshot import read_page, latest_scan_time
+    from src.data_platform.integrity_freq_map import INTEGRITY_CHECKABLE
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
-    items, summary = read_page(freq, page, size)
-    scanned_at = latest_scan_time(freq)
+    # sid 校验：checkable 或 __unclassified__；频率匹配；省略=全 freq（Dashboard 兼容）
+    if sid is not None and sid != "__unclassified__":
+        if sid not in INTEGRITY_CHECKABLE or not INTEGRITY_CHECKABLE[sid]["checkable"]:
+            return {"error": f"sid={sid} 不是可校验数据集"}
+        if INTEGRITY_CHECKABLE[sid]["freq"] != freq:
+            return {"error": f"sid={sid} 的 freq 不是 {freq}"}
+    items, summary = read_page(freq, page, size, sid=sid)
+    scanned_at = latest_scan_time(freq, sid=sid)
     return {"items": items, "summary": summary,
-            "page": page, "size": size,
+            "page": page, "size": size, "sid": sid,
             "scanned_at": scanned_at, "stale": (_is_stale(freq, scanned_at) if scanned_at else True)}
 
 
@@ -1059,28 +1093,33 @@ def _is_stale(freq: str, scanned_at: str | None) -> bool:
 
 
 @router.post("/api/data-integrity/scan")
-def scan_integrity_api(freq: str = "1D",
+def scan_integrity_api(freq: str = "1D", sid: str = "",
                        payload: dict = Depends(require_perm("data_sync"))):
-    """手动扫描：编排落层4（层4→层3 缺口视图重同步→层1 快照SQL 单向）。
+    """手动扫描（V2-5 按 sid）：sid 必填、扫该数据集的 symbol 子集、按 symbol 覆盖。
 
-    单事务（replace_all 内部）写快照；SyncLock 防并发双扫；计算链复用 _compute_integrity。
+    单事务（replace_all 内部）写快照；SyncLock(freq:sid) 防并发双扫；计算链复用 _compute_integrity。
     """
     import time as _t
     from src.data_sync.sync_lock import SyncLock
-    from src.data_platform.integrity_snapshot import replace_all
+    from src.data_platform.integrity_snapshot import replace_all, sid_for_integrity_rows
+    from src.data_platform.integrity_freq_map import INTEGRITY_CHECKABLE
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
+    # V2-5：sid 必填且须为 checkable 登记项（无全量扫描）
+    if not sid or sid not in INTEGRITY_CHECKABLE or not INTEGRITY_CHECKABLE[sid]["checkable"]:
+        return {"error": "sid 缺失或未登记为可校验数据集"}
+    if INTEGRITY_CHECKABLE[sid]["freq"] != freq:
+        return {"error": f"sid={sid} 的 freq 不是 {freq}"}
     t0 = _t.time()
-    with SyncLock(f"integrity:scan:{freq}") as lock:
+    with SyncLock(f"integrity:scan:{freq}:{sid}") as lock:
         if not lock.acquired:
-            return {"status": "skipped", "reason": "该 freq 正在扫描"}
-        result = _compute_integrity(freq)
+            return {"status": "skipped", "reason": "该数据集正在扫描"}
+        result = _compute_integrity(freq, sid=sid)
         if result.get("error"):
             return result
         # 显隐粒度只需"有没有洞"：gap_segments 从 pct 推导（pct<100 ⇒ 至少1段），
         # gap_days 用 expected−local_count 近似。精确缺口段在用户点"修复"时由
-        # GET /data-integrity/gaps 按单标的现算（0.01s）——扫 11046 标的的重活不进 HTTP 请求
-        # （2026-12-11 三次端到端 500：批量缺口 SQL 在 prod 1800万行必超时）。
+        # GET /data-integrity/gaps 按单标的现算。
         now_str = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
         rows = []
         for it in result["items"]:
@@ -1093,9 +1132,15 @@ def scan_integrity_api(freq: str = "1D",
                          "gap_days": max(0, int(it["expected"]) - int(it["local_count"])) if has_gap else 0,
                          "suggested_strategy": it.get("suggested_strategy"),
                          "scanned_at": now_str})
+        # V2-5：填 sid（批量派生，零 N+1）+ 统计 sid=NULL 行数告警（不丢行，归未分类页签）
+        rows = sid_for_integrity_rows(rows)
+        warning = sum(1 for r in rows if r.get("sid") is None)
+        if warning:
+            logger.warning("data-integrity 扫描 sid=%s：%d 行 SM 未登记（sid=NULL，归未分类）",
+                           sid, warning)
         replace_all(freq, rows)
     return {"status": "success", "scanned_at": now_str, "count": len(rows),
-            "duration_ms": int((_t.time() - t0) * 1000)}
+            "warning": warning, "duration_ms": int((_t.time() - t0) * 1000)}
 
 
 @router.get("/api/data-integrity/gaps")

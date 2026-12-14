@@ -1,7 +1,7 @@
-"""批 62c：SM 对账路由 + 审计链血缘。
+"""审计链血缘（A03 §15.4：signal→order_log.bar_fingerprint 贯通）。
 
-批 79（2026-09-29）删除 shadow 行情对账端点（shadow-diff/whitelist-stats/whitelist-verify/
-shadow-check），保留 SM 差集与血缘链（signal→order_log 审计贯通，与对账无关）。
+V2-5：SM 对账端点（/sm-reconcile）已整链删除（无告警下游、仅喂被删的 quality 页签）；
+本文件只保留与对账无关的审计血缘端点。
 """
 from fastapi import APIRouter, Depends
 
@@ -9,23 +9,6 @@ from src.web_api.auth import require_perm
 from src.web_api.errors import ApiError
 
 router = APIRouter(prefix="/api/quality", tags=["quality"])
-
-
-_SM_RECONCILE_CACHE: dict = {}   # 批126p：SM 差集全量对账实测 0.7s；对账快照语义，
-                                 # 60s 内双击刷新共享一次计算无损
-
-@router.get("/sm-reconcile")
-async def sm_reconcile(_u: dict = Depends(require_perm("system_config"))):
-    """SM 差集报告（62c——范围钉死 stock×L；场内基金/转债范围外不计）。"""
-    import time as _time
-    now = _time.time()
-    if now - _SM_RECONCILE_CACHE.get("ts", 0) < 60:
-        return _SM_RECONCILE_CACHE["payload"]
-    from src.data_platform.quality import sm_reconcile as _sr
-    out = _sr()
-    _SM_RECONCILE_CACHE["ts"] = now
-    _SM_RECONCILE_CACHE["payload"] = out
-    return out
 
 
 @router.get("/lineage/{signal_id}")

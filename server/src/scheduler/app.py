@@ -150,13 +150,8 @@ app.conf.update(
             "schedule": crontab(minute="*"),   # 每分钟扫描；croniter 精确命中由任务内判
             "options": {"queue": "data"},
         },
-        "sm-reconcile": {
-            "task": "src.scheduler.tasks.sm_reconcile_check",
-            "schedule": crontab(day_of_week=1, hour=16, minute=5),   # 批 62c：周一 SM 对账（批 79 起 shadow 已删）
-            "options": {"queue": "data"},
-        },
         # 批 109：per-symbol 缺口对账（周日 03:33 低峰）。**对账非拉取**（无游标/provider 配置）
-        # ⇒ 走 beat 独立条目，不进 sync_config（裁定 Q2；先例＝上面的 sm-reconcile）。
+        # ⇒ 走 beat 独立条目，不进 sync_config（裁定 Q2）。
         # 结果落 sync_gap；per-date 族的对账在同步收尾内联跑，不经此处。
         "data-gap-reconcile": {
             "task": "src.scheduler.tasks.data_gap_reconcile",
@@ -164,7 +159,7 @@ app.conf.update(
             "options": {"queue": "data"},
         },
         # 批 120：每日安全态势扫描（06:00 盘前低峰）。**非拉取不进 sync_config**（守批 109
-        # 裁定，先例=data-gap-reconcile/sm-reconcile）——六分区采集+基线 diff+AI 摘要，
+        # 裁定，先例=data-gap-reconcile）——六分区采集+基线 diff+AI 摘要，
         # 任务侧 soft_time_limit=600 覆盖全局 300s。
         "dep-audit": {
             "task": "src.scheduler.tasks.dep_audit",   # 依赖判定（04:00 → 05:00 库 → 06:00 扫描，各留 1h）

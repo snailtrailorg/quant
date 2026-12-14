@@ -184,7 +184,6 @@ from .routes.im_bots import router as im_bots_router  # /api/im-bots/*
 from .routes.mgmt import router as mgmt_router  # /api/data-sources + /api/trading-accounts（批 83a 拆表两族）/api/datasource rate-limits /api/tasks
 from .routes.proxies import router as proxies_router  # 批 102a：/api/proxies/*（池 + 绑定 + 探连通）
 from .routes.screen import router as screen_router  # 批 164b：/api/screen/*（presets CRUD+run+fields——标的筛选 v2）
-from .routes.quality import router as quality_router  # 批 62b：/api/quality 对账域
 from .routes.risk import router as risk_router  # /api/risk* /api/live-trading /api/reconcile /api/convertible
 from .routes.routing import router as routing_router  # 批 57 M2：/api/routing/*（策略+dry-run+审计）
 from .routes.security import router as security_router  # 批 120：/api/security/snapshot|history（须先于 stock——其 /api/security/{vt_symbol} 通配会吞两字面量）
@@ -192,11 +191,12 @@ from .routes.stock import router as stock_router  # /api/stock/* /api/kline /api
 from .routes.strategy import router as strategy_router  # /api/strategy* /api/factors* /api/live-task
 from .routes.sync import router as sync_router  # /api/sync/* /api/data-source-usage
 from .routes.system import router as system_router  # /healthz /readyz /metrics /api/help /api/system-config /api/smtp-providers 等
+from .routes.quality import router as quality_router  # V2-5：仅审计血缘（SM对账已删）
 from .routes.interfaces_api import router as interfaces_router  # 批189：md/td/ds 三实体
 from .routes.trading import router as trading_router  # /api/position /api/pnl /api/orders /api/account /api/dashboard
 
-app.include_router(quality_router)   # 批 62b：M7 对账
 app.include_router(system_router)
+app.include_router(quality_router)   # V2-5：仅审计血缘
 app.include_router(auth_router)
 app.include_router(screen_router)   # 批 164b
 app.include_router(strategy_router)

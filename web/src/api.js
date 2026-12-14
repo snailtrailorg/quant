@@ -52,9 +52,11 @@ export const resetMeCache = () => { _mePromise = null }
 
 export const getMe = () => api.get('/auth/me')
 
-export const getDataIntegrity = (freq, page = 1, size = 200) => api.get('/data-integrity', { params: { freq, page, size } })
-// 批205：扫描持久化 + 策略回补
-export const scanDataIntegrity = freq => api.post('/data-integrity/scan', null, { params: { freq } })
+// V2-5：按 sid 拆页签——sid 可选（省略=全freq读，兼容Dashboard）
+export const getDataIntegrity = (freq, page = 1, size = 200, sid) => api.get('/data-integrity', { params: { freq, page, size, ...(sid ? { sid } : {}) } })
+export const getCheckableSids = () => api.get('/data-integrity/checkable-sids')
+// 批205：扫描持久化 + 策略回补（V2-5：scan 必带 sid）
+export const scanDataIntegrity = (freq, sid) => api.post('/data-integrity/scan', null, { params: { freq, sid } })
 export const getIntegrityGaps = (symbol, freq) => api.get('/data-integrity/gaps', { params: { symbol, freq } })
 
 export const getDataSourceUsage = () => api.get('/data-source-usage')
@@ -362,8 +364,6 @@ export const sse = (() => {
 })()
 
 // 批 61 M6：账号切换会话（nominate/confirm/extend/abort=strategy_control；execute=trade——后端门）
-// 批 62c：SM 对账 + 审计血缘（批 79 起 shadow 行情对账已删；http→api 修批 62 存量未定义 bug）
-export const getSmReconcile = () => api.get('/api/quality/sm-reconcile')
 export const getLineage = (signalId) => api.get(`/api/quality/lineage/${signalId}`)
 
 // 批 120：安全态势（Observe 安全 Tab——快照默认今日；history 近 N 天趋势）

@@ -76,9 +76,9 @@ recompute_row(freq, symbol, ...) -> dict                # 返回值补sid字段�
 ```
 GET  /api/data-integrity/checkable-sids   # 新增，Depends(require_perm("read"))；返回[{sid,market_key,freq}] + __unclassified__伪页签；不返回中文name
 GET  /api/data-integrity?freq=&sid=&page=&size=   # sid可选，透传read_page/latest_scan_time；sid须checkable且freq匹配否则400；sid省略=全freq读(Dashboard)。stale：sid省略时取freq全量max scanned_at（全景视图可接受，单sid陈旧被掩盖属预期）
-POST /api/data-integrity/scan?freq=1D&sid=astock_daily  # sid必填(缺400)；symbols_for_sid→_compute_integrity(freq,sid)→填sid→replace_all；锁 integrity:scan:{freq}:{sid}；返回{status,...,warning:N}(N=本次sid=NULL行数)
+POST /api/data-integrity/scan?freq=1D&sid=astock_daily  # sid必填(缺400)；symbols_for_sid→_compute_integrity(freq,sid)→填sid→replace_all；锁 integrity:scan:{freq}:{sid}；返回{status,...,warning:N}(N=本次扫描新产生的sid=NULL行数；symbols_for_sid只从SM取→当前恒0=如实，未分类行仅来自0218存量回填)
 GET  /api/data-integrity/gaps?freq=&sid=&symbol=   # read_all(freq,sid)收窄
-_compute_integrity(freq, sid: str|None=None) -> dict   # 加sid：WHERE symbol=ANY(symbols_for_sid)；配套repair_suggestions/suspend_days随rows收窄；delist_map_bulk加密传categories=()；统计sid=NULL行数回传供warning
+_compute_integrity(freq, sid: str|None=None) -> dict   # 加sid：WHERE symbol=ANY(symbols_for_sid)；配套repair_suggestions/suspend_days随rows收窄；delist_map_bulk加密传categories=()；统计sid=NULL行数回传供warning(当前设计恒0)
 ```
 _validate_sid（sync.py:59）读 body 顶层 sid，前端 doRepair 必须传顶层 sid（放 target 内会 SYNC_SID_INVALID）。
 
@@ -96,13 +96,13 @@ DataIntegrity.vue: 删freq radio；页签列表=getCheckableSids()；每页签�
 - 守门：`pytest tests/test_route_auth_gate.py tests/test_no_sql_in_new_routes.py tests/test_layering.py -q` → 全绿
 - 全仓 `grep -rn "getSmReconcile\|sm_reconcile_check\|routes.quality\|data_platform.quality\|QualityCheck" server/src web/src` → 零命中（除允许的历史文档）；`grep "grp_quality\|validate_bar_quality"` **仍有命中**（防误删）；`grep -rn "'/data-integrity'\|\"/data-integrity\"" web/src` → 仅剩 API 路径（api.js:55/57/58），**无 `$router.push('/data-integrity')` 死链**
 - build：`cd web && npm run build` → 绿
-- 上产后 curl：GET checkable-sids 返回5+未分类、label=market_key；POST scan 缺sid→400；扫astock_daily后 cb_daily 行数不变；**扫描响应 warning=N 与 `SELECT count(*) FROM integrity_snapshot WHERE sid IS NULL` 实测一致**；sync/config 各sid完整度各异；Dashboard 1D 全景正常
+- 上产后 curl：GET checkable-sids 返回5+未分类、label=market_key；POST scan 缺sid→400；扫astock_daily后 cb_daily 行数不变；扫描响应 warning=0（当前设计：扫描 symbol 全来自 SM、无新增未登记行）；未分类页签为 0218 存量回填静态视图、其 scanned_at 冻结属预期；sync/config 各sid完整度各异；Dashboard 1D 全景正常
 - 上产前 EXPLAIN ANALYZE：`WHERE symbol=ANY(9587)` 实测是否走索引（退化则记录实情，不夸大性能）
-- 部署注：0218 迁移门（additive 加列但在管生产）用 `-e allow_contract=true` 显式放行，避免上产卡 contract 门（当前阶段无正式用户、不做两步走）
+- 部署注：0218 是纯 additive（ADD COLUMN + CREATE INDEX + UPDATE，无破坏性 DDL），migration_policy 判 rc=0、破坏性 DDL 门不命中——**正常 release 即可，不加 `allow_contract`**（该旗标须配 `contract_reason`，裸带反致 preflight fail；代码审 B P1 修）
 
 ## mock 方式
 - DB（**patch 目标修正 P1-2**）：`sid_for_symbol`(integrity_snapshot.py:145)、`get_expected_dates`(:309) 均是函数内 `from src.data_platform.db import get_conn`——patch `integrity_snapshot.get_conn` 拦不到，对拍会连真 DB。**统一 patch `src.data_platform.db.get_conn`**（或两处都覆盖）；MagicMock 提供 `execute().fetchone()` 返回 SM category。
-- 扫描：patch `src.web_api.routes.risk._compute_integrity` 返回固定 items；patch `symbols_for_sid` 返回 symbol 集；验 replace_all 的 DELETE 参数含 symbol=ANY；**验 scan 返回的 warning=N 等于本次 sid=NULL 行数**。
+- 扫描：patch `src.web_api.routes.risk._compute_integrity` 返回固定 items；patch `symbols_for_sid` 返回 symbol 集；验 replace_all 的 DELETE 参数含 symbol=ANY；验 scan 返回的 warning 等于本次扫描新产生的 sid=NULL 行数（当前设计恒 0）。
 - 幽灵行（**措辞校正 P2-7**）：MagicMock 不执行 DB 约束，不能断言"不撞 UNIQUE"——只能断言 DELETE 用 symbol=ANY（覆盖待插集）先于 INSERT、且 INSERT 行带 sid。真正的 UNIQUE 不冲突由 SQL 语义保证（按 symbol 删再插），上产前 scratch schema 真跑补登记场景实证。
 - auth：用 conftest 的 client + 无权限 token 打 checkable-sids，断言 403。
 - 不连真实 DB/Tushare/Valkey（EXPLAIN ANALYZE、幽灵行真跑属上产前真 DB 步骤，与 mock 分离）。

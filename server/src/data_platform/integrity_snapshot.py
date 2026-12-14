@@ -12,16 +12,23 @@ from src.data_platform.db import get_conn
 
 
 def replace_all(freq: str, rows: list[dict]) -> None:
-    """单事务整 freq 覆盖（调用方分批，本函数单批）——用于 POST /scan。"""
+    """V2-5：单事务按"待插 symbol 集"覆盖（用于 POST /scan?sid=）。
+
+    不按 sid 删——sid=NULL 未分类行永不属任何扫描目标，按 sid 删会使其滞留，
+    日后补登记进 SM 再扫就撞 UNIQUE(freq,symbol) 中止整批（审稿 P1）。
+    按 symbol 删既保留其他 sid 行、又不碰未分类行、兼容 category 迁移。
+    """
     with get_conn() as conn:
         with conn.cursor() as cur:
-            cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s", (freq,))
             if rows:
+                syms = [r["symbol"] for r in rows]
+                cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s AND symbol=ANY(%s)",
+                            (freq, syms))
                 cur.executemany(
                     "INSERT INTO integrity_snapshot "
-                    "(freq, symbol, local_count, first, last, expected, suspended_days, "
+                    "(freq, sid, symbol, local_count, first, last, expected, suspended_days, "
                     " pct, status, gap_segments, gap_days, suggested_strategy, scanned_at) "
-                    "VALUES (%(freq)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
+                    "VALUES (%(freq)s, %(sid)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
                     "%(expected)s, %(suspended_days)s, %(pct)s, %(status)s, "
                     "%(gap_segments)s, %(gap_days)s, %(suggested_strategy)s, %(scanned_at)s)",
                     rows)
@@ -34,12 +41,13 @@ def upsert_one(row: dict) -> None:
         with conn.cursor() as cur:
             cur.execute(
                 "INSERT INTO integrity_snapshot "
-                "(freq, symbol, local_count, first, last, expected, suspended_days, "
+                "(freq, sid, symbol, local_count, first, last, expected, suspended_days, "
                 " pct, status, gap_segments, gap_days, suggested_strategy, scanned_at) "
-                "VALUES (%(freq)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
+                "VALUES (%(freq)s, %(sid)s, %(symbol)s, %(local_count)s, %(first)s, %(last)s, "
                 "%(expected)s, %(suspended_days)s, %(pct)s, %(status)s, "
                 "%(gap_segments)s, %(gap_days)s, %(suggested_strategy)s, %(scanned_at)s) "
                 "ON CONFLICT (freq, symbol) DO UPDATE SET "
+                "sid=EXCLUDED.sid, "
                 "local_count=EXCLUDED.local_count, first=EXCLUDED.first, last=EXCLUDED.last, "
                 "expected=EXCLUDED.expected, suspended_days=EXCLUDED.suspended_days, "
                 "pct=EXCLUDED.pct, status=EXCLUDED.status, "
@@ -49,18 +57,25 @@ def upsert_one(row: dict) -> None:
         conn.commit()
 
 
-def read_all(freq: str) -> list[dict]:
-    """读快照全表（GET /data-integrity 用；空表=未扫描）。"""
+def read_all(freq: str, sid: str | None = None) -> list[dict]:
+    """读快照（GET /data-integrity、gaps、plan_repair 用；空表=未扫描）。
+    sid 可选收窄（V2-5）；sid=None 保持原语义。返回行带 sid 字段。"""
+    sql = (
+        "SELECT symbol, sid, local_count, first, last, expected, suspended_days, pct, status, "
+        "gap_segments, gap_days, suggested_strategy, scanned_at "
+        "FROM integrity_snapshot WHERE freq=%s")
+    args: tuple = (freq,)
+    if sid is not None:
+        sql += " AND sid=%s"
+        args = (freq, sid)
+    sql += " ORDER BY symbol"
     with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT symbol, local_count, first, last, expected, suspended_days, pct, status, "
-            "gap_segments, gap_days, suggested_strategy, scanned_at "
-            "FROM integrity_snapshot WHERE freq=%s ORDER BY symbol", (freq,)).fetchall()
-    return [{"symbol": r[0], "local_count": r[1], "first": str(r[2]) if r[2] else None,
-             "last": str(r[3]) if r[3] else None, "expected": r[4],
-             "suspended_days": r[5], "pct": float(r[6]), "status": r[7],
-             "gap_segments": r[8], "gap_days": r[9], "suggested_strategy": r[10],
-             "scanned_at": str(r[11]) if r[11] else None} for r in rows]
+        rows = conn.execute(sql, args).fetchall()
+    return [{"symbol": r[0], "sid": r[1], "local_count": r[2],
+             "first": str(r[3]) if r[3] else None, "last": str(r[4]) if r[4] else None,
+             "expected": r[5], "suspended_days": r[6], "pct": float(r[7]), "status": r[8],
+             "gap_segments": r[9], "gap_days": r[10], "suggested_strategy": r[11],
+             "scanned_at": str(r[12]) if r[12] else None} for r in rows]
 
 
 def _to_ymd(value) -> str | None:
@@ -77,11 +92,13 @@ def _to_ymd(value) -> str | None:
     return s if len(s) == 8 and s.isdigit() else None
 
 
-def plan_repair(freq: str, th=None, market_meta: dict | None = None) -> dict:
+def plan_repair(freq: str, th=None, market_meta: dict | None = None,
+                sid: str | None = None) -> dict:
     """从快照构造画像→策略选择器→执行计划（零重活：读快照 <0.1s，禁 _compute_integrity 全量）。
 
     重构 I7：market_meta 由层3 M2 构造注入（inception/source_earliest）——画像字段
     early_gap/in_source_range 从真源算而非硬编码 False，选择器判据 2/5 全可达。
+    V2-5：sid 给定时只读该数据集的快照行（与其 retention 边界一致，消除"全 freq 算单 sid 裁"错配）。
     th 由调用方（层3/4）传入（层1 不 import 层3 lazy_repair）。
     """
     from src.data_platform.gap_profile import RawGap, profile_gaps, select_repair_strategy
@@ -89,7 +106,7 @@ def plan_repair(freq: str, th=None, market_meta: dict | None = None) -> dict:
     from src.data_platform.sync_constraints import check_retention
     market_meta = market_meta or {}
     sid_for_retention = market_meta.get("_sid")
-    rows = read_all(freq)
+    rows = read_all(freq, sid=sid)
     floor = sync_floor()
     gaps: list[RawGap] = []
     policy_discarded = 0
@@ -156,28 +173,93 @@ def sid_for_symbol(symbol: str, fallback: str) -> str:
     return mapping.get(cat, fallback)
 
 
-def sid_for_integrity_row(symbol: str, freq: str) -> str | None:
-    """按 SM category + freq 真源判定完整性某行的 daily/minute sid（禁前端后缀猜）。
-
-    双盲审 P0：DataIntegrity 行级修复曾前端按后缀猜 sid，convertible/fund 全误投
-    astock_daily。这里统一按 category 归一，freq 决定 daily/分钟族，未登记=返回
-    None（fail-safe，不提交）。仅有明确映射才回 sid。
-    """
+def _sid_from_cat_freq(symbol: str, cat: str, freq: str) -> str | None:
+    """纯派生（不查 DB）：category + 后缀 + freq → sid。单行/批量共用唯一口径（防漂移）。"""
     if not symbol:
         return None
     crypto = symbol.endswith(".XBIN") or symbol.endswith(".XOKX")
+    daily_map = {"stock": "astock_daily", "convertible": "cb_daily",
+                 "listed_fund": "listed_fund_daily", "fund": "listed_fund_daily",
+                 "reits": "listed_fund_daily"}
     if freq == "1D":
         if symbol.endswith(".XBIN"):
             return "binance_perp_daily"
         if symbol.endswith(".XOKX"):
             return "okx_perp_daily"
-        return sid_for_symbol(symbol, "") or None
+        return daily_map.get(cat)
     if freq == "1min":
         return "binance_perp_1min" if symbol.endswith(".XBIN") else (
             "okx_perp_1min" if symbol.endswith(".XOKX") else "astock_minute")
     if freq == "5min":
         return "astock_minute_5min" if not crypto else None
     return None
+
+
+def sid_for_integrity_row(symbol: str, freq: str) -> str | None:
+    """按 SM category + freq 真源判定完整性某行的 daily/minute sid（禁前端后缀猜）。
+
+    双盲审 P0：DataIntegrity 行级修复曾前端按后缀猜 sid，convertible/fund 全误投
+    astock_daily。统一按 category 归一、freq 决定 daily/分钟族，未登记=None（fail-safe）。
+    """
+    if not symbol:
+        return None
+    # crypto 不依赖 SM（后缀即真源），避免无谓 DB 查询
+    if symbol.endswith(".XBIN") or symbol.endswith(".XOKX"):
+        return _sid_from_cat_freq(symbol, "", freq)
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        r = conn.execute("SELECT category FROM security_master WHERE vt_symbol=%s", (symbol,)).fetchone()
+    return _sid_from_cat_freq(symbol, r[0] if r else "", freq)
+
+
+def symbols_for_sid(sid: str, freq: str) -> list[str]:
+    """V2-5：sid→symbol 集合（D1 按 sid 扫描所需，sid_for_integrity_row 的反方向）。
+
+    层1：日历系 sid 从 security_master 按 category 查 vt_symbol（零 N+1，一次 ANY 查询）；
+    加密 sid 按后缀查。SM 未登记 symbol 不进任何 sid（归 __unclassified__，不扫）。
+    与 sid_for_integrity_row 双向对拍由单测钉死（category×后缀×freq 含 NULL）。
+    """
+    # symbol 集合统一从 SM 取（几千行，远快于 bar_1D 1800万行 LIKE 全表扫——审稿 P1）。
+    # 加密 sid：按 exchange 取（BTC.XBIN 的 exchange='XBIN'）；日历系：按 category。
+    exch_by_sid = {"binance_perp_daily": "XBIN", "okx_perp_daily": "XOKX",
+                   "binance_perp_1min": "XBIN", "okx_perp_1min": "XOKX"}
+    cat_by_sid = {
+        "astock_daily": "stock", "cb_daily": "convertible",
+        "listed_fund_daily": ("listed_fund", "fund", "reits"),
+        "astock_minute": "stock", "astock_minute_5min": "stock",
+    }
+    exch = exch_by_sid.get(sid)
+    with get_conn() as conn:
+        if exch:
+            return [r[0] for r in conn.execute(
+                "SELECT vt_symbol FROM security_master WHERE exchange = %s", (exch,)).fetchall()]
+        cats = cat_by_sid.get(sid)
+        if not cats:
+            return []
+        if isinstance(cats, str):
+            cats = (cats,)
+        return [r[0] for r in conn.execute(
+            "SELECT vt_symbol FROM security_master WHERE category = ANY(%s)",
+            (list(cats),)).fetchall()]
+
+
+def sid_for_integrity_rows(rows: list[dict]) -> list[dict]:
+    """V2-5：批量 symbol→sid 填行（扫描落库用，零 N+1）。
+
+    一次批量查 SM category（WHERE vt_symbol=ANY），复用 sid_for_symbol 映射口径；
+    加密按后缀；未登记→sid=None（存库不丢，warning 计数）。
+    """
+    if not rows:
+        return rows
+    syms = [r["symbol"] for r in rows]
+    with get_conn() as conn:
+        cats = {r[0]: r[1] for r in conn.execute(
+            "SELECT vt_symbol, category FROM security_master WHERE vt_symbol = ANY(%s)",
+            (syms,)).fetchall()}
+    freq = rows[0].get("freq", "1D")   # scan 批次同 freq（scan 端点单一 freq 调用）
+    for r in rows:
+        r["sid"] = _sid_from_cat_freq(r["symbol"], cats.get(r["symbol"], ""), freq)
+    return rows
 
 
 def recompute_row(freq: str, symbol: str, floor_date: str | None = None) -> dict | None:
@@ -225,38 +307,52 @@ def recompute_row(freq: str, symbol: str, floor_date: str | None = None) -> dict
             "gap_segments": len(segs), "gap_days": sum(1 for a, b in segs)}
 
 
-def read_page(freq: str, page: int = 1, size: int = 200) -> tuple[list[dict], dict]:
-    """分页读快照 + SQL 聚合 summary（读缓存快路径：不拉全表到 Python）。"""
+def _sid_filter(sid: str | None) -> tuple[str, tuple]:
+    """sid 过滤子句：None=不加；'__unclassified__'=sid IS NULL；否则 sid=%s。"""
+    if sid is None:
+        return "", ()
+    if sid == "__unclassified__":
+        return " AND sid IS NULL", ()
+    return " AND sid=%s", (sid,)
+
+
+def read_page(freq: str, page: int = 1, size: int = 200,
+              sid: str | None = None) -> tuple[list[dict], dict]:
+    """分页读快照 + SQL 聚合 summary。sid 可选收窄（V2-5）；sid=None 全 freq 兼容 Dashboard。"""
     page = max(1, int(page))
     size = min(1000, max(1, int(size)))
     off = (page - 1) * size
+    sf, sargs = _sid_filter(sid)
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT symbol, local_count, first, last, expected, suspended_days, pct, status, "
+            "SELECT symbol, sid, local_count, first, last, expected, suspended_days, pct, status, "
             "gap_segments, gap_days, suggested_strategy, scanned_at "
-            "FROM integrity_snapshot WHERE freq=%s ORDER BY symbol LIMIT %s OFFSET %s",
-            (freq, size, off)).fetchall()
+            "FROM integrity_snapshot WHERE freq=%s" + sf + " ORDER BY symbol LIMIT %s OFFSET %s",
+            (freq, *sargs, size, off)).fetchall()
         agg = conn.execute(
             "SELECT count(*), count(*) FILTER (WHERE status='complete'), "
             "count(*) FILTER (WHERE status='partial'), "
             "count(*) FILTER (WHERE status='missing'), "
-            "coalesce(sum(suspended_days),0) FROM integrity_snapshot WHERE freq=%s",
-            (freq,)).fetchone()
-    items = [{"symbol": r[0], "local_count": r[1], "first": str(r[2]) if r[2] else None,
-              "last": str(r[3]) if r[3] else None, "expected": r[4],
-              "suspended_days": r[5], "pct": float(r[6]), "status": r[7],
-              "gap_segments": r[8], "gap_days": r[9], "suggested_strategy": r[10],
-              "scanned_at": str(r[11]) if r[11] else None} for r in rows]
+            "coalesce(sum(suspended_days),0) FROM integrity_snapshot WHERE freq=%s" + sf,
+            (freq, *sargs)).fetchone()
+    items = [{"symbol": r[0], "sid": r[1], "local_count": r[2],
+              "first": str(r[3]) if r[3] else None, "last": str(r[4]) if r[4] else None,
+              "expected": r[5], "suspended_days": r[6], "pct": float(r[7]), "status": r[8],
+              "gap_segments": r[9], "gap_days": r[10], "suggested_strategy": r[11],
+              "scanned_at": str(r[12]) if r[12] else None} for r in rows]
     summary = {"total": agg[0] if agg else 0, "complete": agg[1] if agg else 0,
                "partial": agg[2] if agg else 0, "missing": agg[3] if agg else 0,
                "suspended_total": agg[4] if agg else 0}
     return items, summary
 
 
-def latest_scan_time(freq: str) -> str | None:
+def latest_scan_time(freq: str, sid: str | None = None) -> str | None:
+    """scanned_at：sid 可选；sid=None 取 freq 全量 max（Dashboard 全景）。"""
+    sf, sargs = _sid_filter(sid)
     with get_conn() as conn:
-        r = conn.execute("SELECT max(scanned_at) FROM integrity_snapshot WHERE freq=%s",
-                         (freq,)).fetchone()
+        r = conn.execute(
+            "SELECT max(scanned_at) FROM integrity_snapshot WHERE freq=%s" + sf,
+            (freq, *sargs)).fetchone()
     return str(r[0]) if r and r[0] else None
 
 
@@ -280,27 +376,33 @@ def get_open_gaps(symbol: str, sync_id: str | None = None) -> list[dict]:
 
 
 def aggregate_for_sync_ids(sync_ids_by_freq: dict[str, list[str]]) -> dict[str, dict]:
-    """按 freq 分组聚合（GET /sync/config 增 integrity 字段用，一次查询零 N+1）。
+    """V2-5：按 sid 聚合（GET /sync/config 的 integrity 字段用）。
 
-    入参 {freq: [sync_id,...]}，但快照表无 sync_id 列——freq 映射在层4 完成：
-    这里只按 freq 聚合，调用方把结果挂到每个 sync_id（同 freq 共享完整度）。
+    入参 {freq: [sid,...]}（兼容调用方的 SYNC_ID_TO_FREQ 反建），输出 {sid: integrity|None}——
+    快照表现在有 sid 列，每个数据集挂自己的完整度（修复"同 freq 共享一份"的 bug）。
+    一次查询零 N+1：按 freq 批量查后 Python 按 sid 分组（避免每 sid 一次 SQL）。
     """
-    out: dict[str, dict] = {}
-    for freq in sync_ids_by_freq:
-        with get_conn() as conn:
-            r = conn.execute(
-                "SELECT count(*), count(*) FILTER (WHERE status='complete'), "
+    out: dict[str, dict | None] = {}
+    with get_conn() as conn:
+        for freq, sids in sync_ids_by_freq.items():
+            if not sids:
+                continue
+            rows = conn.execute(
+                "SELECT sid, count(*), count(*) FILTER (WHERE status='complete'), "
                 "count(*) FILTER (WHERE status='partial'), "
                 "count(*) FILTER (WHERE status='missing'), "
                 "coalesce(sum(gap_segments),0), max(scanned_at), "
                 "coalesce(avg(pct),0) "
-                "FROM integrity_snapshot WHERE freq=%s", (freq,)).fetchone()
-        if not r or r[0] == 0:
-            out[freq] = None
-            continue
-        out[freq] = {"pct": round(float(r[6]), 2), "complete": r[1], "partial": r[2],
-                     "missing": r[3], "gap_segments": r[4],
-                     "scanned_at": str(r[5]) if r[5] else None}
+                "FROM integrity_snapshot WHERE freq=%s GROUP BY sid", (freq,)).fetchall()
+            by_sid = {r[0]: r for r in rows}
+            for sid in sids:
+                r = by_sid.get(sid)
+                if not r or r[1] == 0:
+                    out[sid] = None
+                else:
+                    out[sid] = {"pct": round(float(r[7]), 2), "complete": r[2], "partial": r[3],
+                                "missing": r[4], "gap_segments": r[5],
+                                "scanned_at": str(r[6]) if r[6] else None}
     return out
 
 
