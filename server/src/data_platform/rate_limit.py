@@ -22,9 +22,32 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from typing import Callable, Iterator
 from src.quant_common.redis_client import business_redis
+from .db import get_conn
 
 
 logger = logging.getLogger("rate_limit")
+
+
+class RateLimiterUnavailable(RuntimeError):
+    """per-api 限流闸 Valkey 故障且降级开关开启——fail-closed：跳过本次 API 拉取+告警，
+    绝不裸放行打爆上游配额。调用方须捕获并记入 failed_dates（游标不推进）。"""
+
+
+def _fail_closed_enabled() -> bool:
+    """降级开关：仅显式 'true' → fail-closed；缺失/false/0/off/no/读失败 → fail-open（灰度默认）。
+
+    内部自吞所有异常返回 False——绝不让 DB 异常替换掉 RateLimiterUnavailable，
+    否则裸调用点的 except 抓不到会崩函数（V2-4b 任务契约 P1-4）。
+    """
+    try:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT value FROM system_config WHERE key='rate_limit_fail_closed_enabled'"
+            ).fetchone()
+        val = str(row[0]).strip().lower() if row else ""
+        return val == "true"
+    except Exception:
+        return False
 
 
 # --- V2 配置边界常量（六铁律之⑥：上限真源强加；V2-1 仅定义，V2-2 接调用点）---
@@ -261,7 +284,7 @@ def provider_gate_interval(ds) -> float:
 
 
 def _pace(provider: str, acct, interval: float, api_name: str = "", *,
-          per_api: bool = False) -> None:
+          per_api: bool = False, fail_closed: bool = False) -> None:
     """provider 总闸 / per-api 闸（批 73 + 重构 I3）：跨 worker 的 Valkey SET NX PX 占位。
 
     - provider 总闸：key `rl:pace:{provider}:{acct}`，interval=params.pacer.min_interval≤30s
@@ -281,8 +304,15 @@ def _pace(provider: str, acct, interval: float, api_name: str = "", *,
             if _r().set(key, "1", nx=True, px=int(interval * 1000)):
                 return
             ttl = _r().pttl(key)
-        except Exception:
-            return   # fail-open
+        except Exception as e:
+            # V2-4b：per-api 闸 Valkey 故障，critical 路径 + 降级开关开启 → fail-closed。
+            # 开关读取在 _fail_closed_enabled 内部自吞异常，不会替换本异常。
+            if fail_closed and CRITICAL_FAIL_CLOSED and _fail_closed_enabled():
+                logger.error("per-api 限流闸 Valkey 故障（fail-closed）跳过本次调用 [%s/%s]: %s",
+                             provider, api_name, type(e).__name__)
+                raise RateLimiterUnavailable(
+                    f"限流闸不可用（critical）：{provider}/{api_name} {type(e).__name__}") from e
+            return   # fail-open（非 critical / 开关默认关）
         wait = (ttl / 1000.0) if (ttl and ttl > 0) else 0.01
         if time.monotonic() + wait > deadline:
             logger.warning("pacer 等待超限（30s）放行——interval=%.1f 过大或 Valkey TTL 异常 [%s]",
@@ -294,12 +324,15 @@ def _pace(provider: str, acct, interval: float, api_name: str = "", *,
 
 @contextmanager
 def rate_limit_context(ds, api_name: str,
-                       min_interval: float | None = None) -> Iterator[None]:
+                       min_interval: float | None = None, *,
+                       critical: bool = True) -> Iterator[None]:
     """声明式限流+熔断+pacer：with rate_limit_context(ds, "daily"): pull_daily(...)。
 
-    - 进：熔断检查（Open→raise CircuitOpenError）→ pacer 总闸（默认 0=关）→ per-api 间隔等待
+    - 进：熔断检查（Open→raise CircuitOpenError）→ pacer 总闸 → per-api 间隔等待
     - 出：正常返回记 record_success；异常穿透记 record_failure 后原样上抛
-    - 间隔从 ds.get_rate_limit(api_name) 三级取；min_interval 显式覆盖
+    - 间隔由 effective_interval 强加配置下限；min_interval 只能收紧
+    - **critical=True（默认，写路径）**：per-api 闸 Valkey 故障且降级开关开启 → 抛
+      RateLimiterUnavailable（调用方捕获记 failed_dates）；展示读显式 critical=False 保 fail-open。
     - 归因铁律（v2 #2）：context 只包 API 调用语句、DB 写一律在外——整函数包裹会让
       内层吞掉的 API 异常记成 success + DB 失败错打数据源熔断（2026-09-03 根治的反模式）
     """
@@ -321,7 +354,8 @@ def rate_limit_context(ds, api_name: str,
     # 强加配置下限——min_interval 只能收紧（变大），不能把全局闸抹除为 0。
     _pace(provider, acct, provider_gate_interval(ds), api_name)   # provider 总闸（配置默认，≤30s）
     interval = effective_interval(ds, api_name, min_interval)
-    _pace(provider, acct, interval, api_name, per_api=True)   # per-api 全局闸（跨 worker，I3）
+    _pace(provider, acct, interval, api_name, per_api=True,
+          fail_closed=critical)   # per-api 全局闸（跨 worker，I3）；critical 故障 fail-closed
     limiter.acquire(api_name, interval)                       # 进程内兜底同线程节奏
     try:
         yield

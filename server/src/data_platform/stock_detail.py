@@ -394,7 +394,7 @@ def _pull_chips(ts_code: str) -> dict | None:
     # 不传 trade_date：cyq_chips 盘后才有当日数，返回近 60 日——取最新日档位（2026-08-20 实测
     # 单标的 6000 行/99 档；盘中传当日恒空）
     _ds = _rate_ds()
-    with rate_limit_context(_ds, "cyq_chips"):
+    with rate_limit_context(_ds, "cyq_chips", critical=False):
         df = tushare_adapter.get_pro().cyq_chips(ts_code=ts_code)
         _ds.record_usage(api_calls=1, api_name="cyq_chips", provider="tushare")
     if df is None or df.empty:
@@ -412,10 +412,10 @@ def _pull_finance(ts_code: str) -> dict | None:
     from src.data_platform.rate_limit import rate_limit_context
     pro = tushare_adapter.get_pro()
     _ds = _rate_ds()
-    with rate_limit_context(_ds, "income"):
+    with rate_limit_context(_ds, "income", critical=False):
         inc_df = pro.income(ts_code=ts_code, report_type="1")
         _ds.record_usage(api_calls=1, api_name="income", provider="tushare")
-    with rate_limit_context(_ds, "fina_indicator"):
+    with rate_limit_context(_ds, "fina_indicator", critical=False):
         fina_df = pro.fina_indicator(ts_code=ts_code)
         _ds.record_usage(api_calls=1, api_name="fina_indicator", provider="tushare")
     def _s(v):

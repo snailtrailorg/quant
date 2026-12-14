@@ -14,6 +14,7 @@ test_batch171d_c），是防腐化断言：
 保留在 test_sync_cursor（三态）与 test_batch171d_c（派生收口/stray 键）。
 """
 import pytest
+from unittest.mock import MagicMock, patch
 
 from src.data_sync import engine
 
@@ -129,3 +130,71 @@ class TestStrayCapKeyIgnored:
                             "last_sync_ts": None, "last_status": "idle"},
                        backfill=True)
         assert cap.states == [], "回补不推游标"
+
+
+class TestRateLimiterUnavailableBubbles:
+    """V2-4b：RateLimiterUnavailable 冒泡到 sync() except → 游标写回旧值、不推进、告警。
+
+    证明 fail-closed 异常无需逐点 try/except——顶层集中处理即优雅降级（跳过+告警+下轮重试）。
+    """
+
+    class _FakeLock:
+        acquired = True
+        def __init__(self, sid): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+
+    def test_handler_raises_rate_limiter_unavailable_cursor_not_advanced(self):
+        from src.data_platform.rate_limit import RateLimiterUnavailable
+        sid = "rlfail_daily"
+        cfg = {"id": sid, "name": "x", "mode": "incremental", "enabled": True,
+               "last_sync_date": "20261201", "last_sync_ts": None, "last_status": "idle"}
+        states, alerts = [], []
+        def boom(*a, **k):
+            raise RateLimiterUnavailable("限流闸不可用")
+        with patch("src.data_sync.sync_lock.SyncLock", self._FakeLock), \
+             patch.object(engine, "_get_config", return_value=cfg), \
+             patch.object(engine, "_HANDLERS", {sid: MagicMock(side_effect=boom)}), \
+             patch.object(engine, "_VIA_KIND_IDS", frozenset()), \
+             patch.object(engine, "_mark_running"), \
+             patch.object(engine, "_update_sync_state",
+                          side_effect=lambda s, d, n, t: states.append((str(d), t))), \
+             patch.object(engine, "_log"), \
+             patch.object(engine, "_alert_generic"), \
+             patch.object(engine, "_alert_sync_failure",
+                          side_effect=lambda *a, **k: alerts.append(a)):
+            result = engine.sync(sid)
+        assert result["status"] == "error", result
+        # 游标写回旧值 20261201，不推进（fail-closed 下轮重试）；status=failed
+        assert states and states[-1][0] == "20261201" and states[-1][1] == "failed", states
+        assert alerts, "必须告警"
+
+
+class TestPerSymbolRateFailNotSwallowed:
+    """V2-4b：per-symbol 路径的 broad except 不得吞掉 RateLimiterUnavailable（成功假象+无告警）。"""
+
+    def test_fetch_and_save_reraises(self):
+        from unittest.mock import MagicMock
+        from src.data_platform.rate_limit import RateLimiterUnavailable
+        def boom(*a, **k):
+            raise RateLimiterUnavailable("down")
+        adapter = MagicMock()
+        adapter.provider = "tushare"
+        adapter.pull_daily.side_effect = boom
+        with patch.object(engine, "_get_rate_ds", return_value=MagicMock()), \
+             patch("src.data_platform.rate_limit.rate_limit_context", side_effect=boom):
+            with pytest.raises(RateLimiterUnavailable):
+                engine._fetch_and_save(adapter, "600000.SH", "20260101", "20260105", MagicMock())
+
+    def test_backfill_symbol_locked_reraises(self):
+        from unittest.mock import MagicMock
+        from src.data_platform.rate_limit import RateLimiterUnavailable
+        def boom(*a, **k):
+            raise RateLimiterUnavailable("down")
+        adapter = MagicMock()
+        adapter.provider = "tushare"
+        with patch("src.data_platform.rate_limit.rate_limit_context", side_effect=boom):
+            with pytest.raises(RateLimiterUnavailable):
+                engine._backfill_symbol_locked(
+                    "cb_daily", "110059.SH", "20260101", "20260105",
+                    adapter, "cb", "1D", "daily")

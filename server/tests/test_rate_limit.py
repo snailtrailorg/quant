@@ -375,7 +375,7 @@ class TestPileUp:
         from src.data_platform import rate_limit
         from src.data_platform.rate_limit import rate_limit_context
         paced = []
-        monkeypatch.setattr(rate_limit, "_pace", lambda p, a, i, n="", per_api=False: paced.append(i))
+        monkeypatch.setattr(rate_limit, "_pace", lambda p, a, i, n="", per_api=False, fail_closed=False: paced.append(i))
         monkeypatch.setattr(_StubDS, "get_rate_limit", lambda self, api: 0.0,
                             raising=False)   # limiter 间隔归零（不真睡）
         ds = _StubDS(interval=0.0)
@@ -410,3 +410,68 @@ class TestPileUp:
         _reset_rate_limit.hset(breaker_key("tushare", 1), mapping={"state": "open", "opened_at": 0})
         assert routing._breaker_open("tushare", 1) is True
         assert routing._breaker_open("tushare", 0) is False
+
+
+class TestFailClosed:
+    """V2-4b：per-api 闸 Valkey 故障 fail-closed（降级开关控制）+ 顶层冒泡语义。"""
+
+    @staticmethod
+    def _switch_conn(value):
+        """构造 get_conn 上下文，system_config 查询返回 value（None=缺失）。"""
+        import contextlib
+        from unittest.mock import MagicMock
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (value,) if value is not None else None
+        return lambda: contextlib.nullcontext(conn)
+
+    def test_pace_fail_closed_when_switch_on(self, monkeypatch):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import RateLimiterUnavailable, _pace
+        monkeypatch.setattr(rate_limit, "_r", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+        with patch.object(rate_limit, "get_conn", self._switch_conn("true")):
+            with pytest.raises(RateLimiterUnavailable):
+                _pace("tushare", 0, 1.0, "daily", per_api=True, fail_closed=True)
+
+    def test_pace_fail_open_when_switch_off_or_missing(self, monkeypatch):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import _pace
+        monkeypatch.setattr(rate_limit, "_r", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+        for val in ("false", "0", "off", "no", None):
+            with patch.object(rate_limit, "get_conn", self._switch_conn(val)):
+                _pace("tushare", 0, 1.0, "daily", per_api=True, fail_closed=True)  # 不抛
+
+    def test_pace_fail_open_when_not_critical(self, monkeypatch):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import _pace
+        monkeypatch.setattr(rate_limit, "_r", lambda: (_ for _ in ()).throw(ConnectionError("down")))
+        with patch.object(rate_limit, "get_conn", self._switch_conn("true")):
+            _pace("tushare", 0, 1.0, "cyq_chips", per_api=True, fail_closed=False)  # 不抛
+
+    def test_fail_closed_enabled_reads_switch(self):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import _fail_closed_enabled
+        for val, expect in (("true", True), ("TRUE", True), ("false", False),
+                            ("0", False), ("off", False), ("no", False), (None, False)):
+            with patch.object(rate_limit, "get_conn", self._switch_conn(val)):
+                assert _fail_closed_enabled() is expect, (val, expect)
+
+    def test_fail_closed_enabled_swallows_db_error(self):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import _fail_closed_enabled
+        def boom():
+            raise RuntimeError("db down")
+        with patch.object(rate_limit, "get_conn", boom):
+            assert _fail_closed_enabled() is False
+
+    def test_context_threads_fail_closed_to_per_api_pace(self, monkeypatch):
+        from src.data_platform import rate_limit
+        from src.data_platform.rate_limit import rate_limit_context
+        calls = []
+        def fake_pace(p, a, i, n="", per_api=False, fail_closed=False):
+            calls.append((per_api, fail_closed))
+        monkeypatch.setattr(rate_limit, "_pace", fake_pace)
+        monkeypatch.setattr(_StubDS, "get_rate_limit", lambda self, api: 0.0, raising=False)
+        with rate_limit_context(_StubDS(interval=0.0), "daily", critical=True):
+            pass
+        per_api_calls = [c for c in calls if c[0]]
+        assert per_api_calls and per_api_calls[-1][1] is True

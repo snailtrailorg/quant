@@ -756,8 +756,8 @@ class TestMigration0137Shape:
             mod = importlib.import_module(f"migrations.versions.{p.stem}")
             revs[mod.revision] = str(mod.down_revision)
         heads = set(revs) - set(revs.values())
-        # 0216（完整性扫描快照表）
-        assert heads == {"0216"}, f"head 不是唯一 0216：{sorted(heads)}"
+        # 0217（V2-4b 限流 fail-closed 降级开关 seed）；前序 0216（完整性扫描快照表）
+        assert heads == {"0217"}, f"head 不是唯一 0217：{sorted(heads)}"
 
     def test_expand_only_no_ddl(self):
         """expand-only：upgrade 零 DDL（阶段 4 破坏性门不拦；回滚只回代码）。"""

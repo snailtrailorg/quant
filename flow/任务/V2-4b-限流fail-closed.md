@@ -20,7 +20,7 @@
 ## 产出
 - 改 `server/src/data_platform/rate_limit.py`（RateLimiterUnavailable + _pace fail_closed + rate_limit_context critical + 降级开关读取）
 - 新增 `server/migrations/versions/0217_rate_limit_fail_closed_switch.py`（seed `('rate_limit_fail_closed_enabled','false')`）
-- 改 `server/src/data_sync/engine.py`（裸调用点补 try/except：捕获 RateLimiterUnavailable → 返回 failed_dates+log_status='error' 形态，见 §接口契约；不返回 "skipped"）
+- 改 `server/src/data_sync/engine.py`：**仅 2 处** broad except 前加 `except RateLimiterUnavailable: raise`（`_fetch_and_save`、`_backfill_symbol_locked`），放行 fail-closed 异常到 M2 顶层（否则被吞成 None/error dict→uptodate 成功假象+无告警）。顶层集中仍成立（不逐点补 31 处）；原稿"engine 零改动"经代码审 P1 纠正。
 - `server/src/data_platform/adapters/base.py`：写路径 fetch 默认 critical=True，**不改代码**（从产出移除，但 AST 守门覆盖）
 - 测试：改 `server/tests/test_rate_limit.py`、`test_v2_1_truth_source.py`；新增 AST 守门测试
 - 文档：V2 主方案 §8 + V2-4 方案本批重写为终态
@@ -54,15 +54,18 @@ def _fail_closed_enabled() -> bool:
 - **降级开关默认关**：迁移 seed false；灰度期 fail-open，运维置 true 才 fail-closed。
 - **CRITICAL_FAIL_CLOSED 常量**：保留，语义变为"开关开启后是否 fail-closed"（编译期缺省）。
 
-### 调用点分类（31 处，两审实证）
-- **critical=True（默认，不改）**：engine 24 处、adapters/base 2 处、tasks 1、pool_data 1 = 28 处。其中：
-  - **已有 try/except 兜底**（691 主循环、4259 `_trade_dates_in_range`（有 except:pass→本批补告警）、4723/4728 for 内）：异常被捕获；691 已记 failed_dates，其余确认异常记入返回（不静默吞）。
-  - **裸调用点**（以 AST 守门判定 With 是否为 Try 后代为准，参考行号 847/878/930/978/1025/1065/1089/1234/2795/3427/3485/3507/3536/3569/3830/3952/4321/4388/4551/4568）：补 try/except `RateLimiterUnavailable`。
-- **返回契约逐点写死（P0-2，禁"按原契约"含糊）**：裸点捕获后返回 `{"pulled":0,"saved":0,"start":end_date,"failed_dates":["限流闸不可用:Valkey故障"],"expected_days":0,"actual_days":0,"log_status":"error","last_success_date":None}`。**禁用 "skipped"**。`last_success_date:None` **必须带**（闭合复审硬伤）——engine.py:497 `"last_success_date" in r` 为 False 会走 :508 `_raw=end_date` → :607 把游标写成 today = 永久丢数；带 None 才命中 :498「全失败 fallback 不收口」分支，游标不推进+下轮重试。failed_dates 非空→status=error→告警触发。若返回 `{"status":"skipped"}` 则因缺 failed_dates 被判 success、游标照推（已实证因果链）。failed_dates 文案不含日期数字，被 :786/:1296 `f[:8].isdigit()` 过滤，不污染缺口计算（复审已核）。
-- **critical=False（显式 fail-open）**：stock_detail.py:397/415/418（展示读，拉取失败可降级显示）。
+### 调用点分类（31 处，两审实证）——顶层集中，仅 2 处放行
+- **critical=True（默认，不改）**：engine 24 处、adapters/base 2 处、tasks 1、pool_data 1 = 28 处——**全部不改动代码**。
+- **critical=False（显式 fail-open）**：stock_detail.py:397/415/418（展示读，拉取失败可降级显示）——本批唯一需改的调用点。
+- **RateLimiterUnavailable 冒泡即优雅降级**（代码审 P2 纠正路径表述，结果不变）：`RateLimiterUnavailable` 是 `Exception` 子类，从任何 `with rate_limit_context` 抛出后：
+  - **keyed/daily_batch/tier1 路径**（engine.py:691/3427/3830）：rate_limit_context 在**逐日 try 内**，异常被收进 `failed_dates` + `broken=True`，**不冒泡到 sync() 的 622 except**；游标不推进实际由 sync() 返回路径 `failed_dates && last_success_date=None → (fallback,0,"failed")`（engine.py:576-581）完成。补单测钉死 fail-closed 全失败时 last_success_date=None 的 fallback。
+  - **直接 handler 抛的路径**（如 route 外错误）：冒泡到 sync() 的 `except Exception`（engine.py:622）：游标写回旧值、status=failed、告警。
+  - **per-symbol M2 路径**（sync_symbol/backfill_symbol）：两处 broad except（`_fetch_and_save`、`_backfill_symbol_locked`）原会吞成 `None`/`{"status":"error"}` → 造成"uptodate 成功假象+无告警"（代码审 P1）。**本批加 `except RateLimiterUnavailable: raise`**（engine.py 仅此两处改动），放行到 M2 顶层 except（tasks.py:3233）记 error+可重试。补 2 个单测钉死不吞。
+  - 中间 try 路径（_pull_day→循环 try、_repull_symbol→3100 try）：异常记入 failed_dates/broken，自然降级。
+- **"engine 零改动"修正为"仅 2 处放行"**：顶层集中仍成立（不逐点补 31 处），但这两处 broad except 必须放行 fail-closed 异常，否则成功假象。
 
-### 策略说明（方案"顶层集中" vs 任务"逐点兜底"）
-方案 §1b-2 说"顶层集中处理，少数裸点局部"；本任务据两审实证：691 已顶层兜底，但 878/930/3952 等裸点若不局部补 try/except 会崩函数——故采用"已有顶层兜底的不动 + 裸点局部补兜底"，与方案精神一致（集中优先、局部补充），不逐点改造所有 31 处。
+### 策略说明（回归方案 §1b-2 原意）
+审稿 A §6 裁定原文："Y 才是正解，工作量被高估——engine.py 遍布 `except Exception` 已能兜住新异常，不必每点补 try/except；在少数顶层处理器集中分类。" 本稿据此采用**顶层集中**：只定义异常+在 rate_limit_context 抛，engine 31 处调用点中 29 处零改动。原稿"裸点补 try/except 返回标准 dict"是我误读裁定——那会引入 last_success_date/failed_dates 文案复杂度，且内部辅助函数（返回 tuple/df）根本不适用，是过度设计，已删除。审稿 P0-2 的"返回 skipped 致游标照推"针对"就地返回"前提；冒泡方案走顶层 except（游标写回旧值），不存在该问题。**end 变量/返回契约等逐点细节全部不需要**——本批 engine.py 仅 2 处 broad except 放行 fail-closed 异常（见 §调用点分类 per-symbol 条），其余零改动。
 
 ### 迁移 0217
 ```python
@@ -78,7 +81,8 @@ op.execute("INSERT INTO system_config (key, value, value_type, description, upda
 - `rate_limit_context(critical=True)` 把 fail_closed 透传给 per-api `_pace`（mock `_pace` 断言 kwargs）。
 - 降级开关单测：缺失/false/0/off/no → fail-open；仅 true → fail-closed；**DB 读异常 → 自吞返回 False**（P1-4，不替换为其他异常）。
 - seed 迁移：up 后 SELECT 该键 value='false'/value_type='bool'；down 后不存在。
-- **AST 守门稳定规则（P1-3，不硬编码行号）**：①遍历生产所有 `with rate_limit_context(`（排除 tests + rate_limit.py 的 docstring 行），stock_detail.py 3 处必须带 `critical=False`，其余必须无 critical 参数（默认 True）；②engine/base/tasks/pool_data 每个 critical 调用点的 `With` 必须是某 `Try` 后代，且其 handler 捕获 `RateLimiterUnavailable` 或 `Exception`（裸点不得遗漏）。
+- **AST 守门稳定规则（P1-3，不硬编码行号）**：遍历生产所有 `with rate_limit_context(`（排除 tests + rate_limit.py 的 docstring 行），stock_detail.py 3 处必须带 `critical=False`，其余（engine/base/tasks/pool_data 28 处）必须无 critical 参数（默认 True）。**engine 调用点不改 critical 参数**（仅 2 处 broad except 放行 fail-closed 异常；顶层集中：异常冒泡到 sync()/M2 的 except）。
+- **冒泡语义单测**（替代原"裸点返回标准 dict"）：mock sync() 的 handler 抛 `RateLimiterUnavailable`，断言 sync() 走 except 分支——`_update_sync_state` 写回**旧** last_sync_date（游标不推进）、status='failed'、`_alert_sync_failure` 被调用。证明冒泡即优雅降级，无需逐点改。
 - 测试兼容（P2-6）：全仓 grep `patch(...rate_limit_context` / `patch(..._pace` 清单，确认无精确 kwargs 断言被新参数破坏；test_rate_limit.py:378 严格 lambda mock `_pace` 加 fail_closed 参数；:364 用例描述核对（原措辞"fail-open 默认断言"实测无 assert，据实修正）；test_v2_1_truth_source.py 删 2 个 enforce_window 用例已随 a 批处理。
 - **灰度闭环（P1-2）**：上线默认 false（fail-open，零风险）→ 观察期（N 天无异常）→ **验收条件：运维置 true 后 SELECT 断言 value='true' + staging 一次开态 Valkey 故障注入证据链**——否则本批"全覆盖"不算完成（默认 false 永久关闭=安全目标零生效）。责任人/操作入口（system_config key）写入 runbook。
 - 全量 pytest 绿 + 守门 9/9（列明 9 项）。

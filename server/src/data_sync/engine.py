@@ -4316,10 +4316,12 @@ def _fetch_and_save(adapter, ts_code: str, start: str, end: str, save_fn,
     df 自身 adj_factor（pro_bar adj=None 时全 NULL），靠 backfill_adj_factor 回填正确因子。
     原 _adj_map_for_df（批 72 已随旧 handler 退役）取首日因子应用到多日全区间，是「首日因子污染多日」的错值源。
     """
-    from src.data_platform.rate_limit import rate_limit_context
+    from src.data_platform.rate_limit import rate_limit_context, RateLimiterUnavailable
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
             df = adapter.pull_daily(ts_code, start, end, kind=kind)
+    except RateLimiterUnavailable:
+        raise   # V2-4b：fail-closed 异常不得被吞成 None（否则 uptodate 成功假象+无告警）——冒泡到 M2 顶层
     except Exception:
         return None
     if df is None or df.empty:
@@ -4532,7 +4534,7 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
                 "range": [actual_first, actual_last], "overwritten": True}
 
     # 日线分支（原逻辑）
-    from src.data_platform.rate_limit import rate_limit_context
+    from src.data_platform.rate_limit import rate_limit_context, RateLimiterUnavailable
     from src.data_platform.schema import to_vt_symbol
     # V2 约束全路径（P1-3）：backfill_symbol 此前直接用用户 start 拉取，绕过了
     # _window_floors 四源地板——落在 retention 裁剪段的 start 会复活已裁数据。
@@ -4550,6 +4552,8 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
             df = adapter.pull_daily(ts_code, start, end, kind=kind)
+    except RateLimiterUnavailable:
+        raise   # V2-4b：fail-closed 异常不得被吞成 error dict（M2 计 done+1 报 success）——冒泡到顶层
     except Exception as e:
         return {"status": "error", "error": f"{type(e).__name__}: {str(e)[:120]}"}
 
