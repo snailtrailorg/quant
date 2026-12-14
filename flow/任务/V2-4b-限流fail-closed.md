@@ -58,7 +58,7 @@ def _fail_closed_enabled() -> bool:
 - **critical=True（默认，不改）**：engine 24 处、adapters/base 2 处、tasks 1、pool_data 1 = 28 处。其中：
   - **已有 try/except 兜底**（691 主循环、4259 `_trade_dates_in_range`（有 except:pass→本批补告警）、4723/4728 for 内）：异常被捕获；691 已记 failed_dates，其余确认异常记入返回（不静默吞）。
   - **裸调用点**（以 AST 守门判定 With 是否为 Try 后代为准，参考行号 847/878/930/978/1025/1065/1089/1234/2795/3427/3485/3507/3536/3569/3830/3952/4321/4388/4551/4568）：补 try/except `RateLimiterUnavailable`。
-- **返回契约逐点写死（P0-2，禁"按原契约"含糊）**：裸点捕获后返回 `{"pulled":0,"saved":0,"start":end_date,"failed_dates":["限流闸不可用:Valkey故障"],"expected_days":0,"actual_days":0,"log_status":"error"}`。**禁用 "skipped"**——sync() 读 failed_dates/log_status（engine.py:479/483），failed_dates 非空→status=error→告警触发+游标不推进；若返回 `{"status":"skipped"}` 会因缺 failed_dates 被判 success、游标照推=永久丢数（已实证因果链）。
+- **返回契约逐点写死（P0-2，禁"按原契约"含糊）**：裸点捕获后返回 `{"pulled":0,"saved":0,"start":end_date,"failed_dates":["限流闸不可用:Valkey故障"],"expected_days":0,"actual_days":0,"log_status":"error","last_success_date":None}`。**禁用 "skipped"**。`last_success_date:None` **必须带**（闭合复审硬伤）——engine.py:497 `"last_success_date" in r` 为 False 会走 :508 `_raw=end_date` → :607 把游标写成 today = 永久丢数；带 None 才命中 :498「全失败 fallback 不收口」分支，游标不推进+下轮重试。failed_dates 非空→status=error→告警触发。若返回 `{"status":"skipped"}` 则因缺 failed_dates 被判 success、游标照推（已实证因果链）。failed_dates 文案不含日期数字，被 :786/:1296 `f[:8].isdigit()` 过滤，不污染缺口计算（复审已核）。
 - **critical=False（显式 fail-open）**：stock_detail.py:397/415/418（展示读，拉取失败可降级显示）。
 
 ### 策略说明（方案"顶层集中" vs 任务"逐点兜底"）
@@ -66,7 +66,7 @@ def _fail_closed_enabled() -> bool:
 
 ### 迁移 0217
 ```python
-op.execute("INSERT INTO system_config (key, value, description) VALUES "
+op.execute("INSERT INTO system_config (key, value, value_type, description, updated_by) VALUES "
            "('rate_limit_fail_closed_enabled', 'false', 'bool', '限流闸Valkey故障fail-closed开关；默认false=fail-open灰度', 'migration') "
            "ON CONFLICT (key) DO NOTHING")
 ```
