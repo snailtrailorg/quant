@@ -1,7 +1,7 @@
 # V2-2 · Breaking 契约 + 前端 + 文档（同一 release 原子 flip）
 
 > 立项 2026-12-14（用户"继续"进入 V2-2 实施）。来源＝`flow/方案/数据同步统一作业契约V2-设计层重构-20261213.md`（已定稿，V2-1 `b2f8e6f` 已上产真源层）。
-> 关联前置：V2-1 五真源已上产（`repair_policy.can_auto` / `job_lifecycle` 代次态 / `sync_constraints.effective_window`+`retain_ceiling` / `rate_limit.effective_interval` / `write_fence`）——本批把它们接上调用点。
+> 关联前置：V2-1 六真源已上产（`repair_policy.can_auto` / `job_lifecycle` 代次态 / `sync_constraints.effective_window`+`retain_ceiling` / `rate_limit.effective_interval`+`provider_gate_interval` / `write_fence` / 配置边界常量）——本批把它们接上调用点。
 > **本批是行为切换点**：server+web+docs 必须在**同一个 release** 原子 flip（A06 block B，flip-server+flip-web 双链），禁止拆成"后端先发/前端后发"（中间态前端发 temporal、后端收 action 会全站瘫痪）。
 > 本稿已经两名独立审稿（A 不通过 3P0 / B 有条件通过 1P0）逐条仲裁修订，P0/P1 全部闭合（见 §修订记录）。
 
@@ -47,7 +47,7 @@
 
 **文档（同批重写为终态，逐份先 grep 旧措辞、无旧契约的段落不重写防两真源）**
 - `docs/architecture/接口契约.md`（三档同步 HTTP 段 :458 含旧契约，确需重写）。
-- D28 / manual：现状 grep `temporal|decision|increment|history` 零命中——**不要照抄方案 §10 重写**，改由实现时 grep 确认，只重写真正含旧契约的段落。
+- D28 / manual：现状 grep 同步契约措辞基本零命中（manual 的 `needs_history`/`history` 命中属策略 API 语义、非同步契约）——**不要照抄方案 §10 整篇重写**，改由实现时逐段 grep 甄别，只重写真正含旧同步契约（temporal/decision）的段落，防引入两真源。
 
 **测试**：新增 `server/tests/test_v2_2_contract.py`；必改旧测试（据全仓 grep 实证）：`test_batch_r1_sync_gates.py:48-83`（直调 `_validate({...temporal...})`，必挂）、`test_review_fixes_sync.py`（直调 `_validate`）、`test_pool_data_collected.py:117`（断言 repair_sync_task.run，补 gen）；删 `test_batch171d_b.py`（契约符号零命中，不属必改）。
 
