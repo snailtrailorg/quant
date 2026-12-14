@@ -74,84 +74,26 @@ def check_retention(sid: str, start_ymd: str | None) -> RetentionResult:
     return RetentionResult(True, cutoff, start_ymd, "在裁剪窗外")
 
 
-# --- V2 约束单源（六铁律之④：effective_window 全路径过闸；V2-1 仅提供纯函数，零调用点）---
-
-@dataclass(frozen=True)
-class Window:
-    start_ok: bool
-    effective_start: str        # YYYYMMDD；拒绝时=有效地板 lo，放行时=start_ymd
-    reason: str
+# --- V2-4 约束收口：提交闸 check_retention（本节上方）/ 清道夫 ceiling 真源（下方）---
+# 执行闸 _window_floors 在 engine.py（层3）：四源 max+排除段登记，不读 retention_days。
+# 两闸维度正交、各管一段——V2-2 的 enforce_window/effective_window 空壳已删（生产零调用）。
 
 
-def _ymd(value) -> str | None:
-    """任意日期形态归一成 YYYYMMDD；坏值/空返回 None（fail-open 安全侧）。"""
-    if value is None or value == "":
-        return None
-    if hasattr(value, "strftime"):
-        return value.strftime("%Y%m%d")
-    s = str(value)[:10].replace("-", "").replace("/", "")
-    return s if len(s) == 8 and s.isdigit() else None
-
-
-def _max_ymd(*values: str | None) -> str | None:
-    """取最晚的 YYYYMMDD（None 项忽略；全 None → None）。"""
-    valid = [v for v in values if v]
-    return max(valid) if valid else None
-
-
-def effective_window(sid: str, *, inception: str | None = None) -> tuple[str | None, str | None]:
-    """返回 (floor_ymd, retention_ceiling_ymd)，均为 YYYYMMDD 或 None。算法逐项钉死：
-
-      floor_ymd = max(inception, retention(日期型), 全局floor) 的最晚者（None 忽略；全 None→None）。
-        inception    = 标的上市日——**标的级属性，由调用方按 symbol 注入**（sid 是 dataset id，
-                       与 security_master.vt_symbol 键空间不重叠，不能拿 sid 查表——历史 bug）。
-        retention    = sync_config.retention（日期型固定地板，engine.py:1448 消费，
-                       例 binance_perp_hourly=2026-09-29；不能丢，否则复活已裁段）
-        全局floor     = system_config.sync_floor_default
-        source_earliest 不在此读（adapter 能力），由 enforce_window 入参注入。
-      retention_ceiling_ymd = sync_config.retention_days=N>0 时 = today−N 天（滚动保留窗起点，
-        早于此即已裁）；N 空/0 → None（该档永不裁）。
-
-    与 engine.py:1448-1456 的四源 max 对齐（inception/retention/source_earliest/floor_default），
-    其中 source_earliest 标的级，注入 enforce_window。坏值 fail-open 为 None。
-    """
-    floor_ymd: str | None = None
-    ceiling_ymd: str | None = None
+def retention_ceiling_for(sid: str) -> str | None:
+    """滚动保留窗起点（清道夫用）：sync_config.retention_days=N>0 → today−N（YYYYMMDD）；
+    N 空/0 → None（该档永不裁）。纯读配置，坏值 fail-open 为 None。"""
     try:
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT value FROM system_config WHERE key='sync_floor_default'").fetchone()
-            global_floor = _ymd(row[0]) if row else None
-            row = conn.execute(
-                "SELECT retention, retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
-            retention = _ymd(row[0]) if row else None
-            rd = row[1] if row else None
-        floor_ymd = _max_ymd(_ymd(inception), retention, global_floor)
+                "SELECT retention_days FROM sync_config WHERE id=%s", (sid,)).fetchone()
+        rd = row[0] if row else None
         if rd:
-            try:
-                ceiling_ymd = (_d.today() - _td(days=int(rd))).strftime("%Y%m%d")
-            except (ValueError, TypeError):
-                ceiling_ymd = None
+            return (_d.today() - _td(days=int(rd))).strftime("%Y%m%d")
+    except (ValueError, TypeError):
+        pass
     except Exception:  # noqa: BLE001 — 读配置失败 fail-open，留日志由上层告警
         pass
-    return floor_ymd, ceiling_ymd
-
-
-def enforce_window(sid: str, start_ymd: str, end_ymd: str | None = None,
-                   *, source_earliest: str | None = None,
-                   inception: str | None = None) -> Window:
-    """lo = max(有效 floor_ymd, retention_ceiling_ymd, source_earliest) 的最晚者。
-    start < lo ⇒ start_ok=False + policy_discard 理由 + effective_start=lo；否则放行。
-    与 check_retention 并存（V2-1 不替换调用点，V2-2 才全路径接线）。
-    """
-    floor_ymd, ceiling_ymd = effective_window(sid, inception=inception)
-    lo = _max_ymd(floor_ymd, ceiling_ymd, _ymd(source_earliest))
-    start = _ymd(start_ymd) or ""
-    if lo and start and start < lo:
-        return Window(False, lo,
-                      f"policy_discard: 回补起点 {start_ymd} 早于有效地板 {lo}"
-                      "（inception/retention/source_earliest/floor），拒绝复活已裁数据")
-    return Window(True, start, "在有效窗口内")
+    return None
 
 
 def retain_ceiling(sids: list[str]) -> str | None:
@@ -165,7 +107,7 @@ def retain_ceiling(sids: list[str]) -> str | None:
 
     纯函数，不读表；V2-2 接清道夫调用点。
     """
-    ceilings = [effective_window(sid)[1] for sid in sids]
+    ceilings = [retention_ceiling_for(sid) for sid in sids]
     if not ceilings or any(c is None for c in ceilings):
         return None   # 永不裁档在组内 → 整组不裁（fail-safe）
     return min(ceilings)

@@ -1437,9 +1437,11 @@ def _window_floors(adapter, kind: str, cfg: dict, *, sym: str | None = None,
 
     排除段登记（设计 §5.3「**封顶不得静默**」，只在该段非空时登记）：
     - `unreachable` ＝ `[inception, source_earliest)`：**存在**但批量源不可达（源界绑定）；
-    - `policy_discard` ＝ `[max(inception, source_earliest), retention)`：我们**主动不保留**（带理由）。
-      ⚠️ 判据用**已知下界**（`max(inception, source_earliest)`）而非仅 `inception`——否则
-      inception 未知的源（裁定 F）在 `retention` 截窗时**永不登记**（步骤 4 盲审必修-2）。
+    - `policy_discard` ＝ `[lo_known, floor)`：`lo_known`=已知下界 max(inception, source_earliest)，
+      `floor`=四源 max（inception/日期型retention/source_earliest/全局floor）——这段我们**主动不保留**（带理由）。
+      ⚠️ 判据用**已知下界**而非仅 inception——否则 inception 未知的源（裁定 F）在 retention
+      截窗时永不登记（步骤 4 盲审必修-2）；胜出地板可能是日期型 retention 或全局 floor，
+      reason 注明来源。
     ⚠️ 本批只**登记 + 日志**（进 handler 返回体 `excluded`）；落表 `sync_gap` ＝ 批 109。
     """
     if inception is _UNSET:

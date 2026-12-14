@@ -72,68 +72,42 @@ class TestJobLifecycleV2:
 
 
 class TestWindowConstraints:
-    """约束单源：effective_window / enforce_window / retain_ceiling（min 最早 cutoff）。"""
+    """V2-4 约束收口：retention_ceiling_for（清道夫 ceiling 真源）+ retain_ceiling（min 最早 cutoff）。"""
 
-    def test_effective_window_fallback(self):
-        from src.data_platform.sync_constraints import effective_window
+    def test_retention_ceiling_fallback(self):
+        from src.data_platform.sync_constraints import retention_ceiling_for
         conn = MagicMock()
         conn.execute.return_value.fetchone.return_value = None   # 无配置
         cm = contextlib.nullcontext(conn)
         with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
-            assert effective_window("nope") == (None, None)
+            assert retention_ceiling_for("nope") is None
 
-    def test_effective_window_extracts_real_rows(self):
-        """三条查询+_ymd+max+ceiling 真跑（B-P2）：inception 注入、retention 日期型进 floor、
-        retention_days 进 ceiling；列/键写错会由本测试暴露（不再被 try/except 静默吞）。"""
-        from src.data_platform.sync_constraints import effective_window
-        from datetime import date
+    def test_retention_ceiling_extracts_real_rows(self):
+        """单查询 retention_days → today−N（YYYYMMDD）；列名写错由本测试暴露。"""
+        from src.data_platform.sync_constraints import retention_ceiling_for
         conn = MagicMock()
-        # execute 顺序：① system_config.floor ② sync_config.retention/retention_days
-        rows = [
-            MagicMock(fetchone=MagicMock(return_value=("2020-01-01",))),   # 全局 floor
-            MagicMock(fetchone=MagicMock(return_value=(date(2019, 1, 1), 30))),  # retention + days
-        ]
-        conn.execute.side_effect = rows
+        conn.execute.return_value.fetchone.return_value = (30,)   # retention_days=30
         cm = contextlib.nullcontext(conn)
         with patch("src.data_platform.sync_constraints.get_conn", lambda: cm):
-            floor, ceiling = effective_window("sid", inception="20150101")
-        # floor = max(inception 20150101, retention 20190101, floor 20200101) = 20200101
-        assert floor == "20200101"
-        assert ceiling is not None and ceiling.startswith("20")  # today-30
-        # 确认第二条查询读的是 retention, retention_days 两列
-        assert "retention_days" in conn.execute.call_args_list[1].args[0]
-        assert "retention" in conn.execute.call_args_list[1].args[0]
-
-    def test_enforce_window_policy_discard(self):
-        from src.data_platform.sync_constraints import enforce_window
-        with patch("src.data_platform.sync_constraints.effective_window",
-                   return_value=("20260101", "20260301")):
-            r = enforce_window("sid", "20250101")
-        assert r.start_ok is False
-        assert r.effective_start == "20260301"   # lo = max(floor, ceiling, source)=ceiling
-        assert "policy_discard" in r.reason       # 精确 token，不放水
-
-    def test_enforce_window_ok(self):
-        from src.data_platform.sync_constraints import enforce_window
-        with patch("src.data_platform.sync_constraints.effective_window",
-                   return_value=("20260101", "20260301")):
-            r = enforce_window("sid", "20260601")
-        assert r.start_ok is True and r.effective_start == "20260601"
+            ceiling = retention_ceiling_for("sid")
+        assert ceiling is not None and ceiling.startswith("20")   # today-30
+        q = conn.execute.call_args.args[0]
+        assert "retention_days" in q and "retention," not in q    # 只查 retention_days，不查日期型 retention
 
     def test_retain_ceiling_min(self):
         """最长保留者 cutoff 更早 → 取 min，A 已补数据不被 B 清道夫删。"""
         from src.data_platform.sync_constraints import retain_ceiling
         ceilings = {"A": "20251213", "B": "20261113"}
-        with patch("src.data_platform.sync_constraints.effective_window",
-                   side_effect=lambda sid: (None, ceilings[sid])):
+        with patch("src.data_platform.sync_constraints.retention_ceiling_for",
+                   side_effect=lambda sid: ceilings[sid]):
             assert retain_ceiling(["A", "B"]) == "20251213"   # min，不是 max
 
     def test_retain_ceiling_none_group_fail_safe(self):
         """任一 sid 永不裁(retention_days=NULL) → 整组 None（不裁），杜绝误删永不裁档。"""
         from src.data_platform.sync_constraints import retain_ceiling
         ceilings = {"A": "20251213", "B": "20261113", "C": None}
-        with patch("src.data_platform.sync_constraints.effective_window",
-                   side_effect=lambda sid, **kw: (None, ceilings[sid])):
+        with patch("src.data_platform.sync_constraints.retention_ceiling_for",
+                   side_effect=lambda sid: ceilings[sid]):
             assert retain_ceiling(["A", "B"]) == "20251213"
             assert retain_ceiling(["A", "C"]) is None   # C 永不裁 → 整组不裁
             assert retain_ceiling(["C"]) is None
