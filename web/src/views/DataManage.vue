@@ -251,7 +251,7 @@ import { useRouter } from 'vue-router'
 import api, { meOnce, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
 import RepairDialog from '../components/RepairDialog.vue'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
 const router = useRouter()
 const configs = ref([])
@@ -261,7 +261,10 @@ const activeProvider = ref('tushare')
 const providerTabs = computed(() => {
   const present = [...new Set(configs.value.map(c => c.provider || 'tushare'))]
   const ordered = _PROVIDER_ORDER.filter(p => present.includes(p)).concat(present.filter(p => !_PROVIDER_ORDER.includes(p)))
-  return ordered.map(p => ({ key: p, i18nKey: 'dataManage.src_' + p, badge: String(configs.value.filter(c => (c.provider || 'tushare') === p).length) }))
+  // provider 页签 label 走 interfaces.provider.* 真源（中文名），缺失回退技术名（t(技术名) 回显自身）——
+  // 与 InterfacesCard.providerLabel 同模式。src_* 旧键的值是 provider 原文，翻译结果等于没翻译。
+  return ordered.map(p => ({ key: p, i18nKey: te('interfaces.provider.' + p) ? 'interfaces.provider.' + p : p,
+                             badge: String(configs.value.filter(c => (c.provider || 'tushare') === p).length) }))
 })
 const configsByProvider = p => configs.value.filter(c => (c.provider || 'tushare') === p)
 // 批166：日志按源拆分（log.sync_id → config.id → provider；未知 id 归「其他」不丢行）
