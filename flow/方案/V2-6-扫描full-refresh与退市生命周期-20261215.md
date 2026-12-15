@@ -1,115 +1,125 @@
 # V2-6 扫描 full refresh + 退市标的生命周期管理（设计层方案）
 
-> 状态：待双盲审。立项 2026-12-15（用户裁定）。来源＝V2-5 上产后未分类页签实证（5 退市股 + 158008.OF 孤例）。
-> 约束：用户裁定①"'删 bar 后清快照'糟糕透顶，应在每次扫描前清除对应类别快照保持最新"；②"退市选方案二：增加退市标记+退市时间，正常维护，退市后不算缺口，退市前缺口照常扫描回补"；③"先清 158008.OF 再立项"（清理并入本批迁移）；④延续 V2 全批纪律：不破坏注册机制/分层、不糊弄、全面性。
+> 状态：待定稿（双盲审修订中）。立项 2026-12-15。来源＝V2-5 上产后未分类页签实证。
+> 裁定脉络：①用户"'删 bar 后清快照'糟糕透顶，扫描前清对应类别快照保持最新"（full refresh）；②用户"退市选方案二：补退市标记+时间，正常维护，退市后不算缺口，退市前照常回补"；③用户"先清 158008.OF"（并入本批迁移）；④用户 UI 三点（2026-12-15）：页签多语种、扫描按钮移到页签栏右侧圆形图标、删界面废话；⑤用户"按 sid 扫描"决策回顾——性能理由已被证伪（实测 25s vs 全表 18s+），但**隔离+full refresh 价值独立成立**，维持按 sid。
+> 纪律：不破坏注册/分层、不糊弄、全面性。
 
 ## 1. 问题与目标
 
 ### 1.1 现状事实（两份勘查 + 主会话实测，带证据）
+- **未分类页签**：prod 实测 6 条＝5 退市股（000004/002808/002898/300029/920305，bar 停在退市前、pct=100%）+ 158008.OF（旧代码格式孤例，bar 已删但快照滞留）。dev 库 sid=NULL 278 条（2026-12-11 旧回填未重扫的生产前态，与 prod 6 条是环境/时间点差异，不可混用）。
+- **退市股无入口**：`pull_stock_basic_raw` 硬编码 `list_status="L"`（tushare_adapter.py:392），astock_list/static_symbols 只拉在市股（engine.py:848/1014）。实测 `pro.stock_basic('D')` 返 347 只含全部 5 只 + delist_date、ts_code `.SZ/.SH/.BJ`。
+- **SM 已具备退市能力**：`_sync_astock_list` 已传 delist_date 给 `_sm_upsert`（engine.py:866），`SMClient.upsert_rows` 13 列第 12 列=delist_date（security_master.py:181）、`delist_date=EXCLUDED` 恒覆盖（:220，"退市事实只进不退":185）。SM 侧基本无需改（除 P2 加固）。
+- **退市截断现成但不触发**：`delist_map_bulk`（integrity.py:128）读 SM `category IN(...) AND delist_date IS NOT NULL`；`_compute_integrity` 用 `min(last,delist_date)` 截断（risk.py:992）。实测 5 只 delist_date=bar last+1 交易日>last → 截断不触发、pct=100%（靠"无退市后 bar"而非截断）。
+- **快照滞留**：V2-5 replace_all 按 symbol 集删（integrity_snapshot.py:25），删 bar 的 symbol 不在任何 sid 的 symbol 来源→永不重扫命中→快照行永久滞留（实测删 158008.OF bar+重扫后快照仍在）。
+- **回补链无退市拦截**：plan_repair（integrity_snapshot.py:115-136）/repair_sync_task（tasks.py:3142-3179）无 delist 过滤；`backfill_symbol` 对拉空返回 status="empty" 不删旧（engine.py:4560-4561 实证）——退市前缺口照常回补、拉空不破坏，符合方案二。
 
-- **未分类页签 6 条**：5 只已退市股（000004/002808/002898/300029/920305，bar 停在退市前、pct=100%）+ 158008.OF（旧代码格式孤例，已删 bar 但快照滞留）。均不在 SM（API "未上市或未回填"）→ V2-5 sid 派生失败归 `__unclassified__`。
-- **退市股无入口**：`pull_stock_basic_raw` 硬编码 `list_status="L"`（tushare_adapter.py:392），`astock_list`/`static_symbols` 只拉在市股（engine.py:848/1014）——退市股永不进 asset_static_info/SM。实测 `pro.stock_basic(list_status='D')` 一次返 347 只、含全部 5 只、delist_date 可用、ts_code 格式 .SZ/.SH/.BJ。
-- **SM 已具备退市能力**：`_sync_astock_list` 已把 delist_date 传 `_sm_upsert`（engine.py:866），`SMClient.upsert_rows` 13 列第 12 列=delist_date、`delist_date=EXCLUDED.delist_date` 恒覆盖（security_master.py:181/220，":185 退市事实只进不退"）。**SM 侧无需改**。
-- **退市截断口径现成**：`delist_map_bulk`（integrity.py:128）读 SM `category IN (stock,listed_fund,convertible) AND delist_date IS NOT NULL`；`_compute_integrity` 用 `min(last, delist_date)` 截断（risk.py:991）。**实测关键**：5 只的 delist_date = bar last + 1 交易日 > last → `min(last,delist_date)=last`，截断不触发、expected=[first,last] 与 local 对齐 → pct=100%。即退市后本就无 bar、自然无缺口，截断逻辑对它们不生效但无害。
-- **回补链无退市拦截**：plan_repair 跳过条件仅 pct≥100/floor/retention/in_source_range（integrity_snapshot.py:115-136），无 delist 过滤；repair_sync_task 逐标的 `sync_symbol`/`backfill_symbol` 也无退市拦截（tasks.py:3142-3179）。退市前若有缺口，照常回补——符合用户方案二诉求。
+### 1.2 目标
+1. 扫描 full refresh：扫描前 truncate 目标 sid + 清 symbol 漂移旧行，同事务原子提交，根治"在册 symbol 删 bar 后快照滞留"+防补登记撞 UNIQUE。
+2. 退市股补登记进 SM（只写 SM 不写 asset_static_info，只补本地有 bar 的），归入 astock_daily，退市后无 bar 自然无缺口，退市前缺口照常回补。
+3. 158008.OF 孤例清理并入迁移 0219。
+4. UI 三点：页签多语种验证、扫描按钮移到页签栏右侧（IconBtn 圆形统一风格）、删界面废话。
+5. 不破坏注册/分层、不糊弄、全面性。
 
-### 1.2 快照滞留机制缺口（V2-5 引入，本批根治）
+## 2. 核心架构决策
 
-- V2-5 `replace_all` 按"本次扫到的 symbol 集"删（integrity_snapshot.py:25 `DELETE WHERE freq=? AND symbol=ANY`）。删除 bar 的 symbol 不在任何 sid 的 symbol 来源里 → 永不重扫命中 → 快照行永久滞留（实测：删 158008.OF 的 59 根 bar + 重扫 listed_fund_daily 后，快照行仍在、未分类页签仍显示）。
-- 用户裁定：改为扫描前 full refresh，从机制上保持最新，不在删除路径耦合快照清理。
-
-### 1.3 目标
-
-1. 扫描改 full refresh：扫描前清目标 sid 全部快照 + 清本次 symbol 集 sid 漂移旧行，同事务原子提交（根治滞留 + 防补登记撞 UNIQUE）。
-2. 退市股补登记进 SM（带 delist_date），归入 astock_daily 页签、正常维护；退市后无 bar 自然无缺口（delist_date 截断兜底），退市前缺口照常回补。
-3. 158008.OF 孤例清理并入本批迁移（DELETE 该快照行）。
-4. 不破坏注册机制/分层；退市信息源走既有 adapter 契约，不硬编码。
-
-## 2. 核心架构决策（本批灵魂）
-
-### 2.1 决策 D1：扫描 full refresh —— 两个 DELETE，同事务
-
-`replace_all(freq, rows)` 改为：
+### 2.1 D1 扫描 full refresh —— 两个 DELETE，同事务
 ```sql
 BEGIN;
-DELETE FROM integrity_snapshot WHERE freq=%s AND sid=%s;          -- ①truncate 目标类别（用户核心洞察：快照=该类别扫描时刻全量照片）
-DELETE FROM integrity_snapshot WHERE freq=%s AND symbol=ANY(%s);  -- ②清 sid 漂移旧行（补登记后 symbol 从 NULL/旧 sid 归位，防 INSERT 撞 UNIQUE）
-INSERT ... (本次 rows，带 sid);
+DELETE FROM integrity_snapshot WHERE freq=%s AND sid=%s;          -- ①truncate 目标类别（用户核心：快照=该类别扫描时刻全量照片）
+DELETE FROM integrity_snapshot WHERE freq=%s AND symbol=ANY(%s);  -- ②清 sid 漂移旧行（防补登记后 INSERT 撞 UNIQUE）
+INSERT ... (本次 rows 带 sid);
 COMMIT;
 ```
-- **为何两个 DELETE 都要**：①是用户要的 full refresh（源数据删了、重扫自然消失）；②防审稿 P1 当年的坑——sid=NULL 未分类行补登记后 sid 变成 astock_daily，若只删 sid=? 会残留旧行、INSERT 同 (freq,symbol) 撞 UNIQUE。②按 symbol 删（不论旧 sid 是什么）精确清掉。
-- **事务性**：单 `with get_conn()` + 末尾一次 commit（integrity_snapshot.py:21-35 现状即为单事务）。两 DELETE + INSERT 全在 commit 前，失败整体回滚，不会"truncate 成功但 INSERT 失败=快照清空"。READ COMMITTED 隔离下其他连接看不到中间态（勘查 B 实证）。
-- **并发**：锁 `integrity:scan:{freq}:{sid}` 按 sid 隔离；①只删本 sid、②只删本次 symbol 集（来自 symbols_for_sid(sid)，SM 单 symbol 单归一），并发不同 sid 不互删（勘查 B 实证）。
-- **sid=NULL 孤例**：两个 DELETE 都碰不到 NULL 行（SQL 三值逻辑 + symbol 不在任何本次集）——机制上接受 NULL 行滞留（历史孤例），由本批迁移一次性清 158008.OF。未来若再有 NULL 孤例，按同样方式迁移清理或人工介入（低频，不为此加扫描后清理步骤——避免过度工程）。
+- **为何两个**：①是用户要的 full refresh（源数据删了重扫自然消失）；②防审稿 P1 历史坑——sid=NULL 行补登记后变 astock_daily，只删 sid=? 会残留旧行、INSERT 同 (freq,symbol) 撞 UNIQUE，②按 symbol 删（不论旧 sid）精确清掉。
+- **空集保护（审稿 B P1 必修）**：`_compute_integrity` 在 symbol 集为空时返回 items=[] 无 error（risk.py:936-937），scan 端点若无条件 replace_all 会把该 sid 快照整片清 0。**修法**：scan 端点在 replace_all 前判断——symbols_for_sid 为空 → 返 `{"status":"skipped","reason":"sid 无 symbol，跳过 full refresh"}`；或 replace_all 内 `if not rows: 告警并 return`（保留现网 guard 语义）。两处都做更稳。
+- **事务性**：单 `with get_conn()` + 末尾一次 commit（integrity_snapshot.py:21-35 现状）。两 DELETE+INSERT 全在 commit 前，失败整体回滚，不会"truncate 成功 INSERT 失败=清空"。READ COMMITTED 下其他连接看不到中间态（勘查 B 实证）。
+- **并发**：锁 `integrity:scan:{freq}:{sid}` 按 sid 隔离；①只删本 sid、②只删本次 symbol 集（symbols_for_sid(sid) 来自 SM 单归一），并发不同 sid 不互删。
+- **sid=NULL 孤例**：两 DELETE 都碰不到 NULL（三值逻辑+symbol 不在本次集）——机制上接受 NULL 滞留（历史孤例），由迁移 0219 清。不为低频孤例加"扫描后清 NULL"步骤（避免过度工程）。
+- **DELETE 顺序**：先后无语义差异（DELETE 不产 UNIQUE、并集相同、INSERT 在后），审稿确认不需单测钉顺序。
 
-### 2.2 决策 D2：退市股补登记 —— 走 adapter 契约，不硬编码
+### 2.2 D2 退市股补登记 —— 只写 SM，不写 asset_static_info
+**信息源（审稿 A 裁定方案 B 变体）**：在 `_sync_astock_list` 内两次 `fetch_supply`（L 原逻辑 + D 新增），**D 行只 `_sm_upsert` 写 SM、不写 asset_static_info**。
+- **为何不写 asset_static_info（审稿 A P0 必避）**：`_list_static_ts_codes`（engine.py:4169）有**无过滤 fallback** `SELECT ts_code FROM asset_static_info`，喂给 `delete_by_sync_item`（:4672 `DELETE FROM bar_1D WHERE symbol=ANY`）和 `sync_all`（:4702）；static_symbols 未同步时该 fallback 实测触发（stock.py:30 注释自证）。写 347 退市股进 asset_static_info → fallback 命中→**删历史 bar 数据丢失**。另有 `stock.py:40-44` 搜索、`stock_detail.py:219-221` 详情无 list_status 过滤→搜索联想返回退市股空页（审稿 B P1）。**只写 SM 一次性避开这两处**。
+- **为何方案 B（审稿 A 裁定，与我原倾向 A 相反）**：项目立法"行=接口"（CLAUDE.md），pro.stock_basic 是一个接口，新增 delisted_list sync_config 行=同接口两行违立法；且 A 需改 `_LITERAL_SUPPLY`/`_HANDLERS`/sync_config/sync_kind_config/init-seed/守门测试 5-6 处，过度工程。B 在 `_sync_astock_list` 内两次调用合并，零注册变更。
+- **B 的坑（审稿 A 指出）**：`delist_date=EXCLUDED` 恒覆盖（security_master.py:220），L 行空 delist_date 后写会抹掉 D 行退市日 → 合并须 **D 行后写/去重 D 胜**；并加固为 `delist_date=COALESCE(EXCLUDED.delist_date, security_master.delist_date)`（审稿 B P2，防 L 同步抹除既有退市日）。
+- **只补本地有 bar 的（审稿 A P1）**：D 行 347 只中，过滤 `bar_1D` 里实际存在的 symbol（当前 5 只）才写 SM——避免 347 只无 bar 标的进 `symbols_for_sid` 使面板 +347 行、DoD 矛盾。实现：`SELECT symbol FROM bar_1D WHERE symbol=ANY(vt_codes)` 取交集。有 bar 的才写 SM（正常维护：未来新退市股若有本地 bar 自动纳入）。
+- **"SM 有、static_symbols 无"是职责分离的预期**：`_list_static_ts_codes('astock')` 快路径取 static_symbols（在市）→退市股不会被 daily 拉取（正确：退市后不拉新 bar）；SM 有登记只供 sid 派生/完整性扫描/退市截断识别。不写 asset_static_info 后这个分离更干净。
+- **delist_date 诚实性（审稿 A/B P2）**：截断不触发（靠无退市后 bar），且截断只减分母不减分子（risk.py:992/996）→未来若误拉退市后 bar 会 pct>100%（仍 complete、无假缺口、数字略失真）。方案注明此语义，不改逻辑（§4 守）。
 
-**信息源策略（待双盲审裁定，我倾向方案 A）**：
-- **方案 A（推荐）**：扩展 `pull_stock_basic_raw` 支持 `list_status` 参数透传（adapter 契约内），新增一个 sync 项 `delisted_list`（list_status='D' → asset_static_info + SM），与 `astock_list`（'L'）并列。理由：语义清晰（在市/退市两个数据源）、不改现有 astock_list 行为、可独立启停。代价：多一个 sync_config 行 + 一次 API 调用。
-- **方案 B**：改 `astock_list` 一次拉 'L'+'D' 合并（Tushare stock_basic 单值 list_status，需 adapter 内两次调用合并）。理由：不新增 sync 项。代价：改变 astock_list 语义（它在册=在市，混退市股可能影响其他消费者如 `_get_symbols_for_kind` 取 static_symbols 的范围？——注意 delisted_list 也写 asset_static_info，同样有此风险，见下）。
+### 2.3 D3 迁移 0219 清 158008.OF 孤例（并入本批，用户已定）
+- `DELETE FROM integrity_snapshot WHERE freq='1D' AND symbol='158008.OF'`。dev/prod 均实证 .OF 全表仅 1 条，精确删不误删 158008.XSHE（审稿 B 实证）。downgrade no-op（旧缓存无独立价值、下次扫描按真源重建）。DELETE 不在 ROLLBACK_UNSAFE_PATTERNS，不触发破坏性门。
 
-**关键边界（两方案都要处理）**：补登记写 `asset_static_info` + SM，但 **不能让退市股进入 daily 拉取清单**。`_get_symbols_for_kind`（engine.py:4163）取的是 `static_symbols WHERE coalesce(delisted,false)=false`，**不是** asset_static_info——所以退市股即使写进 asset_static_info+SM，也不会被 astock_daily 拉取（正确：退市后不拉新 bar）。SM 有登记只是让 sid 派生/完整性扫描能识别它。这个"SM 有、static_symbols 无"的状态是职责分离的预期结果，不是 bug。
-
-**delist_date 口径**：实测 5 只 delist_date=bar last+1 交易日 > last，`min(last,delist_date)=last` 截断不触发、pct=100%。所以补登记后它们归入 astock_daily 页签显示 pct=100%（数据齐全），不需要特殊"退市后不算缺口"处理——数据本身就没有退市后 bar。delist_date 截断逻辑（已存在）作为"万一有退市后误拉 bar"的兜底保留。
-
-### 2.3 决策 D3：158008.OF 孤例清理并入迁移
-
-- 新增迁移 0219（head 0218→0219）：`DELETE FROM integrity_snapshot WHERE freq='1D' AND symbol='158008.OF'`。bar 已删（V2-5 后手工）、快照滞留，本迁移清掉。
-- downgrade no-op（旧缓存无独立价值、下次扫描按真源重建）。当前阶段无正式用户。
-
-### 2.4 决策 D4：未分类页签文案（可选，待裁定）
-
-- 补登记退市股 + 清 158008.OF 后，未分类页签理论上为空（0 条）。空页签是否保留？我倾向保留（fail-safe 兜底：未来再有未登记 symbol 仍有去处），并在 i18n `unclassifiedHint` 注明"含退市/场外等非追踪标的，其状态非同步缺口"。审稿裁定保留 or 隐藏空页签。
+### 2.4 D4 UI 三点（用户 2026-12-15）
+- **页签多语种**：V2-5 已用 `i18nKey: market_key` 走 TabsShell `t()`，locales 三语 mk_*（1423/2914/4862）+ unclassified（648/2163/3903）齐全——**底子已有，本批不重复造**，改为验收钉死：切 en/zh-tw 页签 label 随之变化。若实测某语言不生效再修（可能是浏览器语言切换机制问题，非本方案范围）。
+- **扫描按钮移到页签栏右侧**：现按钮在每页签内容 card header（DataIntegrity.vue:11），每页签一个。改为**页签栏右侧一个全局位置的按钮**，作用=当前激活页签 sid（无全量扫描）。实现：TabsShell 加 `#actions` 具名插槽（页签行右侧）；DataCheck 持有 scanning 状态 + onScan（调 scanDataIntegrity(activeSid.freq, activeSid)）+ 通知 DataIntegrity 刷新；按钮用 `IconBtn`（圆形图标，`Refresh`/`RefreshRight`，全站统一令牌 `--icon-btn`，title 走 i18n）。未分类页签（sid=__unclassified__）不显示扫描按钮（不可扫描）。
+- **删界面废话**：删 DataIntegrity.vue 的 ①标题 `t('dataIntegrity.title',{n})`、②"上次扫描: … · 缓存新鲜"行（scannedAt/stale 提示）、③ repairHint el-alert 提示。空态 CTA 文案 `notScanned` 是否保留待定（我倾向保留——空态引导有用，非"废话"）。
+- **i18n 清理**：删 title/lastScan/stale/fresh/repairHint 键（三语）——若 became 孤儿键会被 check-orphans 门拦，必须同步删。build 绿为验收。
 
 ## 3. 契约（自包含）
-
 ### 3.1 层1 `data_platform/integrity_snapshot.py`
-```python
-def replace_all(freq, sid: str, rows: list[dict]) -> None:  # 加 sid 参数（full refresh truncate 目标）
-    # DELETE freq=? AND sid=? ; DELETE freq=? AND symbol=ANY(待插集) ; INSERT(带sid) ; 单事务 commit
 ```
-
-### 3.2 退市补登记（层1 adapter + 层2/3 sync）
+replace_all(freq, sid: str, rows) -> None   # 加 sid；两 DELETE + INSERT 单事务；空 rows 告警 return
 ```
-adapters/tushare_adapter.py: pull_stock_basic_raw 增 list_status 参数透传（已有，:392）——改为由调用方传入
-data_sync/engine.py: 新增 _sync_delisted_list(cfg,...) 或扩展 _sync_astock_list 合并 'D'（§2.2 裁定）
-  → 写 asset_static_info（list_status='D'）+ _sm_upsert(category='stock', delist_date=r[6])
-sync_config/seed: 新增 delisted_list 行（若方案 A），api=pro.stock_basic, pg_table=asset_static_info
+### 3.2 层2/3 `data_sync/engine.py` + adapter
 ```
-读写表：`security_master`（写退市股属性）、`asset_static_info`（写退市股静态）、`integrity_snapshot`（扫描 full refresh）。
-
-### 3.3 迁移 0219（server/migrations/versions/0219_...py）
-- upgrade：`DELETE FROM integrity_snapshot WHERE freq='1D' AND symbol='158008.OF'`。
-- downgrade：no-op（注释说明）。
-
-### 3.4 层4 API（risk.py）
-- `POST /api/data-integrity/scan`：调 `replace_all(freq, sid, rows)`（多传 sid）。其余不变。
-
-### 3.5 消费者（无变化，事务隔离保证）
-- read_page/read_all/latest_scan_time/aggregate_for_sync_ids/plan_repair/GET data-integrity/sync-config/Dashboard——全部不变（勘查 B 实证：提交前看不到中间态）。
+_sync_astock_list: fetch_supply(kind,sub) [L] + fetch_supply(kind,sub,list_status='D') [D]
+  L 行: 照旧写 asset_static_info + _sm_upsert(category='stock', delist_date=L空)
+  D 行: 仅对 bar_1D 中有 bar 的交集，_sm_upsert(category='stock', delist_date=D值)；不写 asset_static_info
+  D 行后写/去重 D 胜（防 delist_date 被 L 空值抹除）
+security_master.py:220: delist_date=COALESCE(EXCLUDED.delist_date, security_master.delist_date)  # 加固
+```
+读写表：`security_master`（写退市股属性）、`integrity_snapshot`（full refresh）。**不动 asset_static_info 写入**。
+### 3.3 迁移 0219（head 0218→0219）
+- upgrade: `DELETE FROM integrity_snapshot WHERE freq='1D' AND symbol='158008.OF'`；downgrade no-op。
+### 3.4 层4 `risk.py`
+- scan 端点：symbols_for_sid 空→skipped；调 `replace_all(freq, sid, rows)`（多传 sid）。
+### 3.5 前端
+- TabsShell: 加 `#actions` 插槽（页签行右侧）。
+- DataCheck: 持 scanning/onScan，提供 IconBtn 到 #actions；`v-if=tabs.length` 延迟挂载（保记忆，V2-5）。
+- DataIntegrity: 删 header 标题/扫描按钮/上次扫描行/repairHint；接收 `refreshToken` prop 触发 load（或 emit 注册回调）。
+- api.js/locales: 无新端点；删三处废话的 i18n 键（三语）。
+### 3.6 消费者（不变，事务隔离保证）
+read_page/read_all/latest_scan_time/aggregate_for_sync_ids/plan_repair/GET data-integrity/sync-config/Dashboard 全不变。
 
 ## 4. 不做（范围铁律）
-- 不改 `delist_map_bulk`/`expected_bars` 截断逻辑（现成、对本案不触发但保留兜底）。
+- 不改 delist_map_bulk/expected_bars 截断逻辑（现成、本案不触发、兜底保留）。
 - 不改 repair_sync_task 回补逻辑（退市前缺口照常回补是既有行为）。
-- 不改 V2-5 的 sid 派生单一真源（补登记走既有 `_sid_from_cat_freq`，category=stock→astock_daily）。
-- 不改 `static_symbols` 拉取清单（退市股不进，正确）。
-- 不插件化、不动 markets.py category 词表（退市股 category=stock 已在词表）。
+- 不改 static_symbols 拉取清单（退市股不进，正确）。
+- 不写 asset_static_info（P0：fallback 删 bar + 搜索污染）。
+- 不新增 sync_config 项（方案 B，零注册变更）。
+- 不插件化、不动 markets.py category 词表。
+- 不做老链接兼容层。
 
-## 5. DoD（六面，逐条可执行）
+## 5. DoD（六面，逐条可执行，审稿 B P1 拆分）
 | 面 | 验收 |
 |---|---|
-| 数据 | 迁移 0219 后 prod `SELECT count(*) FROM integrity_snapshot WHERE symbol='158008.OF'`=0；SM 中 5 只退市股有行（category=stock, delist_date 非空）；asset_static_info 有 list_status='D' 行 |
-| 写入 | 扫 astock_daily 后快照里 astock 行数正确、无其他 sid 行被误删；删 bar 的 symbol 重扫后快照行消失（full refresh 实证）；模拟补登记（sid 漂移）不撞 UNIQUE |
-| 读展示 | 5 只退市股归入 astock_daily 页签（pct=100%）；未分类页签空或仅剩未来孤例；Dashboard/sync-config 数字不变 |
-| 可观测 | 迁移后未分类页签不含 158008.OF；扫描 warning 语义不变（恒 0，未分类为静态视图） |
-| 测试 | replace_all 两 DELETE 测试（sid truncate + symbol=ANY 清漂移）；单事务回滚测试（INSERT 失败快照不空）；退市补登记测试（delist_date 写入 SM + sid 派生归 astock_daily）；迁移 0219 测试；全量绿 + 守门绿 |
-| 文档 | D28/接口契约.md 完整性段补 full refresh 语义 + 退市生命周期；V2 主方案留指针 |
+| 数据 | 迁移 0219 后 prod `count(*) WHERE symbol='158008.OF'`=0；SM 中 5 只退市股有行（category=stock, delist_date 非空，实查非只看 asset_static_info）；asset_static_info **无**退市股写入（守 P0） |
+| 写入 | (a) 在册 symbol 删 bar→重扫→快照行消失（full refresh 实证）；(b) NULL-sid 孤儿 158008.OF→迁移后 count=0（不靠重扫）；补登记 sid 漂移不撞 UNIQUE；空 symbol 集→skipped 不清空 |
+| 读展示 | 5 只退市股归入 astock_daily 页签（pct=100%）；未分类页签仅剩未来孤例（prod 实测迁移后 count where sid IS NULL 前后对比）；切 en/zh-tw 页签 label 三语变化；扫描按钮在页签栏右侧、圆形图标、未分类页签不显示；界面无标题/上次扫描/提示废话 |
+| 可观测 | 迁移后未分类不含 158008.OF；扫描 warning 语义不变（恒0，未分类为静态视图） |
+| 测试 | replace_all 两 DELETE+空集保护+单事务回滚；退市补登记（只写 SM 不写 asset_static_info、D 行后写、COALESCE delist_date、只补有 bar 交集）；迁移 0219；i18n 三语 build 绿；全量+守门绿 |
+| 文档 | D28/接口契约.md 补 full refresh + 退市生命周期；V2 主方案留指针 |
 
-## 6. 待决（双盲审独立裁定，不许照抄我的倾向）
-1. **信息源方案 A vs B**（§2.2）：A=新增 delisted_list sync 项；B=扩展 astock_list 合并 L+D。我倾向 A（语义清晰、不改 astock_list 行为）。裁定哪个？
-2. **空未分类页签**：补登记+清理后为空，保留（fail-safe）还是隐藏？我倾向保留 + 文案说明。
-3. **两个 DELETE 顺序**：先 sid 再 symbol，还是反过来？我查证实 DELETE 不产 UNIQUE 冲突、先后结果集相同（勘查 B），顺序无语义差异——审稿确认是否需固定顺序+单测钉。
-4. **迁移 0219 独立性**：并入 V2-6 一次上产（用户已定），确认无异议。
+## 6. 双盲审裁定与修订记录
+### 6.1 审稿 A（1 P0 + 2 P1 + §6裁定）—— 全部纳入
+- **P0 职责分离不成立**：asset_static_info 无过滤 fallback（engine.py:4169→4672/4702）会删 bar。修：退市信息只写 SM、不写 asset_static_info（§2.2）。
+- **P1 全补 347 矛盾**：只补本地有 bar 的交集（当前5只）（§2.2）。
+- **P1 缺重扫步骤**：实施顺序+集成测试加"部署后重扫 astock_daily"（§7）。
+- **§6.1 信息源**：裁定方案 B（我原倾向 A 被否——同接口两行违立法+5-6处注册过度工程），采纳 B 变体（§2.2）。
+- **P2 delist_date 诚实性**：注明"截断不触发、靠无 bar"，不改逻辑（§2.2/§4）。
+
+### 6.2 审稿 B（5 必修）—— 全部纳入
+- **P1 空 symbol 集保护**：scan 端点 skipped + replace_all 空 rows 告警（§2.1）。
+- **P1 DoD 矛盾**：拆 (a)在册symbol删bar重扫消失 / (b)NULL孤例靠迁移（§5）。
+- **P1 搜索污染**：只写 SM 不写 asset_static_info 一次性避开（§2.2）。
+- **P1 NULL规模 278≠6**：dev 278 是旧回填未重扫的前态、prod 实测 6，环境差异；迁移只清已知孤例、DoD 加 sid IS NULL 前后对比（§1.1/§5）。
+- **P2 fail-soft + COALESCE**：DoD 实查 SM 行数+delist_date；delist_date 改 COALESCE（§2.2/§5）。
+- 其余架构决策（保留空页签/DELETE顺序/0219并入）无异议。
+
+### 6.3 未决（编码期确认，非阻塞）
+- 扫描按钮是否复用 RefreshBtn 封装 vs 直接用 IconBtn（倾向 IconBtn + Refresh 图标，因语义是"扫描"非"刷新"）。
+- 空态 CTA 的 `notScanned` 文案保留（倾向保留，空态引导有用）。
 
 ## 7. 实施顺序（八步法）
-方案双盲审 → 仲裁整篇重写定稿 → 任务文件（契约自包含）→ 任务双盲审 → 编码（迁移0219/层1 full refresh/退市补登记/测试）→ 代码双盲审 → 单测守门 → 提交 → staging→prod → 集成测试 + 收官五步。
+方案定稿 → 任务文件（契约自包含）→ 任务双盲审 → 编码（迁移0219/full refresh/退市只写SM+COALESCE/UI三点+废话删除/测试）→ 代码双盲审 → 单测守门 → 提交 → staging→prod（**不加 allow_contract，0219 是 DELETE 非破坏性**）→ 集成测试（**部署后重扫 astock_daily**，验 5 只归入、未分类清空）→ 收官五步。
