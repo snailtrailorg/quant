@@ -327,3 +327,53 @@ def test_transition_two_state_selection_is_behavioral(
             f"{proc.stderr.strip()[:400]}\n"
             "→ 0116 为 expand 步（旧表留存）⇒ 并存态必须优先取 trading_account，不得报错"
         )
+
+
+# === 开发期只读任意表通道（quant-dbro sql，用户 2026-12-15 授权）守门 ===
+@pytest.mark.skipif(not _WRAPPERS.is_dir(), reason="无 deploy/wrappers（非本仓布局）")
+class TestQuantDBroSqlReadOnly:
+    """sql action 只读约束：仅 SELECT/WITH 开头、禁分号；非只读 SQL 必须响亮拒绝（非零退出）。"""
+
+    @staticmethod
+    def _run(sql_text: str, tmp_path: Path) -> subprocess.CompletedProcess:
+        qf = tmp_path / "query.sql"
+        qf.write_text(sql_text, encoding="utf-8")
+        # fake psql 让只读放行时走通（输出哨兵），不触真库
+        fake = tmp_path / "psql"
+        fake.write_text('#!/usr/bin/env bash\necho "PSQL_CALLED: $*"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        env = {**os.environ,
+               "QUANT_DBRO_QUERY_FILE": str(qf),
+               # 沙箱道具优先（不触库），但只读约束在沙箱分支之前——仍需真 sql 文本过约束
+               "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+        return subprocess.run(
+            ["bash", str(_WRAPPERS / "quant-dbro"), "sql"],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+
+    def test_select_allowed(self, tmp_path):
+        # 走真 psql 分支（fake psql 在 PATH）——验证 SQL 真被传给 psql，只读约束放行
+        qf = tmp_path / "query.sql"
+        qf.write_text("SELECT count(*) FROM security_master", encoding="utf-8")
+        fake = tmp_path / "psql"
+        fake.write_text('#!/usr/bin/env bash\necho "PSQL_CALLED: $*"\n', encoding="utf-8")
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k != "QUANT_DBRO_SQL_DIR"}
+        env.update({"QUANT_DBRO_QUERY_FILE": str(qf), "PATH": f"{tmp_path}:{os.environ['PATH']}"})
+        proc = subprocess.run(
+            ["bash", str(_WRAPPERS / "quant-dbro"), "sql"],
+            capture_output=True, text=True, env=env, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        assert "SELECT count(*) FROM security_master" in proc.stdout   # SQL 真传到 psql
+
+    def test_non_select_rejected(self, tmp_path):
+        proc = self._run("DELETE FROM security_master", tmp_path)
+        assert proc.returncode != 0 and "只读" in proc.stderr
+
+    def test_semicolon_rejected(self, tmp_path):
+        proc = self._run("SELECT 1; DROP TABLE x", tmp_path)
+        assert proc.returncode != 0 and "分号" in proc.stderr
+
+    def test_leading_comment_select_allowed(self, tmp_path):
+        proc = self._run("-- 注释\nSELECT 1 FROM security_master", tmp_path)
+        assert proc.returncode == 0, proc.stderr

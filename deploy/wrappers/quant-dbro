@@ -40,15 +40,36 @@
 #                         生产为空（sudoers env_reset 亦会清空）走下方真 psql。
 set -euo pipefail
 
-usage() { echo "用法: quant-dbro <which>  which ∈ live|feishu|hub|td" >&2; exit 2; }
+usage() { echo "用法: quant-dbro <which>  which ∈ live|feishu|hub|td|sql" >&2; exit 2; }
 
 [ $# -eq 1 ] || usage
 which_arg=$1
 
 case "$which_arg" in
-  live|feishu|hub|td) ;;
-  *) echo "✗ which 不在白名单（须 live|feishu|hub|td）: $which_arg" >&2; exit 2 ;;
+  live|feishu|hub|td|sql) ;;
+  *) echo "✗ which 不在白名单（须 live|feishu|hub|td|sql）: $which_arg" >&2; exit 2 ;;
 esac
+
+# ---- 开发期只读任意表通道（用户 2026-12-15 授权：当前无正式用户，deploy 可读任意表）----
+#   `quant-dbro sql` 从约定文件读外部 SQL，路径写死在此（不收 CLI 参数——sudoers 无 * 通配、
+#   且 env_reset 清环境变量）。约定文件 QUERY_FILE 由 deploy 写（var/ 属 deploy，755 quant 可读），
+#   wrapper 以 quant 跑读它、走 PG peer 免密。
+#   只读约束（防误写）：SQL 去注释后须以 select/with 开头、且不含分号（禁多语句/注入）。
+QUERY_FILE="${QUANT_DBRO_QUERY_FILE:-/data/websites/snailtrail.cc/quant/var/quant-dbro-query.sql}"
+if [ "$which_arg" = "sql" ]; then
+  [ -r "$QUERY_FILE" ] || { echo "✗ 约定 SQL 文件不可读: $QUERY_FILE（deploy 先写入）" >&2; exit 2; }
+  _sql=$(cat "$QUERY_FILE")
+  # 去行注释/块注释后判首关键词 + 禁分号（多语句）
+  _clean=$(printf '%s' "$_sql" | sed -e 's/--[^$]*$//' -e 's/\/\*.*\*\///g' | tr -d '\n' | sed 's/^[[:space:]]*//')
+  case "$(printf '%s' "$_clean" | tr '[:upper:]' '[:lower:]')" in
+    select*|with*) ;;
+    *) echo "✗ 仅允许只读 SQL（SELECT/WITH 开头）: $_clean" >&2; exit 2 ;;
+  esac
+  case "$_sql" in
+    *";"*) echo "✗ 禁止分号（多语句）" >&2; exit 2 ;;
+  esac
+  exec psql -U quant -d quant -v ON_ERROR_STOP=1 -tAc "$_sql"
+fi
 
 # ---- 交易域选表：过渡期双态（TRANSITION-0115——收口条件见文件头）----
 #   真 0115（本版上产前）  : 仅 external_interface → 旧表 + 'trading' = ANY(capabilities) 域谓词
