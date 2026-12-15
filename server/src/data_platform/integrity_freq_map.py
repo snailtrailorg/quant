@@ -34,21 +34,21 @@ def freq_of(sync_id: str) -> str | None:
 
 
 # --- V2-5 可校验登记真源：数据检查页 sid 页签唯一来源（注册驱动，禁前端硬编码）---
-# checkable=True 且 sync_config 有行 → 建页签；label 用 market_key 走 i18n（禁中文 name）。
+# checkable=True 且 sync_config 有行 → 建页签；label 用 market_key 走 i18n（完整命名空间路径 perm.mk_*，前端 t() 直译；禁中文 name）。
 # 本表只在"有可信口径+有数据源"时为 True；分钟线 stk_mins 未开通、加密分钟源未启用 → False。
 INTEGRITY_CHECKABLE: dict[str, dict] = {
-    "astock_daily":       {"freq": "1D", "checkable": True,  "market_key": "mk_astock",       "why": "trade_cal+停牌净化，现成一致口径"},
-    "cb_daily":           {"freq": "1D", "checkable": True,  "market_key": "mk_convertible",  "why": "同上（缺净化时如实多报）"},
-    "listed_fund_daily":  {"freq": "1D", "checkable": True,  "market_key": "mk_etf",          "why": "同上"},
-    "binance_perp_daily": {"freq": "1D", "checkable": True,  "market_key": "mk_binance_perp", "why": "24/7 自然日口径"},
-    "okx_perp_daily":     {"freq": "1D", "checkable": True,  "market_key": "mk_okx_perp",     "why": "24/7 自然日口径"},
+    "astock_daily":       {"freq": "1D", "checkable": True,  "market_key": "perm.mk_astock",       "why": "trade_cal+停牌净化，现成一致口径"},
+    "cb_daily":           {"freq": "1D", "checkable": True,  "market_key": "perm.mk_convertible",  "why": "同上（缺净化时如实多报）"},
+    "listed_fund_daily":  {"freq": "1D", "checkable": True,  "market_key": "perm.mk_etf",          "why": "同上"},
+    "binance_perp_daily": {"freq": "1D", "checkable": True,  "market_key": "perm.mk_binance_perp", "why": "24/7 自然日口径"},
+    "okx_perp_daily":     {"freq": "1D", "checkable": True,  "market_key": "perm.mk_okx_perp",     "why": "24/7 自然日口径"},
     # 派生输出全登记（sid_for_integrity_row 的全部可能输出），当前 checkable=False：
-    "astock_minute":       {"freq": "1min", "checkable": False, "market_key": "mk_astock",       "why": "stk_mins 积分包未开通，无数据"},
-    "astock_minute_5min":  {"freq": "5min", "checkable": False, "market_key": "mk_astock",       "why": "同上"},
-    "binance_perp_1min":   {"freq": "1min", "checkable": False, "market_key": "mk_binance_perp", "why": "加密分钟源未启用"},
-    "binance_perp_15min":  {"freq": "1min", "checkable": False, "market_key": "mk_binance_perp", "why": "同上（按1min口径）"},
-    "okx_perp_1min":       {"freq": "1min", "checkable": False, "market_key": "mk_okx_perp",     "why": "加密分钟源未启用"},
-    "okx_perp_15min":      {"freq": "1min", "checkable": False, "market_key": "mk_okx_perp",     "why": "同上（按1min口径）"},
+    "astock_minute":       {"freq": "1min", "checkable": False, "market_key": "perm.mk_astock",       "why": "stk_mins 积分包未开通，无数据"},
+    "astock_minute_5min":  {"freq": "5min", "checkable": False, "market_key": "perm.mk_astock",       "why": "同上"},
+    "binance_perp_1min":   {"freq": "1min", "checkable": False, "market_key": "perm.mk_binance_perp", "why": "加密分钟源未启用"},
+    "binance_perp_15min":  {"freq": "1min", "checkable": False, "market_key": "perm.mk_binance_perp", "why": "同上（按1min口径）"},
+    "okx_perp_1min":       {"freq": "1min", "checkable": False, "market_key": "perm.mk_okx_perp",     "why": "加密分钟源未启用"},
+    "okx_perp_15min":      {"freq": "1min", "checkable": False, "market_key": "perm.mk_okx_perp",     "why": "同上（按1min口径）"},
 }
 
 

@@ -49,6 +49,15 @@ class TestRegistryGuards:
         assert got == {"astock_daily", "cb_daily", "listed_fund_daily",
                        "binance_perp_daily", "okx_perp_daily"}
 
+    def test_market_keys_are_full_i18n_paths(self):
+        """页签 label 走 t(market_key) 直译——market_key 必须是带命名空间的完整路径。
+        2026-12-15 实测回归：裸 mk_astock 让 t() 找不到 key、页签回显字面量 mk_astock。"""
+        for sid, meta in fmap.INTEGRITY_CHECKABLE.items():
+            mk = meta["market_key"]
+            assert "." in mk, f"{sid} market_key={mk!r} 非完整 i18n 路径（裸 key 会回显字面量）"
+            if sid != "__unclassified__":
+                assert mk.startswith("perm."), f"{sid} market_key={mk!r} 应是 perm.mk_* 全路径"
+
     def test_checkable_subset_of_sync_id_to_freq(self):
         assert set(fmap.INTEGRITY_CHECKABLE) <= set(fmap.SYNC_ID_TO_FREQ)
         for sid, meta in fmap.INTEGRITY_CHECKABLE.items():
