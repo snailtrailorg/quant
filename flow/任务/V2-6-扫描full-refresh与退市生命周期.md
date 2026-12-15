@@ -54,8 +54,11 @@ _sync_astock_list(cfg,...):
     df_L = fetch_supply('static_list','stock')              # 原逻辑，list_status='L'
     df_D = fetch_supply('static_list','stock', list_status='D')  # 新增退市
     # L 行：照旧写 asset_static_info + _sm_upsert(category='stock', delist_date=空)
-    # D 行：交集 = [vt for vt in D 的 vt_symbol if vt 在 bar_1D.symbol]
-    #       仅这些交集行 _sm_upsert(category='stock', delist_date=D 值)；不写 asset_static_info
+    # D 行：fetch_supply 返 tushare 原行，字段是 ts_code(.SZ/.SH/.BJ)、无 vt_symbol！
+    #       vt = _ts_to_vt_prefix(r['ts_code'])（engine.py:792，→.XSHE/.XSHG/.BJSE）
+    #       交集 = [vt for r in D if vt 在 bar_1D.symbol]（SELECT symbol FROM bar_1D WHERE symbol=ANY(vts)）
+    #       仅交集行 _sm_upsert(category='stock', delist_date=D 值)；不写 asset_static_info
+    #       D 行后写/去重 D 胜，防 delist_date 被 L 空值抹除
     #       D 行后写 / 去重 D 胜（防 delist_date 被 L 空值抹除）
 security_master.py:220: delist_date=COALESCE(EXCLUDED.delist_date, security_master.delist_date)
 ```
@@ -63,15 +66,19 @@ security_master.py:220: delist_date=COALESCE(EXCLUDED.delist_date, security_mast
 
 ### 层4 `web_api/routes/risk.py`
 ```
-scan_integrity_api: symbols_for_sid 空 → {"status":"skipped","reason":"sid 无 symbol，跳过 full refresh"}（不清空）
-                    否则 replace_all(freq, sid, rows)（多传 sid）
+scan_integrity_api:
+    result = _compute_integrity(freq, sid)
+    if not result['items']:   # 判空钉 result['items']（risk.py:936-937 空集走此），非仅 symbols_for_sid
+        return {"status":"skipped","reason":"sid 无 symbol，跳过 full refresh"}（不清空）
+    rows = sid_for_integrity_rows(rows)   # 必须保留（risk.py:1136）——漏则快照 sid 全 NULL、5 只仍归未分类
+    replace_all(freq, sid, rows)（多传 sid）
 ```
 
 ### 前端
 ```
 TabsShell.vue: 不改（全局共享，避免影响 Screener/DataOps/Observe/Settings 4 页）
 DataCheck.vue: 不改（仅 v-if=tabs.length 延迟挂载，V2-5 已有）
-DataIntegrity.vue: el-card header 删标题 t('dataIntegrity.title')/上次扫描行 scannedAt+stale/repairHint el-alert；保留扫描按钮并改 <IconBtn :icon="Refresh" :title="t('dataIntegrity.scanNow')" :loading="scanning" :disabled="navReadonly" @click="onScan"/>（v-if="sid!=='__unclassified__'"）；onScan 仍在本组件内调 scanDataIntegrity(props.freq, props.sid)（数据流不变）。空态 el-empty 的扫描按钮保留文字引导（空态需明确 CTA，非"废话"）。
+DataIntegrity.vue: el-card header 删标题 t('dataIntegrity.title')/上次扫描行 scannedAt+stale/repairHint el-alert；保留扫描按钮并改 <IconBtn :icon="Refresh" :title="t('dataIntegrity.scanNow')" :loading="scanning" :disabled="navReadonly" @click="onScan"/>（v-if="sid!=='__unclassified__'"）——**须 import { Refresh } from '@element-plus/icons-vue' + import IconBtn**（现文件无图标 import，漏则 Refresh 未定义编译失败）；onScan 仍在本组件内调 scanDataIntegrity(props.freq, props.sid)（数据流不变）。空态 el-empty 的扫描按钮保留文字引导（空态需明确 CTA，非"废话"）。
 api.js: 无新端点；locales 三语删 dataIntegrity.title/lastScan/stale/fresh/repairHint 键（若成孤儿被 check-orphans 拦则必删）
 ```
 注：页签 label 多语底子已有（market_key + mk_* 三语），本批只验收不重复造。
@@ -83,7 +90,7 @@ api.js: 无新端点；locales 三语删 dataIntegrity.title/lastScan/stale/fres
 - `cd web && npm run build` → 绿（i18n 三语对称/0 孤儿/0 缺失，删废话键后无残留）
 - 全仓 grep：asset_static_info 写入路径无退市股（P0）；无孤儿 i18n 键
 - 上产前 EXPLAIN/数据核对：dev 只读查 sid=NULL 278（前态）、prod 6（实测）；确认只清 .OF 孤例
-- 上产后 curl：**迁移后 `count(*) WHERE symbol='158008.OF'`=0**；SM 实查 5 只退市股有行+delist_date 非空；**部署后重扫 astock_daily** → 5 只归入 astock_daily（pct=100%）、未分类页签 sid IS NULL 行数=0（前后对比）；sync-config/Dashboard 数字符合预期（新增 N 行=N 只有 bar 退市股）；切 en/zh-tw 页签 label 变化；扫描按钮在页签行下方标题栏（DataIntegrity card header）、圆形图标、未分类不显示；界面无标题/上次扫描/提示废话
+- 上产后 curl + 只读 SQL（经 ansible，quant peer 免密，参批192）：**迁移后 `count(*) WHERE symbol='158008.OF'`=0**；**SM 实查**（无 SM 列表端点、quant-dbro 不收外部 SQL，故用 ansible）：`ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a "sudo -u quant psql -d quant -tAc \\"SELECT vt_symbol,delist_date FROM security_master WHERE vt_symbol=ANY(ARRAY['000004.XSHE','002808.XSHE','002898.XSHE','300029.XSHE','920305.BJSE'])\\""` → 5 只均有行、delist_date 非空；**部署后必须重扫 astock_daily**（补登记只写 SM、不回填已有快照行的 sid；不重扫则 5 只仍停 sid=NULL 未分类）→ 5 只归入 astock_daily（pct=100%）、未分类 sid IS NULL 行数=0（前后对比）；sync-config/Dashboard 数字符合预期（新增 N 行=N 只有 bar 退市股）；切 en/zh-tw 页签 label 变化；扫描按钮在页签行下方标题栏（DataIntegrity card header）、圆形图标、未分类不显示；界面无标题/上次扫描/提示废话
 
 ## mock 方式
 - DB：patch `src.data_platform.integrity_snapshot.get_conn` / `src.data_sync.engine.get_conn` / `src.data_platform.db.get_conn`（函数内 from import 按实际路径）；MagicMock 记录 execute SQL 断言两 DELETE + INSERT + commit。
