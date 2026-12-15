@@ -12,38 +12,40 @@
     </el-card>
     <!-- 批166：按数据源分页签（dev 实测分布 tushare 25/binance 4/okx 4/joinquant 1）——任务表过滤渲染 -->
     <TabsShell :tabs="providerTabs" :default-tab="activeProvider" v-slot="sp">
-      <div class="tab-actions">
-        <ColumnSettings storage-key="cols.sync-config" :columns="syncColDefs" v-model:visible="syncVisible" />
-        <RefreshBtn :loading="loading" @refresh="load" />
-        <IconBtn size="small" :icon="Filter" :title="t('dataManage.manageTask')" @click="openAdd(sp.tab)" />
-      </div>
+      <!-- D24 §8.2/8.3：页签栏裸放→工作区内容卡（默认阴影+卡头左标题右动作+动作归位）；列宽贴内容(设计 §5) -->
+      <ContentCard :title="t('dataManage.syncTasks')">
+        <template #actions>
+          <ColumnSettings storage-key="cols.sync-config" :columns="syncColDefs" v-model:visible="syncVisible" />
+          <RefreshBtn :loading="loading" @refresh="load" />
+          <IconBtn size="small" :icon="Filter" :title="t('dataManage.manageTask')" @click="openAdd(sp.tab)" />
+        </template>
       <TableShell :data="configsByProvider(sp.tab)" :loading="loading" storage-key="sync-config">
-      <el-table-column prop="name" :label="t('dataManage.dataType')" min-width="200" show-overflow-tooltip />
-      <el-table-column v-if="colOn('mode')" prop="sync_mode" :label="t('common.mode')" min-width="120" />
-      <el-table-column v-if="colOn('schedule')" prop="schedule" :label="t('dataManage.cronSchedule')" min-width="140">
+      <el-table-column prop="name" :label="t('dataManage.dataType')" min-width="160" show-overflow-tooltip />
+      <el-table-column v-if="colOn('mode')" prop="sync_mode" :label="t('common.mode')" min-width="110" />
+      <el-table-column v-if="colOn('schedule')" prop="schedule" :label="t('dataManage.cronSchedule')" min-width="130">
         <template #default="{ row }">
           <el-link type="primary" @click="openCron(row)">{{ row.schedule }}</el-link>
         </template>
       </el-table-column>
-      <el-table-column v-if="colOn('trade_day_filter')" prop="trade_day_filter" :label="t('dataManage.tradeDayFilter')" min-width="175">
+      <el-table-column v-if="colOn('trade_day_filter')" prop="trade_day_filter" :label="t('dataManage.tradeDayFilter')" min-width="120">
         <template #default="{ row }">
           <span>{{ row.trade_day_filter }}</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="colOn('tushare_api')" prop="tushare_api" :label="t('cols.apiName')" min-width="140" show-overflow-tooltip />
-      <el-table-column v-if="colOn('pg_table')" prop="pg_table" :label="t('cols.targetTable')" min-width="138" show-overflow-tooltip />
-      <el-table-column v-if="colOn('last_sync_date')" prop="last_sync_date" :label="t('cols.cursorDate')" min-width="129">
+      <el-table-column v-if="colOn('tushare_api')" prop="tushare_api" :label="t('cols.apiName')" min-width="130" show-overflow-tooltip />
+      <el-table-column v-if="colOn('pg_table')" prop="pg_table" :label="t('cols.targetTable')" min-width="130" show-overflow-tooltip />
+      <el-table-column v-if="colOn('last_sync_date')" prop="last_sync_date" :label="t('cols.cursorDate')" min-width="110">
         <template #default="{ row }">{{ row.last_sync_date || '-' }}</template>
       </el-table-column>
-      <el-table-column v-if="colOn('status')" prop="status" :label="t('common.status')" min-width="100">
+      <el-table-column v-if="colOn('status')" prop="status" :label="t('common.status')" min-width="90">
         <template #default="{ row }">
           <StatusTag :value="row.status" />
         </template>
       </el-table-column>
-      <el-table-column v-if="colOn('last_sync_count')" prop="last_sync_count" :label="t('dataManage.lastSync')" min-width="110">
+      <el-table-column v-if="colOn('last_sync_count')" prop="last_sync_count" :label="t('dataManage.lastSync')" min-width="100">
         <template #default="{ row }">{{ t('dataManage.rowsCount', { n: row.last_sync_count || 0 }) }}</template>
       </el-table-column>
-      <el-table-column v-if="colOn('last_sync_ts')" prop="last_sync_ts" :label="t('dataManage.syncTime')" min-width="160">
+      <el-table-column v-if="colOn('last_sync_ts')" prop="last_sync_ts" :label="t('dataManage.syncTime')" min-width="150">
         <template #default="{ row }">{{ row.last_sync_ts ? fmtTime.s(row.last_sync_ts) : '-' }}</template>
       </el-table-column>
       <el-table-column prop="integrity" :label="t('dataManage.integrityRate')" min-width="130">
@@ -55,13 +57,13 @@
           <span v-else style="color: var(--text-secondary)">—</span>
         </template>
       </el-table-column>
-      <el-table-column v-if="colOn('enabled')" prop="enabled" :label="t('common.enable')" min-width="80">
+      <el-table-column v-if="colOn('enabled')" prop="enabled" :label="t('common.enable')" min-width="70">
         <template #default="{ row }">
           <el-switch v-model="row.enabled" @change="onToggle(row)" />
         </template>
       </el-table-column>
       <!-- 操作列：同步+策略回补(按缺口显隐)+全量重建+编辑+管理标的 -->
-      <el-table-column prop="actions" :label="t('common.action')" width="175">
+      <el-table-column prop="actions" :label="t('common.action')" width="200" class-name="action-col">
         <template #default="{ row }">
           <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="busy(row.id) === 'increment'" :disabled="navReadonly || !!busy(row.id)" />
           <IconBtn v-if="row.integrity && (row.integrity.pct < 100 || row.status !== 'complete')" size="small" :icon="MagicStick"
@@ -72,7 +74,8 @@
           <IconBtn size="small" :icon="Setting" :title="t('dataManage.manageSymbols')" @click="goSymbols(row)" v-if="isPerSymbol(row.id)" />
         </template>
       </el-table-column>
-    </TableShell>
+      </TableShell>
+      </ContentCard>
 
       <el-card style="margin-top: var(--sp-3)">
         <template #header>
@@ -230,6 +233,7 @@
 </template>
 
 <script setup>
+import ContentCard from '../components/ContentCard.vue'
 import StatusTag from '../components/StatusTag.vue'
 import ColumnSettings from '../components/ColumnSettings.vue'
 import TableShell from '../components/TableShell.vue'
@@ -690,7 +694,8 @@ const saveCron = async () => {
 }
 </script>
 <style scoped>
-.tab-actions { display: flex; justify-content: flex-end; gap: var(--icon-gap); align-items: center; margin-bottom: var(--sp-1); }
+/* 设计 §5 操作列：按按钮数预留 200px、内容 nowrap 不换行（中英文都不折行） */
+:deep(.action-col) .cell { white-space: nowrap; }
 .add-row { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) 0; border-bottom: 1px solid var(--border-weak); }
 .add-row.readonly { opacity: 0.55; }   /* 他源承载=行只读（视觉灰化；checkbox 已禁用） */
 /* 列头 tooltip 提示可交互（虚线下划线=hover 有说明） */
