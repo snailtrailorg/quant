@@ -263,8 +263,8 @@ const providerTabs = computed(() => {
   const ordered = _PROVIDER_ORDER.filter(p => present.includes(p)).concat(present.filter(p => !_PROVIDER_ORDER.includes(p)))
   // provider 页签 label 走 interfaces.provider.* 真源（中文名），缺失回退技术名（t(技术名) 回显自身）——
   // 与 InterfacesCard.providerLabel 同模式。src_* 旧键的值是 provider 原文，翻译结果等于没翻译。
-  return ordered.map(p => ({ key: p, i18nKey: te('interfaces.provider.' + p) ? 'interfaces.provider.' + p : p,
-                             badge: String(configs.value.filter(c => (c.provider || 'tushare') === p).length) }))
+  // 页签不带 badge：数字计数无业务意义、且与其他容器页签风格不统一（用户裁定）
+  return ordered.map(p => ({ key: p, i18nKey: te('interfaces.provider.' + p) ? 'interfaces.provider.' + p : p }))
 })
 const configsByProvider = p => configs.value.filter(c => (c.provider || 'tushare') === p)
 // 批166：日志按源拆分（log.sync_id → config.id → provider；未知 id 归「其他」不丢行）
