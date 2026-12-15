@@ -197,21 +197,7 @@ def list_sync_config(payload: dict = Depends(require_perm("read"))):
     with get_conn() as conn:
         cur = conn.execute("SELECT id, name, tushare_api, pg_table, sync_mode, schedule, trade_day_filter, enabled, last_sync_date, last_sync_ts, last_sync_count, last_status, description, provider, supports_backfill, retention, retention_days FROM sync_config ORDER BY id")
         rows = cur.fetchall()
-    # V2-5：完整性聚合按 sid（快照现有 sid 列，每数据集各自完整度；修"同 freq 共享"bug）
-    from src.data_platform.integrity_freq_map import SYNC_ID_TO_FREQ
-    from src.data_platform.integrity_snapshot import aggregate_for_sync_ids
-    from src.web_api.routes.risk import _is_stale   # V2-5：stale 判定复用 risk 层4纯函数（原 import 本批误删，复审 P0 修回）
-    freq_ids: dict[str, list[str]] = {}
-    for sid0, f0 in SYNC_ID_TO_FREQ.items():
-        if f0:
-            freq_ids.setdefault(f0, []).append(sid0)
-    agg = aggregate_for_sync_ids(freq_ids)   # {sid: integrity|None}
-    def _integrity_of(sid0: str):
-        a = agg.get(sid0)
-        if not a:
-            return None
-        return {**a, "stale": _is_stale(SYNC_ID_TO_FREQ.get(sid0) or "1D", a.get("scanned_at"))}
-    return [{"id": r[0], "name": r[1], "tushare_api": r[2], "pg_table": r[3], "sync_mode": r[4], "schedule": r[5], "trade_day_filter": r[6], "enabled": r[7], "last_sync_date": r[8], "last_sync_ts": str(r[9]) if r[9] else None, "last_sync_count": r[10], "last_status": r[11], "description": r[12], "provider": r[13], "integrity": _integrity_of(r[0]),
+    return [{"id": r[0], "name": r[1], "tushare_api": r[2], "pg_table": r[3], "sync_mode": r[4], "schedule": r[5], "trade_day_filter": r[6], "enabled": r[7], "last_sync_date": r[8], "last_sync_ts": str(r[9]) if r[9] else None, "last_sync_count": r[10], "last_status": r[11], "description": r[12], "provider": r[13],
             # 批 99：能力真源（项层）——supports_backfill=该 handler 是否消费 backfill_from。
             # 前端回补表单的门由 sync_mode 改判本键（sync_mode 是形态标签、不参与分派）。
             # 批 108·步 3（裁定 H）：`start_floor` 一列三义已拆 ⇒ 本端点改出 `retention`

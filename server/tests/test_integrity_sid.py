@@ -249,19 +249,17 @@ class TestScanEndpoint:
 
 
 class TestSyncConfigIntegrity:
-    """复审 P0 回归钉：/sync/config 非空完整性聚合时 _is_stale不得NameError（局部 import 被误删过）。"""
-    def test_config_with_integrity_computes_stale(self):
+    """V2-7 反判定钉：/sync/config 不再返回 integrity 字段（完整度统一去数据检查页，防字段复活）。"""
+    def test_config_has_no_integrity_field(self):
         from types import SimpleNamespace
         from src.web_api.routes import sync as sync_routes
         row = ("trade_cal", "交易日历", "pro.trade_cal", "trade_cal", "full", "0 9 1 * *",
                "none", True, None, None, 0, "idle", "", "tushare", True, None, None)
         conn = MagicMock()
         conn.__enter__.return_value.execute.return_value = SimpleNamespace(fetchall=lambda: [row])
-        agg = {"trade_cal": {"pct": 95.0, "scanned_at": "2026-12-14T00:00:00+00:00"}}
-        with patch.object(sync_routes, "get_conn", return_value=conn), \
-             patch("src.data_platform.integrity_snapshot.aggregate_for_sync_ids", return_value=agg):
+        with patch.object(sync_routes, "get_conn", return_value=conn):
             out = sync_routes.list_sync_config()
-        assert isinstance(out[0]["integrity"]["stale"], bool)   # 非空 agg → truthy 分支必算 stale（曾NameError）
+        assert "integrity" not in out[0], "sync/config 不得复活 integrity 字段"
 
 
 class TestScanFullRefreshContract:

@@ -3000,8 +3000,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
     """统一同步/回补执行任务（V2 §4 M2）——唯一执行面。
 
     V2 breaking 契约：入参 action∈{sync,backfill,rebuild,auto-repair}×scope。
-    auto-repair：plan_repair → can_auto（V2-1 唯一闸）→ true 执行 / false 落
-    awaiting_input + confirm_token（跳过闸的子 job 由 M0 写 confirmed 标记）。
+    auto-repair（V2-7 解耦）：不读快照、不做策略判断——symbols_for_sid(sid,freq) 取
+    全标的，逐个 sync_symbol(auto) 实时判缺回补；无 awaiting_input/confirm_token。
     进度写 sync:job:{job_id}（单一源）；checkpoint 绑 job_id+gen（代次围栏）；
     终态单调（can_transition）；协作式取消在标的边界检查。
     """
@@ -3009,14 +3009,11 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
     from src.data_sync.engine import sync, sync_all, sync_symbol, backfill_symbol
     from src.data_sync.sync_lock import SyncLock
     from src.data_platform.integrity_freq_map import freq_of
-    from src.data_platform.integrity_snapshot import plan_repair
     from src.data_platform.integrity import sync_floor
-    from src.data_sync.lazy_repair import read_threshold
     from src.task_manager import complete_task, create_task, update_heartbeat
     from src.data_platform.job_lifecycle import (
-        RUNNING, CANCELLED, AWAITING_INPUT, checkpoint_key_v2, fence_ok, can_transition,
+        RUNNING, CANCELLED, checkpoint_key_v2, fence_ok, can_transition,
         live_lock_key, job_key, latest_key, now_iso)
-    from src.data_platform.repair_policy import can_auto
 
     task_id = self.request.id
     if origin == "manual":
@@ -3085,56 +3082,62 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                     last = ck.get(b"last_done", ck.get("last_done", ""))
                     resume_from = last.decode() if isinstance(last, bytes) else last
 
+        if action == "auto-repair":
+            # V2-7 解耦：回补不读快照、不做策略判断——对目标数据集全部标的逐个
+            # sync_symbol(auto) 实时判缺回补（每只幂等、_window_floors 尊重 retention）。
+            # 独立 for 循环、绕过 strategy dispatch（审 A P1：strategy 已无来源，
+            # 若只换 symbols 源仍走 dispatch 必误入 else 批量、根本不逐标的）。
+            freq = freq_of(sid)
+            if not freq:
+                # 能力门后端兜底：非完整性数据集不纳入缺口计算，直接 success。
+                _progress(status="success", reason="该类别不纳入完整性缺口计算",
+                          done=0, total=0, pct=100)
+                complete_task(task_id, "completed")
+                return {"status": "success", "reason": "skip freq"}
+            from src.data_platform.integrity_snapshot import symbols_for_sid
+            symbols = symbols_for_sid(sid, freq)   # SM 全标的（替代 plan.affected_symbols）
+            done = 0
+            total = len(symbols)
+            skip_until = resume_from if (resume_from and resume_from in symbols) else None
+            try:
+                for sym in symbols:
+                    if skip_until and sym != skip_until:
+                        continue
+                    if skip_until and sym == skip_until:
+                        skip_until = None  # 从断点标的开始补
+                    if _cancelled():
+                        _progress(status=CANCELLED, note="用户取消", done=done, total=total,
+                                  pct=round(done / total * 100, 1) if total else 0)
+                        complete_task(task_id, "cancelled", "用户取消")
+                        return {"status": CANCELLED, "reason": "用户取消"}
+                    res = sync_symbol(sid, sym, mode="auto")   # 单标的实时判缺+回补
+                    done += 1
+                    _progress(status="running", done=done, total=total, current=sym,
+                              pct=round(done / total * 100, 1) if total else 0,
+                              rows_pulled=res.get("pulled", 0), rows_saved=res.get("saved", 0))
+                    r.hset(ck_key, mapping={"job_id": task_id, "gen": gen, "last_done": sym,
+                                            "scope": scope,
+                                            "target": json.dumps(target, sort_keys=True, ensure_ascii=False),
+                                            "ts": _dt_now_iso()})
+                    r.expire(ck_key, 9000)
+                r.delete(ck_key)   # 成功终态删 ck（代次续跑仅用于同 job 重投递）
+                final = {"status": "success", "done": done, "total": total}
+                _progress(status=final["status"], done=done, total=total, pct=100,
+                          rows_pulled=0, rows_saved=0)
+                complete_task(task_id, "completed")
+                return final
+            except Exception as e:  # noqa: BLE001
+                logger.exception("repair_sync_task auto-repair %s 失败", sid)
+                _progress(status="error", error=f"{type(e).__name__}: {str(e)[:120]}")
+                complete_task(task_id, "failed", str(e)[:200])
+                raise
+
+        # 以下 backfill/rebuild/sync 沿用原 dispatch（auto-repair 已在上方提前 return）
         strategy = None
         plan_from = None
         plan_reason = ""
         plan_note = ""
-        plan = {}
-        confirmed_raw = r.hget(key, "confirmed")
-        confirmed = (confirmed_raw.decode() if isinstance(confirmed_raw, bytes) else confirmed_raw) == "1"
-
-        if action == "auto-repair":
-            if confirmed:
-                # confirm_token 子 job：M0 已 GETDEL 消费并写入 plan_json，跳过 can_auto 直接执行。
-                plan_json = r.hget(key, "plan_json")
-                plan = json.loads(plan_json.decode() if isinstance(plan_json, bytes) else (plan_json or "{}"))
-                strategy = plan.get("strategy") or "逐标的"
-                plan_reason, plan_note = plan.get("reason", ""), plan.get("note", "")
-                plan_from = plan.get("backfill_from")
-            else:
-                # 首次提交：任务内 plan_repair（读快照 <0.1s）→ can_auto 唯一闸。
-                freq = freq_of(sid)
-                if not freq:
-                    _progress(status="success", reason="该类别不纳入完整性缺口计算", done=0, total=0, pct=100)
-                    complete_task(task_id, "completed")
-                    return {"status": "success", "reason": "skip freq"}
-                market_meta = _build_market_meta(sid, freq, target)
-                plan = plan_repair(freq, th=read_threshold(), market_meta=market_meta, sid=sid)
-                strategy = plan["strategy"]
-                plan_from = plan.get("backfill_from")
-                plan_reason, plan_note = plan.get("reason", ""), plan.get("note", "")
-                if not can_auto(plan, read_threshold()):
-                    # can_auto=false（全量/超预算/画像不允许）→ 落 awaiting_input 非终态 + token。
-                    from src.data_platform.sync_confirm import make_confirm_token
-                    tok = make_confirm_token(job_id=task_id, sid=sid, action=action,
-                                             scope=scope, target=target, plan=plan, gen=gen)
-                    _progress(status=AWAITING_INPUT, strategy=strategy, reason=plan_reason,
-                              note=plan_note, api_calls=plan.get("api_calls", 0),
-                              rows=plan.get("rows", 0), confirm_token=tok,
-                              # §2.2 契约：progress 带 plan 对象供前端展示成本摘要（安全二次授权）。
-                              # M1 progress 把 plan_json 解析为 plan 字段返回。
-                              plan_json=json.dumps(plan, ensure_ascii=False),
-                              total=len(plan.get("affected_symbols") or []))
-                    complete_task(task_id, "pending_confirm", "等待用户确认")
-                    return {"status": AWAITING_INPUT, "confirm_token": tok}
-            _progress(strategy=strategy, reason=plan_reason, note=plan_note,
-                      api_calls=plan.get("api_calls", 0), rows=plan.get("rows", 0),
-                      total=len(plan.get("affected_symbols") or []))
-            if strategy == "不补":
-                _progress(status="success", done=0, pct=100, reason=plan.get("reason", ""))
-                complete_task(task_id, "completed")
-                return {"status": "success", "strategy": "不补"}
-        elif action == "rebuild":
+        if action == "rebuild":
             strategy = "全量"
         elif action == "backfill":
             strategy = "按日批量" if scope == "dataset" else "逐标的"
@@ -3143,8 +3146,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
         _progress(strategy=strategy)  # 显式分支策略也要落进度
 
         try:
-            # 逐标的清单来源：auto-repair=plan.affected_symbols；scope=symbol=target.symbol
-            symbols = list(plan.get("affected_symbols") or []) if action == "auto-repair" else []
+            # 逐标的清单来源：scope=symbol=target.symbol（auto-repair 已在上方独立循环处理）
+            symbols = []
             if scope == "symbol":
                 symbols = [target.get("symbol")]
             if strategy == "逐标的" or scope == "symbol":
@@ -3224,36 +3227,3 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
             complete_task(task_id, "failed", str(e)[:200])
             raise
 
-
-def _build_market_meta(sid: str, freq: str, target: dict) -> dict:
-    """构造层1 plan_repair 所需的 market_meta（层3 合法调层3/层2）。"""
-    from src.data_platform.db import get_conn
-    from src.data_sync.engine import _get_pro_api
-    adapter, kind, _freq, _bt = _get_pro_api(sid)
-    out = {"_sid": sid}   # sid 注入，供层1 plan_repair 调 check_retention 判 per-sid retention（I10）
-    # available_range 是 kind 级固定能力——查一次复用，避免全标的 N 次（设计层 P1-2 零 N+1）。
-    try:
-        src_range = adapter.available_range(kind)
-        source_earliest = src_range[0] if src_range else None
-    except Exception:
-        source_earliest = None
-    symbols = target.get("symbols") or ([target["symbol"]] if target.get("symbol") else [])
-    if not symbols:
-        # V2-5：裸 SQL 下沉层1（禁路由内联SQL守门）+ 按 sid 过滤（scope 一致）
-        from src.data_platform.integrity_snapshot import read_all
-        symbols = [r["symbol"] for r in read_all(freq, sid=sid)]
-    # inception 逐标的——批量取（ANY），避免每标的各开一次连接。
-    # integrity_snapshot.symbol 已是 vt_symbol 形态（与 security_master.vt_symbol 同键空间）。
-    inception_by_vt: dict[str, str] = {}
-    try:
-        with get_conn() as conn:
-            for row in conn.execute(
-                    "SELECT vt_symbol, list_date FROM security_master WHERE vt_symbol = ANY(%s)",
-                    (list(symbols),)).fetchall():
-                inception_by_vt[row[0]] = row[1]
-    except Exception:
-        pass
-    for sym in symbols:
-        out[sym] = {"inception": inception_by_vt.get(sym),
-                    "source_earliest": source_earliest}
-    return out

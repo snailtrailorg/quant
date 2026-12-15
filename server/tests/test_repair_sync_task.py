@@ -86,23 +86,47 @@ class TestDispatch:
         assert any(c.args == ("astock_daily",) for c in SL.call_args_list)
         assert any(c.args == ("job:test-job-1",) for c in SL.call_args_list)
 
-    def test_auto_injects_market_meta(self):
-        """auto 必须传 market_meta 给 plan_repair（画像不阉割，I7）。"""
+    def test_auto_repair_decoupled_from_snapshot(self):
+        """V2-7：auto-repair 不调 plan_repair、走 symbols_for_sid 全标的逐标的（审 A P1）。"""
+        from contextlib import ExitStack
         from src.scheduler.tasks import repair_sync_task
         r = _FakeRedis()
-        plan = {"strategy": "不补", "reason": "test", "affected_symbols": [], "backfill_from": None}
+        calls = []
+        def _sync(sid, sym, mode):
+            calls.append((sid, sym, mode))
+            return {"status": "uptodate", "pulled": 0, "saved": 0}
+        patches = _base_patches(r, sync_symbol=_sync)
+        with ExitStack() as stack:
+            for p in patches:
+                stack.enter_context(p)
+            pr = stack.enter_context(patch("src.data_platform.integrity_snapshot.plan_repair"))
+            sfs = stack.enter_context(patch(
+                "src.data_platform.integrity_snapshot.symbols_for_sid", return_value=["A", "B"]))
+            bulk = stack.enter_context(patch("src.data_sync.engine.sync"))
+            stack.enter_context(patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"))
+            out = _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
+                            scope="dataset", target={}, origin="manual", gen=1)
+        pr.assert_not_called()   # 不再读快照/做策略判断
+        sfs.assert_called_once_with("astock_daily", "1D")
+        bulk.assert_not_called()   # 不得误入 strategy dispatch 的批量 else 分支
+        assert calls == [("astock_daily", "A", "auto"), ("astock_daily", "B", "auto")]
+        assert out["status"] == "success" and out["done"] == 2 and out["total"] == 2
+
+    def test_auto_repair_freq_none_early_return(self):
+        """V2-7 能力门后端兜底：freq_of=None（如 trade_cal）→ success skip、不逐标的。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
         with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
-             patch("src.data_platform.repair_policy.can_auto", return_value=True), \
-             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
-             patch("src.scheduler.tasks._build_market_meta", return_value={"A": {"inception": None, "source_earliest": None}}), \
-             patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
-             patch("src.data_platform.integrity_snapshot.plan_repair", return_value=plan) as pr:
-            _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
-                      scope="dataset", target={}, origin="manual", gen=1)
-        assert pr.called
-        assert "market_meta" in pr.call_args.kwargs, "plan_repair 必须收到 market_meta"
+             patch("src.data_sync.sync_lock.SyncLock"), \
+             patch("src.data_platform.integrity_snapshot.symbols_for_sid") as sfs, \
+             patch("src.data_sync.engine.sync_symbol") as ssym:
+            out = _run_task(repair_sync_task, sid="trade_cal", action="auto-repair",
+                            scope="dataset", target={}, origin="manual", gen=1)
+        assert out == {"status": "success", "reason": "skip freq"}
+        sfs.assert_not_called()
+        ssym.assert_not_called()
 
 
 class TestLifecycle:
@@ -120,18 +144,15 @@ class TestLifecycle:
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}):
             SL.return_value.acquired = True
-            # 逐标的策略：auto-repair 逐标的
-            with patch("src.data_platform.repair_policy.can_auto", return_value=True), \
-                 patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
-                 patch("src.scheduler.tasks._build_market_meta", return_value={}), \
-                 patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
-                 patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
-                     "strategy": "逐标的", "reason": "test",
-                     "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
-                _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
-                          scope="dataset", target={}, origin="manual", gen=1)
+            # V2-7：auto-repair 从 symbols_for_sid 取全标的，checkpoint 续跑语义不变
+            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+                 patch("src.data_platform.integrity_snapshot.symbols_for_sid",
+                       return_value=["A", "B", "C"]):
+                out = _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
+                                scope="dataset", target={}, origin="manual", gen=1)
         # 断点 B：跳过 A，从 B 开始补 B、C
         assert calls == ["B", "C"], f"应从 last_done 续跑，实际 {calls}"
+        assert out["done"] == 2 and out["total"] == 3
 
     def test_cancel_stops_at_symbol_boundary(self):
         """cancel_requested=1 → 标的边界停（软取消，I8）。"""
@@ -148,13 +169,9 @@ class TestLifecycle:
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_sync.engine.sync_symbol", side_effect=_sync):
             SL.return_value.acquired = True
-            with patch("src.data_platform.repair_policy.can_auto", return_value=True), \
-                 patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
-                 patch("src.scheduler.tasks._build_market_meta", return_value={}), \
-                 patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
-                 patch("src.data_platform.integrity_snapshot.plan_repair", return_value={
-                     "strategy": "逐标的", "reason": "test",
-                     "affected_symbols": ["A", "B", "C"], "backfill_from": "20200101"}):
+            with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
+                 patch("src.data_platform.integrity_snapshot.symbols_for_sid",
+                       return_value=["A", "B", "C"]):
                 out = _run_task(repair_sync_task, sid="astock_daily", action="auto-repair",
                                 scope="dataset", target={}, origin="manual", gen=1)
         assert out["status"] == "cancelled"
@@ -249,32 +266,31 @@ class TestPolicyDiscardReal:
         assert "600000.XSHG" in plan.get("affected_symbols", [])
 
 
-class TestAutoGateE2E:
-    """§10 自动闸验收：auto-repair 落 awaiting_input 且 sync_all 零调用（安全二次授权）。"""
+class TestAutoRepairNoGate:
+    """V2-7：auto-repair 无策略闸/无 awaiting_input——全标的逐标的实时判缺（安全由 sync_symbol 自身保证）。"""
 
-    def test_full_plan_lands_awaiting_input_without_sync_all(self):
+    def test_no_awaiting_input_all_symbols_processed(self):
         from src.scheduler.tasks import repair_sync_task
         r = _FakeRedis()
-        # S_FULL 画像 + can_auto=false（超预算/不可自动）→ 应落 awaiting_input。
-        plan = {"strategy": "全量", "reason": "缺口过大需确认", "affected_symbols": [],
-                "backfill_from": None, "api_calls": 4241, "rows": 11046}
+        calls = []
         with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
-             patch("src.data_platform.repair_policy.can_auto", return_value=False), \
              patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
-             patch("src.scheduler.tasks._build_market_meta", return_value={"_sid": "cb_daily"}), \
-             patch("src.data_sync.lazy_repair.read_threshold", return_value=None), \
-             patch("src.data_platform.integrity_snapshot.plan_repair", return_value=plan), \
-             patch("src.data_platform.sync_confirm.make_confirm_token", return_value="tok-e2e"), \
+             patch("src.data_platform.integrity_snapshot.symbols_for_sid", return_value=["A", "B"]), \
+             patch("src.data_sync.engine.sync_symbol",
+                   side_effect=lambda s, sym, mode: calls.append(sym) or
+                   {"status": "uptodate", "pulled": 0, "saved": 0}), \
              patch("src.data_sync.engine.sync_all") as sall, \
-             patch("src.data_sync.sync_lock.SyncLock") as SL:
-            SL.return_value.acquired = True
+             patch("src.data_sync.engine.sync") as bulk, \
+             patch("src.data_sync.sync_lock.SyncLock"):
             out = _run_task(repair_sync_task, sid="cb_daily", action="auto-repair",
                             scope="dataset", target={}, origin="manual", gen=1)
-        assert out.get("status") == "awaiting_input", out
-        assert out.get("confirm_token") == "tok-e2e"
-        sall.assert_not_called()   # 全量绝不被自动执行
+        assert out["status"] == "success"   # 无策略闸 → 不再落 awaiting_input
+        assert calls == ["A", "B"]           # 全标的逐标的，不取舍
+        sall.assert_not_called()
+        bulk.assert_not_called()
+        assert r.hget("sync:job:test-job-1", "confirm_token") is None   # 无 confirm_token 落盘
 
 
 class _StrictRedis(_FakeRedis):
