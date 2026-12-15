@@ -366,8 +366,9 @@ class TestDelistedRegistration:
 
 
 class TestPreFloorDelistIntegrity:
-    """V2-8 D2：退市日 < 全局地板 ⇒ complete(pct=100)；边界严格 `<`、未退市不豁免。
-
+    """V2-8/V2-9 D2：地板前无数据属正常的历史品种 ⇒ complete(pct=100)。
+    V2-8：退市日<地板；V2-9 补全：未退市但 bar 末日<地板（老分级基金等）。
+    边界严格 `<`；活跃标的(last>=地板)不豁免。
     直接调层1 compute_integrity_items（单一真源），patch 其依赖使计算链真被 mock。
     """
     @staticmethod
@@ -429,11 +430,20 @@ class TestPreFloorDelistIntegrity:
         assert it["status"] == "missing" and it["pct"] == 0
         assert out["summary"]["missing"] == 1 and out["summary"]["complete"] == 0
 
-    def test_not_delisted_with_pre_floor_bars_is_missing(self):
-        """未退市(delist=None) + bar全地板前 → 不豁免 → missing（无 delist 映射）。"""
+    def test_not_delisted_with_pre_floor_bars_is_complete(self):
+        """V2-9：未退市(delist=None) + bar全地板前 → 历史品种 → complete（语义变更）。"""
         from datetime import date
-        rows = [("110062.XSHG", 100, 100, date(2015, 1, 1), date(2017, 1, 1))]
+        rows = [("150001.XSHE", 709, 709, date(2007, 9, 21), date(2012, 7, 13))]
         out = self._run(rows, {})
         it = out["items"][0]
-        assert it["status"] == "missing" and it["pct"] == 0
-        assert out["summary"]["missing"] == 1 and out["summary"]["complete"] == 0
+        assert it["status"] == "complete" and it["pct"] == 100
+        assert out["summary"]["missing"] == 0 and out["summary"]["complete"] == 1
+
+    def test_active_last_after_floor_not_exempt(self):
+        """V2-9：活跃标的 last>=地板 → 不豁免，按 pct 正常判定（不误伤）。"""
+        from datetime import date
+        rows = [("510300.XSHG", 100, 100, date(2021, 1, 1), date(2025, 12, 1))]
+        out = self._run(rows, {})
+        it = out["items"][0]
+        assert it["status"] == "partial" and it["expected"] > 0 and it["pct"] < 100
+        assert out["summary"]["complete"] == 0

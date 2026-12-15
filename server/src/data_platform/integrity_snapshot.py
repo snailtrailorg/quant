@@ -326,8 +326,12 @@ def compute_integrity_items(freq: str, sid: str | None = None) -> dict:
     for sym, cnt, cnt_eff, first, last in rows:
         # D2（A P1）：退市日与「地板前退市」判据必须在 for 首行算——无bar分支之前就要取到。
         _dl = _delist.get(sym)
-        _pre_floor_delist = _dl is not None and _floor is not None and _dl < _floor
-        if (not first or not last or cnt == 0) and _pre_floor_delist:
+        # V2-9：地板前无数据属正常的历史品种，无论有无退市登记一律 complete。
+        # ①有退市日且退市在地板前（V2-8 原逻辑）②无退市登记但 bar 末日在地板前（老分级基金等）。
+        _pre_floor_history = (_floor is not None) and (
+            (_dl is not None and _dl < _floor)
+            or (_dl is None and last is not None and last < _floor))
+        if (not first or not last or cnt == 0) and _pre_floor_history:
             complete += 1
             items.append({"symbol": sym, "local_count": cnt, "first": None, "last": None,
                           "expected": 0, "pct": 100, "status": "complete",
@@ -343,7 +347,7 @@ def compute_integrity_items(freq: str, sid: str | None = None) -> dict:
         _last_eff = min(last, _dl) if (_dl is not None and _dl < last) else last
         _first_eff = max(first, _floor) if _floor else first
         _cnt_eff = cnt_eff if _floor is not None else cnt
-        if _last_eff < _first_eff and _pre_floor_delist:
+        if _last_eff < _first_eff and _pre_floor_history:
             complete += 1
             items.append({"symbol": sym, "local_count": cnt, "first": first, "last": last,
                           "expected": 0, "pct": 100, "status": "complete",
