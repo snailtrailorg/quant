@@ -872,7 +872,8 @@ def _sync_astock_list(cfg: dict, end_date: str, backfill_from: str | None = None
     # 避免 347 只无 bar 标的进 symbols_for_sid 使面板膨胀。D 行后写，delist_date 不被 L 空值抹除。
     try:
         with rate_limit_context(_ds, "stock_basic"):
-            df_d = adapter.fetch_supply(kind, sub, list_status="D")
+            df_d = adapter.fetch_supply(kind, sub, list_status="D",
+                                        fields="ts_code,name,industry,market,delist_date")  # 显式要delist_date（默认fields无此列）
             _ds.record_usage(api_calls=1, api_name="stock_basic", provider=_ds.provider)
         d_rows = [(r.get("ts_code"), r.get("name"), r.get("industry"), r.get("market"),
                    str(r.get("delist_date", "")))

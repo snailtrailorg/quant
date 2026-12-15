@@ -343,6 +343,10 @@ class TestDelistedRegistration:
                         if "asset_static_info" in str(c)]
         # SM upsert 含 L(1) + D 有 bar(2) = 3，不含无 bar 的 999999
         assert len(upserted) == 3
+        # 回归钉（真实 tushare：默认 fields 无 delist_date 列）：D 调用必须显式 fields 含 delist_date
+        d_call = [c for c in ga.return_value.fetch_supply.call_args_list
+                  if c.kwargs.get("list_status") == "D"][0]
+        assert "delist_date" in d_call.kwargs.get("fields", "")
         delisted_vts = {r[0] for r in upserted if r[3] == "stock"}   # 元组序: (vt,"astock",exch,"stock",board,...)
         assert "000004.XSHE" in delisted_vts and "920305.BJSE" in delisted_vts
         assert "999999.XSHE" not in delisted_vts
