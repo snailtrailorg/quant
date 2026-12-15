@@ -48,27 +48,18 @@
       <el-table-column v-if="colOn('last_sync_ts')" prop="last_sync_ts" :label="t('dataManage.syncTime')" min-width="150">
         <template #default="{ row }">{{ row.last_sync_ts ? fmtTime.s(row.last_sync_ts) : '-' }}</template>
       </el-table-column>
-      <el-table-column prop="integrity" :label="t('dataManage.integrityRate')" min-width="130">
-        <template #default="{ row }">
-          <template v-if="row.integrity">
-            <span :style="{ color: row.integrity.pct >= 99 ? 'var(--success)' : row.integrity.pct > 0 ? 'var(--warn-fill)' : 'var(--critical)' }">{{ row.integrity.pct }}%</span>
-            <div style="color: var(--text-secondary); font-size: var(--fs-xs)">{{ row.integrity.scanned_at ? fmtTime.s(row.integrity.scanned_at) : '-' }}</div>
-          </template>
-          <span v-else style="color: var(--text-secondary)">—</span>
-        </template>
-      </el-table-column>
       <el-table-column v-if="colOn('enabled')" prop="enabled" :label="t('common.enable')" min-width="70">
         <template #default="{ row }">
           <el-switch v-model="row.enabled" @change="onToggle(row)" />
         </template>
       </el-table-column>
-      <!-- 操作列：同步+策略回补(按缺口显隐)+全量重建+编辑+管理标的 -->
+      <!-- 操作列：同步+策略回补(可回补sid显隐)+全量重建+编辑+管理标的 -->
       <el-table-column prop="actions" :label="t('common.action')" width="200" class-name="action-col">
         <template #default="{ row }">
           <IconBtn size="small" :icon="Refresh" :title="t('dataManage.syncBtn')" @click="onTrigger(row)" :loading="busy(row.id) === 'increment'" :disabled="navReadonly || !!busy(row.id)" />
-          <IconBtn v-if="row.integrity && (row.integrity.pct < 100 || row.status !== 'complete')" size="small" :icon="MagicStick"
-                   :title="t('dataManage.strategyRepair') + (row.integrity.pct != null ? ' ' + row.integrity.pct + '%' : '')"
-                   @click="openRepairDialog(row, 'auto')" :loading="busy(row.id) === 'auto' || busy(row.id) === 'history'" :disabled="navReadonly || row.integrity.stale || !!busy(row.id)" />
+          <IconBtn v-if="repairableSids.includes(row.id)" size="small" :icon="MagicStick"
+                   :title="t('dataManage.strategyRepair')"
+                   @click="openRepairDialog(row, 'auto')" :loading="busy(row.id) === 'auto' || busy(row.id) === 'history'" :disabled="navReadonly || !!busy(row.id)" />
           <IconBtn size="small" :icon="RefreshRight" :title="t('dataManage.fullRebuild')" @click="openRepairDialog(row, 'rebuild')" v-if="hasFullRebuild(row.id)" :loading="busy(row.id) === 'rebuild'" :disabled="navReadonly || !!busy(row.id)" />
           <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openCron(row)" />
           <IconBtn size="small" :icon="Setting" :title="t('dataManage.manageSymbols')" @click="goSymbols(row)" v-if="isPerSymbol(row.id)" />
@@ -248,13 +239,15 @@ import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRouter } from 'vue-router'
-import api, { meOnce, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
+import api, { meOnce, submitJob as submitJobApi, getJobProgress, apiErr, getCheckableSids } from '../api'
 import RepairDialog from '../components/RepairDialog.vue'
 
 const { t, te } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
 const router = useRouter()
 const configs = ref([])
+// V2-7：可逐标的回补的 5 日线 sid（真源=checkable-sids 端点，与数据检查页页签同源）
+const repairableSids = ref([])
 // 批166：源页签（provider distinct 稳定序；计数走 TabsShell badge）
 const _PROVIDER_ORDER = ['tushare', 'binance', 'okx', 'joinquant', 'xtp']
 const activeProvider = ref('tushare')
@@ -624,7 +617,17 @@ const onDelete = async (row) => {
     await load()
   } catch {}
 }
-onMounted(load)
+// V2-7：能力门——只取 checkable-sids 的 5 个日线 sid（排除 __unclassified__ 伪页签）；
+// 端点失败=按钮不显示（fail-closed，不裸显假按钮）
+const loadRepairableSids = async () => {
+  try {
+    const list = await getCheckableSids() || []
+    repairableSids.value = list.filter(x => x.sid !== '__unclassified__' && x.freq === '1D').map(x => x.sid)
+  } catch {
+    repairableSids.value = []
+  }
+}
+onMounted(() => { load(); loadRepairableSids() })
 onUnmounted(stopPoll)
 
 // 编辑弹窗（批16 操作收编，吸收原 Cron 弹窗；footer 删除用的行对象按 id 反查）
