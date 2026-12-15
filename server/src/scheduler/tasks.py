@@ -3098,6 +3098,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
             symbols = symbols_for_sid(sid, freq)   # SM 全标的（替代 plan.affected_symbols）
             done = 0
             total = len(symbols)
+            rows_pulled_total = 0   # 逐标的累计——终态进度如实回显（P3：旧代码终态写0清零）
+            rows_saved_total = 0
             skip_until = resume_from if (resume_from and resume_from in symbols) else None
             try:
                 for sym in symbols:
@@ -3112,6 +3114,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                         return {"status": CANCELLED, "reason": "用户取消"}
                     res = sync_symbol(sid, sym, mode="auto")   # 单标的实时判缺+回补
                     done += 1
+                    rows_pulled_total += res.get("pulled", 0) or 0
+                    rows_saved_total += res.get("saved", 0) or 0
                     _progress(status="running", done=done, total=total, current=sym,
                               pct=round(done / total * 100, 1) if total else 0,
                               rows_pulled=res.get("pulled", 0), rows_saved=res.get("saved", 0))
@@ -3121,9 +3125,10 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                                             "ts": _dt_now_iso()})
                     r.expire(ck_key, 9000)
                 r.delete(ck_key)   # 成功终态删 ck（代次续跑仅用于同 job 重投递）
-                final = {"status": "success", "done": done, "total": total}
+                final = {"status": "success", "done": done, "total": total,
+                         "rows_pulled": rows_pulled_total, "rows_saved": rows_saved_total}
                 _progress(status=final["status"], done=done, total=total, pct=100,
-                          rows_pulled=0, rows_saved=0)
+                          rows_pulled=rows_pulled_total, rows_saved=rows_saved_total)
                 complete_task(task_id, "completed")
                 return final
             except Exception as e:  # noqa: BLE001

@@ -94,7 +94,8 @@ class TestDispatch:
         calls = []
         def _sync(sid, sym, mode):
             calls.append((sid, sym, mode))
-            return {"status": "uptodate", "pulled": 0, "saved": 0}
+            # P3 钉：每标的 pulled/saved 非零，终态须累计而非清零
+            return {"status": "success", "pulled": 3, "saved": 2}
         patches = _base_patches(r, sync_symbol=_sync)
         with ExitStack() as stack:
             for p in patches:
@@ -111,6 +112,13 @@ class TestDispatch:
         bulk.assert_not_called()   # 不得误入 strategy dispatch 的批量 else 分支
         assert calls == [("astock_daily", "A", "auto"), ("astock_daily", "B", "auto")]
         assert out["status"] == "success" and out["done"] == 2 and out["total"] == 2
+        # P3 回归钉：终态 rows 累计（2 标的 × pulled3/saved2 = 6/4），不得写 0 清零
+        assert out["rows_pulled"] == 6 and out["rows_saved"] == 4
+        term = r.hgetall("sync:job:test-job-1")
+        def _g(k):
+            v = term.get(k.encode()) or term.get(k)
+            return v.decode() if isinstance(v, bytes) else v
+        assert int(_g("rows_pulled") or 0) == 6 and int(_g("rows_saved") or 0) == 4
 
     def test_auto_repair_freq_none_early_return(self):
         """V2-7 能力门后端兜底：freq_of=None（如 trade_cal）→ success skip、不逐标的。"""
