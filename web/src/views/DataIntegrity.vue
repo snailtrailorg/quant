@@ -1,8 +1,10 @@
 <template>
   <el-card>
     <template #header>
-      <!-- V2-6：删标题/上次扫描/提示三处废话；扫描按钮放页签行下方标题栏（本 card header），圆形图标统一风格 -->
-      <div style="display: flex; justify-content: flex-end; align-items: center">
+      <!-- V2-6：删标题/上次扫描/提示三处废话；标题栏左侧保留 freq 上下文"日线数据完整性"（一次标注，
+           不在每个页签重复），右侧扫描按钮 IconBtn 圆形图标。freq 正交维度、当前全 1D。 -->
+      <div style="display: flex; justify-content: space-between; align-items: center">
+        <span style="color: var(--text-secondary); font-size: var(--fs-sm)">{{ t('dataIntegrity.freqNote') }}</span>
         <IconBtn v-if="sid !== '__unclassified__'" :icon="Refresh" :title="t('dataIntegrity.scanNow')"
                  :loading="scanning" :disabled="navReadonly" @click="onScan" />
       </div>

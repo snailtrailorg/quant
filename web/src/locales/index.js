@@ -644,6 +644,7 @@ mail: '邮件 SMTP',
     health: {
       },
         dataIntegrity: {
+      freqNote: '日线数据完整性',
       unclassified: '未分类（SM 未登记）', unclassifiedHint: '这些标的在证券主档无品类登记、无法派生数据集；供人工排查，不可回补。',
       complete: '完整',
       partial: '部分',
@@ -2156,6 +2157,7 @@ mail: 'Email SMTP',
     health: {
       },
         dataIntegrity: {
+      freqNote: 'Daily Data Integrity',
       unclassified: 'Unclassified (not in SM)', unclassifiedHint: 'These symbols have no category in Security Master and no derivable dataset; for manual review, no repair.',
       complete: 'Complete',
       partial: 'Partial',
@@ -3893,6 +3895,7 @@ mail: 'Email SMTP',
         "more": "更多",
       },
             dataIntegrity: {
+        "freqNote": "日線資料完整性",
         "unclassified": "未分類（SM 未登錄）", "unclassifiedHint": "這些標的在證券主檔無品類登錄、無法派生資料集；供人工排查，不可回補。",
         "complete": "完整",
         "partial": "部分",
