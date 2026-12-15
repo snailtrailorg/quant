@@ -4,7 +4,7 @@
 > 关联：V2-5 收官。设计真源＝`flow/方案/V2-6-扫描full-refresh与退市生命周期-20261215.md`（commit f3b43d3，双盲审闭合）。
 
 ## 目标
-扫描改 full refresh（扫描前清对应类别快照，源数据删了重扫自然消失）；退市股补登记进 SM（带 delist_date、只写 SM 不写 asset_static_info、只补有 bar 的）、归入 astock_daily；清 158008.OF 孤例；UI 三点（页签多语验证/扫描按钮移页签栏右侧圆形图标/删界面废话）。做完：未分类页签清空、退市股正常归类、快照不再滞留、UI 清爽。
+扫描改 full refresh（扫描前清对应类别快照，源数据删了重扫自然消失）；退市股补登记进 SM（带 delist_date、只写 SM 不写 asset_static_info、只补有 bar 的）、归入 astock_daily；清 158008.OF 孤例；UI 三点（页签多语验证/扫描按钮放页签行下方标题栏（圆形图标）/删界面废话）。做完：未分类页签清空、退市股正常归类、快照不再滞留、UI 清爽。
 
 ## 现状（已实证）
 | # | 事实 | 锚点 |
@@ -18,7 +18,7 @@
 | 7 | 实测 delist_date=bar last+1 交易日 > last→min(last,delist_date)=last 截断不触发、pct=100%（靠无退市后 bar） | prod 实测 |
 | 8 | 回补链无退市拦截；backfill_symbol 拉空返 status="empty" 不删旧 | integrity_snapshot.py:115-136；tasks.py:3142-3179；engine.py:4560 |
 | 9 | 页签 label 走 i18nKey(market_key)，locales 三语 mk_*/unclassified 齐全；扫描按钮在每页签 card header；界面有标题/上次扫描/repairHint 三处"废话" | DataCheck.vue:19；DataIntegrity.vue:5-21；locales:1423/2914/4862 |
-| 10 | IconBtn 全站圆形图标按钮统一组件（--icon-btn 令牌）；TabsShell 有 #tabs 槽无 #actions | IconBtn.vue；TabsShell.vue:38-45 |
+| 10 | IconBtn 全站圆形图标按钮统一组件（--icon-btn 令牌）；扫描按钮当前在 DataIntegrity card header（页签行下方标题栏），每页签一个 | IconBtn.vue；DataIntegrity.vue:11 |
 
 ## 依赖（就绪）
 V2-5 已上产（`dc4a9fc`）；方案定稿（`f3b43d3`）；prod API/迁移通道就绪；dev 库只读可查。
@@ -28,7 +28,7 @@ V2-5 已上产（`dc4a9fc`）；方案定稿（`f3b43d3`）；prod API/迁移通
 
 ## 产出
 **后端**：迁移 `0219_purge_orphan_of_snapshot.py`（清 158008.OF）；`integrity_snapshot.py`（replace_all 加 sid+两 DELETE+空 rows guard）；`risk.py`（scan 空集 skipped + 调 replace_all(freq,sid,rows)）；`engine.py`（_sync_astock_list 两次 fetch L+D、D 行只写 SM+只补有 bar 交集+D 后写）；`security_master.py`（delist_date 改 COALESCE）。
-**前端**：`TabsShell.vue`（加 #actions 槽）；`DataCheck.vue`（持 scanning/onScan、提供 IconBtn 到 #actions）；`DataIntegrity.vue`（删三处废话、接收刷新信号）；`api.js`/locales（删废话 i18n 键三语）。
+**前端**：`DataIntegrity.vue`（card header 删三处废话、扫描按钮改 IconBtn 圆形图标、onScan 留本组件）；`locales`（删废话 i18n 键三语）。**TabsShell.vue / DataCheck.vue 不改**（按钮放页签行下方标题栏＝DataIntegrity card header，非页签同行——避免改全局共享组件）。
 **测试**：新增/改 `tests/test_integrity_sid.py`（full refresh 两 DELETE+空集+回滚、退市只写 SM、COALESCE、迁移 0219）；既有相关测试更新。
 
 ## 限定范围
@@ -69,9 +69,9 @@ scan_integrity_api: symbols_for_sid 空 → {"status":"skipped","reason":"sid �
 
 ### 前端
 ```
-TabsShell.vue: 加 <slot name="actions" :tab="currentKey"> 在 el-tabs 行右侧（用 flex 布局包裹 el-tabs + actions，actions 槽与 tabs 同排）
-DataCheck.vue: 持 scanning ref + onScan(activeSid)（调 scanDataIntegrity(freq,sid)，成功通知 DataIntegrity 刷新）；<template #actions="{tab}"><IconBtn v-if="tab!=='__unclassified__'" :icon="Refresh" :title="t('dataIntegrity.scanNow')" :loading="scanning" @click="onScan(tab)"/></template>
-DataIntegrity.vue: 删 header 标题/扫描按钮/上次扫描行/repairHint el-alert；接收 refreshToken prop（watch 触发 load）
+TabsShell.vue: 不改（全局共享，避免影响 Screener/DataOps/Observe/Settings 4 页）
+DataCheck.vue: 不改（仅 v-if=tabs.length 延迟挂载，V2-5 已有）
+DataIntegrity.vue: el-card header 删标题 t('dataIntegrity.title')/上次扫描行 scannedAt+stale/repairHint el-alert；保留扫描按钮并改 <IconBtn :icon="Refresh" :title="t('dataIntegrity.scanNow')" :loading="scanning" :disabled="navReadonly" @click="onScan"/>（v-if="sid!=='__unclassified__'"）；onScan 仍在本组件内调 scanDataIntegrity(props.freq, props.sid)（数据流不变）。空态 el-empty 的扫描按钮保留文字引导（空态需明确 CTA，非"废话"）。
 api.js: 无新端点；locales 三语删 dataIntegrity.title/lastScan/stale/fresh/repairHint 键（若成孤儿被 check-orphans 拦则必删）
 ```
 注：页签 label 多语底子已有（market_key + mk_* 三语），本批只验收不重复造。
@@ -83,7 +83,7 @@ api.js: 无新端点；locales 三语删 dataIntegrity.title/lastScan/stale/fres
 - `cd web && npm run build` → 绿（i18n 三语对称/0 孤儿/0 缺失，删废话键后无残留）
 - 全仓 grep：asset_static_info 写入路径无退市股（P0）；无孤儿 i18n 键
 - 上产前 EXPLAIN/数据核对：dev 只读查 sid=NULL 278（前态）、prod 6（实测）；确认只清 .OF 孤例
-- 上产后 curl：**迁移后 `count(*) WHERE symbol='158008.OF'`=0**；SM 实查 5 只退市股有行+delist_date 非空；**部署后重扫 astock_daily** → 5 只归入 astock_daily（pct=100%）、未分类页签 sid IS NULL 行数=0（前后对比）；sync-config/Dashboard 数字符合预期（新增 N 行=N 只有 bar 退市股）；切 en/zh-tw 页签 label 变化；扫描按钮在页签栏右侧圆形图标、未分类不显示；界面无标题/上次扫描/提示废话
+- 上产后 curl：**迁移后 `count(*) WHERE symbol='158008.OF'`=0**；SM 实查 5 只退市股有行+delist_date 非空；**部署后重扫 astock_daily** → 5 只归入 astock_daily（pct=100%）、未分类页签 sid IS NULL 行数=0（前后对比）；sync-config/Dashboard 数字符合预期（新增 N 行=N 只有 bar 退市股）；切 en/zh-tw 页签 label 变化；扫描按钮在页签行下方标题栏（DataIntegrity card header）、圆形图标、未分类不显示；界面无标题/上次扫描/提示废话
 
 ## mock 方式
 - DB：patch `src.data_platform.integrity_snapshot.get_conn` / `src.data_sync.engine.get_conn` / `src.data_platform.db.get_conn`（函数内 from import 按实际路径）；MagicMock 记录 execute SQL 断言两 DELETE + INSERT + commit。

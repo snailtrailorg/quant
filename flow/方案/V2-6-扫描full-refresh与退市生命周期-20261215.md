@@ -1,7 +1,7 @@
 # V2-6 扫描 full refresh + 退市标的生命周期管理（设计层方案）
 
 > 状态：待定稿（双盲审修订中）。立项 2026-12-15。来源＝V2-5 上产后未分类页签实证。
-> 裁定脉络：①用户"'删 bar 后清快照'糟糕透顶，扫描前清对应类别快照保持最新"（full refresh）；②用户"退市选方案二：补退市标记+时间，正常维护，退市后不算缺口，退市前照常回补"；③用户"先清 158008.OF"（并入本批迁移）；④用户 UI 三点（2026-12-15）：页签多语种、扫描按钮移到页签栏右侧圆形图标、删界面废话；⑤用户"按 sid 扫描"决策回顾——性能理由已被证伪（实测 25s vs 全表 18s+），但**隔离+full refresh 价值独立成立**，维持按 sid。
+> 裁定脉络：①用户"'删 bar 后清快照'糟糕透顶，扫描前清对应类别快照保持最新"（full refresh）；②用户"退市选方案二：补退市标记+时间，正常维护，退市后不算缺口，退市前照常回补"；③用户"先清 158008.OF"（并入本批迁移）；④用户 UI 三点（2026-12-15）：页签多语种、扫描按钮**放页签行下方的标题栏**（非页签同行）、圆形图标、删界面废话；⑤用户"按 sid 扫描"决策回顾——性能理由已被证伪（实测 25s vs 全表 18s+），但**隔离+full refresh 价值独立成立**，维持按 sid。
 > 纪律：不破坏注册/分层、不糊弄、全面性。
 
 ## 1. 问题与目标
@@ -18,7 +18,7 @@
 1. 扫描 full refresh：扫描前 truncate 目标 sid + 清 symbol 漂移旧行，同事务原子提交，根治"在册 symbol 删 bar 后快照滞留"+防补登记撞 UNIQUE。
 2. 退市股补登记进 SM（只写 SM 不写 asset_static_info，只补本地有 bar 的），归入 astock_daily，退市后无 bar 自然无缺口，退市前缺口照常回补。
 3. 158008.OF 孤例清理并入迁移 0219。
-4. UI 三点：页签多语种验证、扫描按钮移到页签栏右侧（IconBtn 圆形统一风格）、删界面废话。
+4. UI 三点：页签多语种验证、扫描按钮放**页签行下方的标题栏**（DataIntegrity card header，IconBtn 圆形统一风格，非页签同行——不改全局 TabsShell）、删界面废话。
 5. 不破坏注册/分层、不糊弄、全面性。
 
 ## 2. 核心架构决策
@@ -52,7 +52,8 @@ COMMIT;
 
 ### 2.4 D4 UI 三点（用户 2026-12-15）
 - **页签多语种**：V2-5 已用 `i18nKey: market_key` 走 TabsShell `t()`，locales 三语 mk_*（1423/2914/4862）+ unclassified（648/2163/3903）齐全——**底子已有，本批不重复造**，改为验收钉死：切 en/zh-tw 页签 label 随之变化。若实测某语言不生效再修（可能是浏览器语言切换机制问题，非本方案范围）。
-- **扫描按钮移到页签栏右侧**：现按钮在每页签内容 card header（DataIntegrity.vue:11），每页签一个。改为**页签栏右侧一个全局位置的按钮**，作用=当前激活页签 sid（无全量扫描）。实现：TabsShell 加 `#actions` 具名插槽（页签行右侧）；DataCheck 持有 scanning 状态 + onScan（调 scanDataIntegrity(activeSid.freq, activeSid)）+ 通知 DataIntegrity 刷新；按钮用 `IconBtn`（圆形图标，`Refresh`/`RefreshRight`，全站统一令牌 `--icon-btn`，title 走 i18n）。未分类页签（sid=__unclassified__）不显示扫描按钮（不可扫描）。
+- **扫描按钮放页签行下方标题栏（用户 2026-12-15 修正）**：按钮保留在 DataIntegrity.vue 的 el-card header（页签行正下方的标题栏），删掉标题/上次扫描/提示三处废话后，header 里只剩这一个按钮。用 `IconBtn`（圆形图标，`Refresh`/`RefreshRight`，全站统一 `--icon-btn` 令牌，title 走 i18n）。作用=当前页签 sid（无全量扫描）；未分类页签（sid=__unclassified__）不显示。
+  - **为何不放页签同行（撤销原 #actions 槽方案）**：TabsShell 是 5 个容器页共用的全局组件，给它加 `#actions` 槽 + flex 包裹会影响其他 4 页布局；且 DataCheck 持 scanning/onScan 与 DataIntegrity 联动引入跨组件数据流复杂度。放 card header 零全局改动、数据流不变（onScan 仍在 DataIntegrity 内），更简单。
 - **删界面废话**：删 DataIntegrity.vue 的 ①标题 `t('dataIntegrity.title',{n})`、②"上次扫描: … · 缓存新鲜"行（scannedAt/stale 提示）、③ repairHint el-alert 提示。空态 CTA 文案 `notScanned` 是否保留待定（我倾向保留——空态引导有用，非"废话"）。
 - **i18n 清理**：删 title/lastScan/stale/fresh/repairHint 键（三语）——若 became 孤儿键会被 check-orphans 门拦，必须同步删。build 绿为验收。
 
@@ -75,9 +76,9 @@ security_master.py:220: delist_date=COALESCE(EXCLUDED.delist_date, security_mast
 ### 3.4 层4 `risk.py`
 - scan 端点：symbols_for_sid 空→skipped；调 `replace_all(freq, sid, rows)`（多传 sid）。
 ### 3.5 前端
-- TabsShell: 加 `#actions` 插槽（页签行右侧）。
-- DataCheck: 持 scanning/onScan，提供 IconBtn 到 #actions；`v-if=tabs.length` 延迟挂载（保记忆，V2-5）。
-- DataIntegrity: 删 header 标题/扫描按钮/上次扫描行/repairHint；接收 `refreshToken` prop 触发 load（或 emit 注册回调）。
+- TabsShell: **不改**（全局共享组件，避免影响其他 4 容器页）。
+- DataCheck: **不改**（仅保留 v-if=tabs.length 延迟挂载，V2-5）。
+- DataIntegrity: el-card header 删标题/上次扫描行/repairHint，**保留扫描按钮并改为 IconBtn 圆形图标**（`:icon="Refresh"`、`:title="t('dataIntegrity.scanNow')"`、`:circle`、`:loading="scanning"`）；onScan 仍在本组件内（数据流不变）。未分类页签不显示按钮。
 - api.js/locales: 无新端点；删三处废话的 i18n 键（三语）。
 ### 3.6 消费者（不变，事务隔离保证）
 read_page/read_all/latest_scan_time/aggregate_for_sync_ids/plan_repair/GET data-integrity/sync-config/Dashboard 全不变。
@@ -96,7 +97,7 @@ read_page/read_all/latest_scan_time/aggregate_for_sync_ids/plan_repair/GET data-
 |---|---|
 | 数据 | 迁移 0219 后 prod `count(*) WHERE symbol='158008.OF'`=0；SM 中 5 只退市股有行（category=stock, delist_date 非空，实查非只看 asset_static_info）；asset_static_info **无**退市股写入（守 P0） |
 | 写入 | (a) 在册 symbol 删 bar→重扫→快照行消失（full refresh 实证）；(b) NULL-sid 孤儿 158008.OF→迁移后 count=0（不靠重扫）；补登记 sid 漂移不撞 UNIQUE；空 symbol 集→skipped 不清空 |
-| 读展示 | 5 只退市股归入 astock_daily 页签（pct=100%）；未分类页签仅剩未来孤例（prod 实测迁移后 count where sid IS NULL 前后对比）；切 en/zh-tw 页签 label 三语变化；扫描按钮在页签栏右侧、圆形图标、未分类页签不显示；界面无标题/上次扫描/提示废话 |
+| 读展示 | 5 只退市股归入 astock_daily 页签（pct=100%）；未分类页签仅剩未来孤例（prod 实测迁移后 count where sid IS NULL 前后对比）；切 en/zh-tw 页签 label 三语变化；扫描按钮在页签行下方标题栏（DataIntegrity card header）、圆形图标、未分类页签不显示；界面无标题/上次扫描/提示废话 |
 | 可观测 | 迁移后未分类不含 158008.OF；扫描 warning 语义不变（恒0，未分类为静态视图） |
 | 测试 | replace_all 两 DELETE+空集保护+单事务回滚；退市补登记（只写 SM 不写 asset_static_info、D 行后写、COALESCE delist_date、只补有 bar 交集）；迁移 0219；i18n 三语 build 绿；全量+守门绿 |
 | 文档 | D28/接口契约.md 补 full refresh + 退市生命周期；V2 主方案留指针 |
@@ -118,7 +119,6 @@ read_page/read_all/latest_scan_time/aggregate_for_sync_ids/plan_repair/GET data-
 - 其余架构决策（保留空页签/DELETE顺序/0219并入）无异议。
 
 ### 6.3 未决（编码期确认，非阻塞）
-- 扫描按钮是否复用 RefreshBtn 封装 vs 直接用 IconBtn（倾向 IconBtn + Refresh 图标，因语义是"扫描"非"刷新"）。
 - 空态 CTA 的 `notScanned` 文案保留（倾向保留，空态引导有用）。
 
 ## 7. 实施顺序（八步法）
