@@ -275,3 +275,31 @@ class TestAutoGateE2E:
         assert out.get("status") == "awaiting_input", out
         assert out.get("confirm_token") == "tok-e2e"
         sall.assert_not_called()   # 全量绝不被自动执行
+
+
+class _StrictRedis(_FakeRedis):
+    """模拟真实 redis-py：hset 遇 None 值抛 DataError（_FakeRedis 容忍 None 才掩盖了这个 bug）。"""
+    def hset(self, key, mapping=None, **kw):
+        for k, v in (mapping or {}).items():
+            if v is None:
+                raise ValueError(f"DataError: NoneType at key={k!r}")  # 等价 redis.exceptions.DataError
+        return super().hset(key, mapping, **kw)
+
+
+class TestProgressNoneTolerant:
+    """回归钉：supply 类 sync() 返回 expected_days/actual_days=None，不得污染 hset（否则 redis DataError）。
+    去掉 _progress 内的 None 过滤行，本用例必失败——精确复现生产 3201 行 DataError。"""
+    def test_none_progress_fields_normalized(self):
+        from src.scheduler.tasks import repair_sync_task
+        r = _StrictRedis()
+        # 用 _base_patches 的 sync stub 返回含 None 的字段（真实 supply 项形态）
+        patches = _base_patches(r, sync=lambda *a, **k: {
+            "status": "success", "expected_days": None, "actual_days": None,
+            "rows_pulled": 5582, "rows_saved": 5582, "failed_dates": []})
+        from contextlib import ExitStack
+        with ExitStack() as stk:
+            for pt in patches:
+                stk.enter_context(pt)
+            out = _run_task(repair_sync_task, sid="astock_list", action="sync",
+                            scope="dataset", target={}, origin="manual", gen=1)
+        assert out["status"] == "success"

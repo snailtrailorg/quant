@@ -3027,6 +3027,10 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
     ck_key = checkpoint_key_v2(task_id, gen)   # V2：绑 job_id+代次（老 sid 键不再续跑）
 
     def _progress(**fields):
+        # redis hset 拒 None 值（DataError）。所有调用点统一在此过滤 None 字段——
+        # 根治"dict.get(k,default) 在键存在但值 None 时返回 None"的污染（supply 类
+        # sync() 的 expected_days/actual_days=None 实测触发，批 V2-6 后）。
+        fields = {k: v for k, v in fields.items() if v is not None}
         # 终态单调：已落终态（含 cancel 写的 cancelled）不得被后续进度覆盖。
         cur = r.hget(key, "status")
         cur = cur.decode() if isinstance(cur, bytes) else cur
@@ -3198,6 +3202,7 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                 result = sync(sid, backfill_from=frm, progress_cb=_bulk_progress)
                 final = {"status": result.get("status", "success"), **result}
             # 终态进度（字段全集兼容 notifyResult）
+            # 注：supply 类 sync() 返回 expected_days/actual_days=None——由 _progress 内部统一过滤 None
             _progress(status=final["status"], done=final.get("done", final.get("total", 0)),
                       total=final.get("total", 0), pct=100,
                       strategy=strategy or "", reason=plan_reason or final.get("reason", ""),
