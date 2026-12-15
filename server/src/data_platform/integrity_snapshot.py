@@ -8,7 +8,15 @@
 """
 from __future__ import annotations
 
-from src.data_platform.db import get_conn
+import logging
+
+from src.data_platform.db import get_conn, get_conn_for_heavy_read
+from src.data_platform.integrity import (
+    expected_bars, sync_floor, delist_map_bulk, is_crypto,
+    suspend_days_bulk, repair_suggestions_bulk,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def replace_all(freq: str, sid: str, rows: list[dict]) -> None:
@@ -269,49 +277,151 @@ def sid_for_integrity_rows(rows: list[dict]) -> list[dict]:
     return rows
 
 
-def recompute_row(freq: str, symbol: str, floor_date: str | None = None) -> dict | None:
-    """单标的按真源重算快照行（repair 成功后刷新用；零 API、单标的 SQL <0.1s）。
+def compute_integrity_items(freq: str, sid: str | None = None) -> dict:
+    """完整性计算链（层1 单一真源、纯算不写库）——risk.py 扫描端点 + 回补刷新共用。
 
-    expected 用层1 `expected_bars` 现算（与 _compute_integrity 同口径：日历/停牌/乘数），
-    不沿用旧快照值——根治"快照 pct/gap_segments 陈旧误导"（2026-12-12）。
+    搬自 risk.py:_compute_integrity（V2-8 下沉），含 D2「退市地板前判完整」豁免。
+    freq: 1D / 1min / 5min；sid 给定时按该数据集 symbol 子集聚合（sid=None 全 freq）。
+    返回 {items:[{symbol,local_count,first,last,expected,pct,status,suspended_days,
+    suggested_strategy,...}], summary, error?}；status: complete(>=99%)/partial(>0%)/missing(0)。
     """
-    from src.data_platform.db import get_conn
+    if freq not in ("1D", "1min", "5min"):
+        return {"error": "freq 必须是 1D/1min/5min"}
     table = "bar_1D" if freq == "1D" else f"bar_{freq}"
-    with get_conn() as conn:
-        r = conn.execute(
-            f"SELECT count(*), (min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
-            f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date FROM {table} WHERE symbol=%s",
-            (symbol,)).fetchone()
-    if not r or not r[1] or not r[2]:
-        return None
-    count, first, last = r
-    # 地板后行数（与 _compute_integrity 分子同口径）
-    if floor_date:
-        with get_conn() as conn:
-            # 上海日期口径（与 compute_gaps_bulk/_compute_integrity 一致，避免 UTC 错位）
-            c_eff = conn.execute(
-                f"SELECT count(*) FROM {table} WHERE symbol=%s AND "
-                f"(ts AT TIME ZONE 'Asia/Shanghai')::date >= to_date(%s,'YYYYMMDD')",
-                (symbol, floor_date)).fetchone()[0]
-    else:
-        c_eff = count
-    cal = get_expected_dates()
-    segs = compute_gaps_bulk(freq, {symbol: (first.strftime("%Y%m%d"), last.strftime("%Y%m%d"))},
-                             expected_dates=cal, floor_date=floor_date).get(symbol, [])
-    # expected 现算（与面板 _compute_integrity 同口径，不传旧值）
-    from src.data_platform.integrity import (expected_bars, is_crypto, suspend_days_bulk)
-    from datetime import datetime as _dt
-    fl = _dt.strptime(floor_date, "%Y%m%d").date() if floor_date else None
-    first_eff = max(first, fl) if fl else first
-    open_days = [_dt.strptime(x, "%Y%m%d").date() for x in cal]
-    susp = [] if is_crypto(symbol) else (suspend_days_bulk(first_eff, last, {symbol}).get(symbol) or [])
-    expected = expected_bars(freq, symbol, first_eff, last, open_days,
-                             open_days[0] if open_days else None,
-                             open_days[-1] if open_days else None, suspend_days=susp)
-    pct = round(c_eff / expected * 100, 1) if expected else 0
-    return {"local_count": count, "first": first, "last": last, "expected": expected,
-            "pct": pct, "status": "complete" if pct >= 99 else ("partial" if pct > 0 else "missing"),
-            "gap_segments": len(segs), "gap_days": sum(1 for a, b in segs)}
+    _floor = sync_floor()
+    _syms: list[str] | None = None
+    if sid is not None:
+        _syms = symbols_for_sid(sid, freq)
+        if not _syms:
+            return {"items": [], "summary": {"total": 0, "complete": 0, "partial": 0, "missing": 0}}
+    try:
+        with get_conn_for_heavy_read() as conn:
+            _where = " WHERE symbol = ANY(%(syms)s)" if _syms is not None else ""
+            cur = conn.execute(
+                f"SELECT symbol, count(*), "
+                f"count(*) FILTER (WHERE ts >= %(floor)s::timestamp), "
+                f"(min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
+                f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date "
+                f"FROM {table}{_where} GROUP BY symbol ORDER BY symbol",
+                {"floor": _floor, "syms": _syms})
+            rows = cur.fetchall()
+            cur = conn.execute("SELECT cal_date FROM trade_cal WHERE is_open=1 ORDER BY cal_date")
+            day_set = [r[0] for r in cur.fetchall()]
+    except Exception as e:
+        logger.exception("data-integrity 查询失败（freq=%s table=%s）", freq, table)
+        return {"items": [], "summary": {"total": 0, "complete": 0, "partial": 0, "missing": 0},
+                "error": f"{type(e).__name__}: {str(e)[:160]}"}
+
+    from datetime import date as _d
+    items = []
+    complete = partial = missing = 0
+    _vt_syms = {r[0] for r in rows}
+    _suggest = repair_suggestions_bulk(_vt_syms)
+    _non_crypto = {s for s in _vt_syms if not is_crypto(s)}
+    _susp = (suspend_days_bulk(min((r[3] for r in rows if r[3]), default=_d(2000, 1, 1)),
+                               _d.today(), _non_crypto)
+             if _non_crypto else {})
+    _delist = delist_map_bulk(()) if (sid and sid.startswith(("binance", "okx"))) else delist_map_bulk()
+    _suspended_total = 0
+    for sym, cnt, cnt_eff, first, last in rows:
+        # D2（A P1）：退市日与「地板前退市」判据必须在 for 首行算——无bar分支之前就要取到。
+        _dl = _delist.get(sym)
+        _pre_floor_delist = _dl is not None and _floor is not None and _dl < _floor
+        if (not first or not last or cnt == 0) and _pre_floor_delist:
+            complete += 1
+            items.append({"symbol": sym, "local_count": cnt, "first": None, "last": None,
+                          "expected": 0, "pct": 100, "status": "complete",
+                          "suspended_days": 0, "gap_segments": 0, "gap_days": 0,
+                          "raw_expected": 0, "suggested_strategy": _suggest.get(sym)})
+            continue
+        if not first or not last or cnt == 0:
+            missing += 1
+            items.append({"symbol": sym, "local_count": cnt, "first": None, "last": None,
+                          "expected": 0, "pct": 0, "status": "missing",
+                          "suspended_days": 0, "raw_expected": 0})
+            continue
+        _last_eff = min(last, _dl) if (_dl is not None and _dl < last) else last
+        _first_eff = max(first, _floor) if _floor else first
+        _cnt_eff = cnt_eff if _floor is not None else cnt
+        if _last_eff < _first_eff and _pre_floor_delist:
+            complete += 1
+            items.append({"symbol": sym, "local_count": cnt, "first": first, "last": last,
+                          "expected": 0, "pct": 100, "status": "complete",
+                          "suspended_days": 0, "gap_segments": 0, "gap_days": 0,
+                          "raw_expected": 0, "suggested_strategy": _suggest.get(sym)})
+            continue
+        if _last_eff < _first_eff:
+            missing += 1
+            items.append({"symbol": sym, "local_count": cnt, "first": first, "last": last,
+                          "expected": 0, "pct": 0, "status": "missing",
+                          "suspended_days": len(_susp.get(sym) or []), "raw_expected": 0})
+            continue
+        _susp_eff = [d for d in (_susp.get(sym) or []) if d >= _first_eff]
+        expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
+                                 day_set[0] if day_set else None,
+                                 day_set[-1] if day_set else None,
+                                 suspend_days=_susp_eff)
+        raw_expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
+                                     day_set[0] if day_set else None,
+                                     day_set[-1] if day_set else None,
+                                     suspend_days=None)
+        _susp_n = len(_susp_eff)
+        _suspended_total += _susp_n
+        pct = round(_cnt_eff / expected * 100, 1) if expected else 0
+        status = "complete" if pct >= 99 else ("partial" if pct > 0 else "missing")
+        if status == "complete":
+            complete += 1
+        elif status == "partial":
+            partial += 1
+        else:
+            missing += 1
+        items.append({"symbol": sym, "local_count": cnt, "first": str(first), "last": str(last),
+                      "expected": expected, "pct": pct, "status": status,
+                      "suspended_days": _susp_n, "raw_expected": raw_expected,
+                      "suggested_strategy": _suggest.get(sym)})
+    return {"items": items, "summary": {"total": len(items), "complete": complete,
+                                        "partial": partial, "missing": missing,
+                                        "suspended_total": _suspended_total}}
+
+
+def compute_and_store_snapshot(freq: str, sid: str) -> dict:
+    """计算 + 构造快照行 + sid 派生 + replace_all 单事务写库（层1 单一真源）。
+
+    内部调 compute_integrity_items；锁由调用方持有（层1 禁 import 层3 SyncLock）。
+    返回 {status, scanned_at, count, warning, duration_ms}；error/skipped 亦带 status。
+    """
+    import time as _t
+    t0 = _t.time()
+    result = compute_integrity_items(freq, sid=sid)
+    if result.get("error"):
+        return {"status": "error", "error": result["error"], "scanned_at": None,
+                "count": 0, "warning": 0, "duration_ms": int((_t.time() - t0) * 1000)}
+    items = result.get("items") or []
+    if not items:
+        return {"status": "skipped", "reason": "sid 无 symbol，跳过 full refresh",
+                "scanned_at": None, "count": 0, "warning": 0,
+                "duration_ms": int((_t.time() - t0) * 1000)}
+    now_str = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
+    rows = []
+    for it in items:
+        has_gap = float(it["pct"]) < 100
+        rows.append({"freq": freq, "symbol": it["symbol"],
+                     "local_count": it["local_count"], "first": it["first"], "last": it["last"],
+                     "expected": it["expected"], "suspended_days": it["suspended_days"],
+                     "pct": it["pct"], "status": it["status"],
+                     "gap_segments": 1 if has_gap else 0,
+                     "gap_days": (max(0, int(it["expected"]) - int(it["local_count"]))
+                                  if has_gap else 0),
+                     "suggested_strategy": it.get("suggested_strategy"),
+                     "scanned_at": now_str})
+    rows = sid_for_integrity_rows(rows)
+    warning = sum(1 for r in rows if r.get("sid") is None)
+    if warning:
+        logger.warning("data-integrity 扫描 sid=%s：%d 行 SM 未登记（sid=NULL，归未分类）",
+                       sid, warning)
+    replace_all(freq, sid, rows)
+    return {"status": "success", "scanned_at": now_str, "count": len(rows),
+            "warning": warning, "duration_ms": int((_t.time() - t0) * 1000)}
 
 
 def _sid_filter(sid: str | None) -> tuple[str, tuple]:

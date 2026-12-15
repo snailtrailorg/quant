@@ -3,7 +3,7 @@ import logging
 
 from fastapi import APIRouter, Body, Depends, Query
 
-from src.data_platform.db import get_conn, get_conn_for_heavy_read
+from src.data_platform.db import get_conn
 
 from ..auth import audit_log, require_perm
 from ..errors import ApiError
@@ -910,130 +910,13 @@ def get_audit(before: str | None = None, limit: int = 100,
 
 
 def _compute_integrity(freq: str, sid: str | None = None) -> dict:
-    """完整性计算链（纯计算，不缓存、不落库）——GET 读快照 / POST scan 落库共用同一口径。
+    """完整性计算链薄包装（V2-8 下沉）——单一真源在 data_platform.integrity_snapshot。
 
-    freq: 1D / 1min / 5min。预期根数按**市场**算（批170）：A 股/场内基金走 trade_cal 交易日
-    × 240/48 根；加密（BINANCE/OKX）24/7 × 1440/288 根——口径真源 data_platform.integrity。
-    V2-5：sid 给定时按该数据集的 symbol 子集聚合（走 (symbol,ts) 索引）；sid=None 全 freq
-    （GET 读快照兼容路径不用本函数，仅 POST scan 按 sid 调）。
-    返回 {items:[{symbol, local_count, first, last, expected, pct, status}], summary}
-    status: complete(>=99%) / partial(>0%) / missing(0)
+    保留签名给测试直调/兼容；计算（含 D2 退市地板前判完整）全在层1
+    compute_integrity_items，写快照全在层1 compute_and_store_snapshot。
     """
-    if freq not in ("1D", "1min", "5min"):
-        return {"error": "freq 必须是 1D/1min/5min"}
-    import time as _t
-    table = "bar_1D" if freq == "1D" else f"bar_{freq}"
-    from src.data_platform.integrity import expected_bars, sync_floor  # 批170：按市场口径（加密 24/7）
-    # 2026-12-09：全局地板以前的缺失属「主动不保留」——expected 起点 = max(标的 first, floor)，
-    # 不回补/不删/不算完整性（floor 读 system_config.sync_floor_default，data_platform 层内聚）。
-    # 分子同步截断：全表聚合多取一列 count(*) FILTER (WHERE ts>=floor)，零 N+1。
-    _floor = sync_floor()
-    # V2-5：按 sid 收窄 symbol 集（层1派生）；空集直接返回空（该 sid 无 symbol，不扫全表）
-    _syms: list[str] | None = None
-    if sid is not None:
-        from src.data_platform.integrity_snapshot import symbols_for_sid
-        _syms = symbols_for_sid(sid, freq)
-        if not _syms:
-            return {"items": [], "summary": {"total": 0, "complete": 0, "partial": 0, "missing": 0}}
-    try:
-        with get_conn_for_heavy_read() as conn:
-            # ts 为 timestamptz；floor 经参数绑定传入（零字符串拼接，防注入）。
-            # _syms 给定时 WHERE symbol=ANY 走 (symbol,ts) 索引（V2-5 按 sid 扫描）
-            _where = " WHERE symbol = ANY(%(syms)s)" if _syms is not None else ""
-            cur = conn.execute(
-                f"SELECT symbol, count(*), "
-                f"count(*) FILTER (WHERE ts >= %(floor)s::timestamp), "
-                f"(min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
-                f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date "
-                f"FROM {table}{_where} GROUP BY symbol ORDER BY symbol",
-                {"floor": _floor, "syms": _syms})
-            rows = cur.fetchall()
-            # 批170：取有序开市日（完整性口径按市场分别算预期——见 data_platform.integrity）
-            cur = conn.execute("SELECT cal_date FROM trade_cal WHERE is_open=1 ORDER BY cal_date")
-            day_set = [r[0] for r in cur.fetchall()]
-    except Exception as e:
-        # 批 91：不再静默吞错。此前该分支返回的体与「表真的空」**逐字相同** ⇒ 界面把
-        # 「查询失败」谎报成「0 只标的 / 暂无数据」，前端错误条（loadFailed）永不亮。
-        logger.exception("data-integrity 查询失败（freq=%s table=%s）", freq, table)
-        return {"items": [], "summary": {"total": 0, "complete": 0, "partial": 0, "missing": 0},
-                "error": f"{type(e).__name__}: {str(e)[:160]}"}
-
-    items = []
-    complete = partial = missing = 0
-    # 批 171b：停牌/退市净化——scope 级两次批量（零 N+1）：①停牌图 ②SM delist（下沉
-    # integrity.py，路由零内联 SQL 铁律）。键均 vt 形态（口内归一），与下方循环变量 sym
-    # 直接 get；crypto 由 expected_bars 内部跳过停牌参。
-    from datetime import date as _d
-    from src.data_platform.integrity import (delist_map_bulk, is_crypto, suspend_days_bulk,
-                                             repair_suggestions_bulk)
-    _vt_syms = {r[0] for r in rows}
-    _suggest = repair_suggestions_bulk(_vt_syms)  # 统一规划：系统建议列（一次查询，零 N+1）
-    _non_crypto = {s for s in _vt_syms if not is_crypto(s)}
-    # 停牌批量窗下界＝面板行的最早 first（r[3]——列序 symbol/count/count_eff/first/last；
-    # 步4 B-P0-1：误用 r[1](count) 会 int 入参被 fail-open 吞成静默全灭）
-    _susp = (suspend_days_bulk(min((r[3] for r in rows if r[3]), default=_d(2000, 1, 1)),
-                               _d.today(), _non_crypto)
-             if _non_crypto else {})
-    # V2-5：加密 sid 无退市/停牌概念，传空 categories 跳过 SM delist 全表查询（P2 优化）
-    _delist = delist_map_bulk(()) if (sid and sid.startswith(("binance", "okx"))) else delist_map_bulk()
-    _suspended_total = 0   # 批 171j：面板级净化规模（Σ 已扣停牌日数）
-    for sym, cnt, cnt_eff, first, last in rows:
-        if not first or not last or cnt == 0:
-            missing += 1
-            items.append({"symbol": sym, "local_count": cnt, "first": None, "last": None,
-                          "expected": 0, "pct": 0, "status": "missing",
-                          # 批 171j：净化对照三态契约（crypto/missing=0——规格 §0 件三）
-                          "suspended_days": 0, "raw_expected": 0})
-            continue
-        # 批 171b：退市截断（delist 后不算期望——防「已退市仍虚增分母」）——截断只作用于
-        # 期望计算的**局部量** `_last_eff`；items 的 last 字段保持原始末根日（前端
-        # DataIntegrity.vue 直接展示 last，语义=末根而非退市日——步4 B-P2-1）。
-        _dl = _delist.get(sym)
-        _last_eff = min(last, _dl) if (_dl is not None and _dl < last) else last
-        # 2026-12-09 地板截断：expected 起点=max(first, floor)；分子用聚合同列的地板后行数。
-        # items 的 first 字段保持原始首根日（与 last 对称，语义=首根而非地板日）。
-        _first_eff = max(first, _floor) if _floor else first
-        _cnt_eff = cnt_eff if _floor is not None else cnt
-        if _last_eff < _first_eff:
-            missing += 1
-            items.append({"symbol": sym, "local_count": cnt, "first": first, "last": last,
-                          "expected": 0, "pct": 0, "status": "missing",
-                          "suspended_days": len(_susp.get(sym) or []),
-                          "raw_expected": 0})
-            continue
-        # 批170 根因修：按市场算预期（旧口径 max(交易日, 自然日×5/7) 使 A 股天花板 ~93%，
-        # 且把加密 7×24 用 A 股日历当分母 → 实测 150%+；分钟线同理按 240 而非 1440）
-        _susp_eff = [d for d in (_susp.get(sym) or []) if d >= _first_eff]
-        expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
-                                 day_set[0] if day_set else None,
-                                 day_set[-1] if day_set else None,
-                                 suspend_days=_susp_eff)
-        # 批 171j：净化对照列——raw_expected=不减停牌的期望（同参 suspend_days=None）。
-        # pct 语义不动（唯一真源=净化后收敛度）；对照列让「87% 分母扣了多少停牌」可见。
-        # crypto 的 expected_bars 内部跳过停牌参 ⇒ raw==expected 天然成立（无对照语义）。
-        _susp_n = len(_susp_eff)
-        _suspended_total += _susp_n
-        raw_expected = expected_bars(freq, sym, _first_eff, _last_eff, day_set,
-                                     day_set[0] if day_set else None,
-                                     day_set[-1] if day_set else None,
-                                     suspend_days=None)
-        pct = round(_cnt_eff / expected * 100, 1) if expected else 0
-        status = "complete" if pct >= 99 else ("partial" if pct > 0 else "missing")
-        if status == "complete":
-            complete += 1
-        elif status == "partial":
-            partial += 1
-        else:
-            missing += 1
-        items.append({"symbol": sym, "local_count": cnt, "first": str(first), "last": str(last),
-                      "expected": expected, "pct": pct, "status": status,
-                      "suspended_days": _susp_n, "raw_expected": raw_expected,
-                      "suggested_strategy": _suggest.get(sym)})
-    _result = {"items": items, "summary": {"total": len(items), "complete": complete,
-                                        "partial": partial, "missing": missing,
-                                        # 批 171j：面板级净化规模（Σ 已扣停牌日数）
-                                        "suspended_total": _suspended_total}}
-    return _result
+    from src.data_platform.integrity_snapshot import compute_integrity_items
+    return compute_integrity_items(freq, sid)
 
 
 # --- 批205：完整性扫描持久化 + 策略回补 UI（方案《完整性扫描持久化和策略回补UI》）---
@@ -1097,11 +980,11 @@ def scan_integrity_api(freq: str = "1D", sid: str = "",
                        payload: dict = Depends(require_perm("data_sync"))):
     """手动扫描（V2-5 按 sid）：sid 必填、扫该数据集的 symbol 子集、按 symbol 覆盖。
 
-    单事务（replace_all 内部）写快照；SyncLock(freq:sid) 防并发双扫；计算链复用 _compute_integrity。
+    V2-8 下沉：计算+写快照全在层1 compute_and_store_snapshot（单一真源）；本端点只做
+    sid 校验 + SyncLock(freq:sid) 防并发双扫（层1 禁 import 层3 锁，锁留调用方）。
     """
-    import time as _t
     from src.data_sync.sync_lock import SyncLock
-    from src.data_platform.integrity_snapshot import replace_all, sid_for_integrity_rows
+    from src.data_platform.integrity_snapshot import compute_and_store_snapshot
     from src.data_platform.integrity_freq_map import INTEGRITY_CHECKABLE
     if freq not in ("1D", "1min", "5min"):
         return {"error": "freq 必须是 1D/1min/5min"}
@@ -1110,40 +993,11 @@ def scan_integrity_api(freq: str = "1D", sid: str = "",
         return {"error": "sid 缺失或未登记为可校验数据集"}
     if INTEGRITY_CHECKABLE[sid]["freq"] != freq:
         return {"error": f"sid={sid} 的 freq 不是 {freq}"}
-    t0 = _t.time()
     with SyncLock(f"integrity:scan:{freq}:{sid}") as lock:
         if not lock.acquired:
             return {"status": "skipped", "reason": "该数据集正在扫描"}
-        result = _compute_integrity(freq, sid=sid)
-        if result.get("error"):
-            return result
-        # V2-6 空集保护（审稿 B P1）：symbol 集为空时跳过 full refresh，不清空该 sid 快照
-        if not result.get("items"):
-            return {"status": "skipped", "reason": "sid 无 symbol，跳过 full refresh"}
-        # 显隐粒度只需"有没有洞"：gap_segments 从 pct 推导（pct<100 ⇒ 至少1段），
-        # gap_days 用 expected−local_count 近似。精确缺口段在用户点"修复"时由
-        # GET /data-integrity/gaps 按单标的现算。
-        now_str = _t.strftime("%Y-%m-%dT%H:%M:%S%z")
-        rows = []
-        for it in result["items"]:
-            has_gap = float(it["pct"]) < 100
-            rows.append({"freq": freq, "symbol": it["symbol"],
-                         "local_count": it["local_count"], "first": it["first"], "last": it["last"],
-                         "expected": it["expected"], "suspended_days": it["suspended_days"],
-                         "pct": it["pct"], "status": it["status"],
-                         "gap_segments": 1 if has_gap else 0,
-                         "gap_days": max(0, int(it["expected"]) - int(it["local_count"])) if has_gap else 0,
-                         "suggested_strategy": it.get("suggested_strategy"),
-                         "scanned_at": now_str})
-        # V2-5：填 sid（批量派生，零 N+1）+ 统计 sid=NULL 行数告警（不丢行，归未分类页签）
-        rows = sid_for_integrity_rows(rows)
-        warning = sum(1 for r in rows if r.get("sid") is None)
-        if warning:
-            logger.warning("data-integrity 扫描 sid=%s：%d 行 SM 未登记（sid=NULL，归未分类）",
-                           sid, warning)
-        replace_all(freq, sid, rows)
-    return {"status": "success", "scanned_at": now_str, "count": len(rows),
-            "warning": warning, "duration_ms": int((_t.time() - t0) * 1000)}
+        result = compute_and_store_snapshot(freq, sid)
+    return result
 
 
 @router.get("/api/data-integrity/gaps")

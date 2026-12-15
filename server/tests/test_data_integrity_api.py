@@ -11,6 +11,7 @@ import psycopg
 import pytest
 
 from src.web_api.routes import risk as risk_mod
+from src.data_platform import integrity_snapshot
 
 
 @contextmanager
@@ -37,7 +38,7 @@ def _conn(rows=None, cal=None):
 @pytest.fixture(autouse=True)
 def _clear_agg_cache(monkeypatch):
     """缓存已改落库快照（批205）；本组只测计算链，隔离全局地板即可。"""
-    monkeypatch.setattr("src.data_platform.integrity.sync_floor", lambda: None)
+    monkeypatch.setattr("src.data_platform.integrity_snapshot.sync_floor", lambda: None)
     yield
 
 
@@ -46,8 +47,8 @@ def test_failure_returns_error_field_and_logs():
     conn.execute.side_effect = psycopg.errors.QueryCanceled(
         "canceling statement due to statement timeout")
 
-    with patch.object(risk_mod, "get_conn_for_heavy_read", lambda *a, **k: _cm(conn)), \
-            patch.object(risk_mod, "logger") as lg:
+    with patch.object(integrity_snapshot, "get_conn_for_heavy_read", lambda *a, **k: _cm(conn)), \
+            patch.object(integrity_snapshot, "logger") as lg:
         out = risk_mod._compute_integrity(freq="1D")
 
     # 失败体必须与「表真的空」可区分——否则前端错误条永不亮
@@ -60,7 +61,7 @@ def test_failure_returns_error_field_and_logs():
 def test_success_shape_unchanged():
     rows = [("600000.XSHG", 3, date(2026, 9, 28), date(2026, 9, 30))]
     cal = [(date(2026, 9, 28),), (date(2026, 9, 29),), (date(2026, 9, 30),)]
-    with patch.object(risk_mod, "get_conn_for_heavy_read", lambda *a, **k: _cm(_conn(rows, cal))):
+    with patch.object(integrity_snapshot, "get_conn_for_heavy_read", lambda *a, **k: _cm(_conn(rows, cal))):
         out = risk_mod._compute_integrity(freq="1D")
 
     assert "error" not in out          # 成功路径不带 error 键（契约不变）

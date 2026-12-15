@@ -3125,6 +3125,22 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                                             "ts": _dt_now_iso()})
                     r.expire(ck_key, 9000)
                 r.delete(ck_key)   # 成功终态删 ck（代次续跑仅用于同 job 重投递）
+                # V2-8：回补成功后刷新该 sid 快照。单独 try/except、绝不 re-raise——
+                # 外层 3134 的 except 会把 re-raise 翻成 failed，违背「失败不阻断回补」。
+                # 锁留调用方（层1 禁 import 层3 SyncLock）；抢不到=用户并发扫描→跳过本次刷新。
+                try:
+                    with SyncLock(f"integrity:scan:{freq}:{sid}") as _snap_lock:
+                        if _snap_lock.acquired:
+                            from src.data_platform.integrity_snapshot import compute_and_store_snapshot
+                            snap = compute_and_store_snapshot(freq, sid)
+                            if snap.get("status") != "success":
+                                logger.warning("回补后快照刷新返回非成功: %s", snap)
+                                _progress(note=f"快照刷新未成功：{snap.get('status')}")
+                        else:
+                            logger.info("回补后快照刷新跳过：扫描锁被占用")
+                except Exception as e:  # noqa: BLE001 — 刷新失败只留痕，绝不阻断回补成功
+                    logger.warning("回补后快照刷新失败（不阻断回补）: %s", e)
+                    _progress(note="快照刷新失败（不阻断回补）")
                 final = {"status": "success", "done": done, "total": total,
                          "rows_pulled": rows_pulled_total, "rows_saved": rows_saved_total}
                 _progress(status=final["status"], done=done, total=total, pct=100,

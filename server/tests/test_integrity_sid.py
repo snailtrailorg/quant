@@ -5,6 +5,7 @@ read_page(sid=) 过滤、replace_all 按 symbol 删（幽灵行不撞 UNIQUE）�
 scan 端点 sid 必填/校验、warning 计数、单 sid 覆盖隔离。
 """
 from contextlib import contextmanager
+from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -238,7 +239,7 @@ class TestScanEndpoint:
                   "expected": 250, "suspended_days": 0, "pct": 100.0, "status": "complete"}]
         result = {"items": items, "summary": {"total": 1}}
         rows = [{"sid": "astock_daily"}, {"sid": None}, {"sid": None}]
-        with patch.object(risk_mod, "_compute_integrity", return_value=result), \
+        with patch("src.data_platform.integrity_snapshot.compute_integrity_items", return_value=result), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_platform.integrity_snapshot.sid_for_integrity_rows", return_value=rows), \
              patch("src.data_platform.integrity_snapshot.replace_all") as rep:
@@ -266,7 +267,8 @@ class TestScanFullRefreshContract:
     """V2-6：scan 空集 skipped + full refresh 调 replace_all(freq,sid,rows)。"""
     def test_empty_items_skipped(self):
         from src.web_api.routes import risk as risk_mod
-        with patch.object(risk_mod, "_compute_integrity", return_value={"items": [], "summary": {}}), \
+        with patch("src.data_platform.integrity_snapshot.compute_integrity_items",
+                   return_value={"items": [], "summary": {}}), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_platform.integrity_snapshot.replace_all") as rep:
             SL.return_value.__enter__.return_value.acquired = True
@@ -278,7 +280,8 @@ class TestScanFullRefreshContract:
         from src.web_api.routes import risk as risk_mod
         items = [{"symbol": "600000.SH", "local_count": 250, "first": None, "last": None,
                   "expected": 250, "pct": 100.0, "status": "complete", "suspended_days": 0}]
-        with patch.object(risk_mod, "_compute_integrity", return_value={"items": items}), \
+        with patch("src.data_platform.integrity_snapshot.compute_integrity_items",
+                   return_value={"items": items}), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
              patch("src.data_platform.integrity_snapshot.sid_for_integrity_rows",
                    side_effect=lambda rows: [dict(r, sid="astock_daily") for r in rows]), \
@@ -360,3 +363,77 @@ class TestDelistedRegistration:
         # delist_date 正确带入（000004=20260714）
         d000004 = next(r for r in upserted if r[0] == "000004.XSHE")
         assert d000004[11] == "20260714"
+
+
+class TestPreFloorDelistIntegrity:
+    """V2-8 D2：退市日 < 全局地板 ⇒ complete(pct=100)；边界严格 `<`、未退市不豁免。
+
+    直接调层1 compute_integrity_items（单一真源），patch 其依赖使计算链真被 mock。
+    """
+    @staticmethod
+    def _run(bar_rows, delist, floor=None):
+        from contextlib import contextmanager
+        from datetime import date
+        floor = floor if floor is not None else date(2020, 1, 1)
+        conn = MagicMock()
+
+        def _exec(sql, params=None):
+            c = MagicMock()
+            if "trade_cal" in sql:
+                c.fetchall.return_value = []   # 日历空：本组只走 complete/missing 早退分支
+            else:
+                c.fetchall.return_value = list(bar_rows)
+            return c
+
+        conn.execute.side_effect = _exec
+
+        @contextmanager
+        def _cm():
+            yield conn
+
+        with patch("src.data_platform.integrity_snapshot.get_conn_for_heavy_read",
+                   lambda *a, **k: _cm()), \
+             patch("src.data_platform.integrity_snapshot.sync_floor", return_value=floor), \
+             patch("src.data_platform.integrity_snapshot.delist_map_bulk", return_value=delist), \
+             patch("src.data_platform.integrity_snapshot.suspend_days_bulk", return_value={}), \
+             patch("src.data_platform.integrity_snapshot.repair_suggestions_bulk", return_value={}):
+            return snap.compute_integrity_items("1D")
+
+    def test_delist_before_floor_with_bars_is_complete(self):
+        """退市地板前 + 有bar(cnt>0，bar全在地板前) → complete/pct=100（D2 分支C）。"""
+        from datetime import date
+        rows = [("110059.XSHG", 100, 100, date(2015, 1, 1), date(2017, 1, 1))]
+        out = self._run(rows, {"110059.XSHG": date(2018, 1, 1)})
+        it = out["items"][0]
+        assert it["status"] == "complete" and it["pct"] == 100
+        assert it["expected"] == 0 and it["gap_segments"] == 0 and it["suspended_days"] == 0
+        assert it["first"] == date(2015, 1, 1) and it["last"] == date(2017, 1, 1)  # 保留原始值
+        assert out["summary"]["complete"] == 1 and out["summary"]["missing"] == 0
+
+    def test_delist_before_floor_no_bars_is_complete(self):
+        """退市地板前 + 无bar(cnt=0) → complete（D2 分支A，`_dl` 在 for 首行已取到）。"""
+        rows = [("110060.XSHG", 0, 0, None, None)]
+        out = self._run(rows, {"110060.XSHG": date(2018, 1, 1)})
+        it = out["items"][0]
+        assert it["status"] == "complete" and it["pct"] == 100
+        assert it["expected"] == 0 and it["gap_segments"] == 0 and it["suspended_days"] == 0
+        assert it["first"] is None and it["last"] is None
+        assert out["summary"]["complete"] == 1 and out["summary"]["missing"] == 0
+
+    def test_delist_after_floor_with_pre_floor_bars_is_missing(self):
+        """退市地板后 + bar全地板前 → 严格 `<` 不豁免 → missing（D2 分支D）。"""
+        from datetime import date
+        rows = [("110061.XSHG", 100, 100, date(2015, 1, 1), date(2017, 1, 1))]
+        out = self._run(rows, {"110061.XSHG": date(2022, 1, 1)})
+        it = out["items"][0]
+        assert it["status"] == "missing" and it["pct"] == 0
+        assert out["summary"]["missing"] == 1 and out["summary"]["complete"] == 0
+
+    def test_not_delisted_with_pre_floor_bars_is_missing(self):
+        """未退市(delist=None) + bar全地板前 → 不豁免 → missing（无 delist 映射）。"""
+        from datetime import date
+        rows = [("110062.XSHG", 100, 100, date(2015, 1, 1), date(2017, 1, 1))]
+        out = self._run(rows, {})
+        it = out["items"][0]
+        assert it["status"] == "missing" and it["pct"] == 0
+        assert out["summary"]["missing"] == 1 and out["summary"]["complete"] == 0

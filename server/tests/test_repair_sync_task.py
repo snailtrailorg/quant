@@ -54,6 +54,9 @@ def _base_patches(r, sync_symbol=None, sync_all=None, sync=None):
         patch("src.data_sync.engine.sync_symbol", side_effect=sync_symbol or (lambda *a, **k: {"pulled": 1})),
         patch("src.data_sync.engine.sync_all", side_effect=sync_all or (lambda *a, **k: {"status": "success"})),
         patch("src.data_sync.engine.sync", side_effect=sync or (lambda *a, **k: {"status": "success"})),
+        # V2-8：auto-repair 成功终态会刷新快照——默认 stub 隔离真库（新测试另覆盖）。
+        patch("src.data_platform.integrity_snapshot.compute_and_store_snapshot",
+              return_value={"status": "success"}),
     ]
 
 
@@ -150,7 +153,9 @@ class TestLifecycle:
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
-             patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}):
+             patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}), \
+             patch("src.data_platform.integrity_snapshot.compute_and_store_snapshot",
+                   return_value={"status": "success"}):
             SL.return_value.acquired = True
             # V2-7：auto-repair 从 symbols_for_sid 取全标的，checkpoint 续跑语义不变
             with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
@@ -291,7 +296,9 @@ class TestAutoRepairNoGate:
                    {"status": "uptodate", "pulled": 0, "saved": 0}), \
              patch("src.data_sync.engine.sync_all") as sall, \
              patch("src.data_sync.engine.sync") as bulk, \
-             patch("src.data_sync.sync_lock.SyncLock"):
+             patch("src.data_sync.sync_lock.SyncLock"), \
+             patch("src.data_platform.integrity_snapshot.compute_and_store_snapshot",
+                   return_value={"status": "success"}):
             out = _run_task(repair_sync_task, sid="cb_daily", action="auto-repair",
                             scope="dataset", target={}, origin="manual", gen=1)
         assert out["status"] == "success"   # 无策略闸 → 不再落 awaiting_input
@@ -327,3 +334,58 @@ class TestProgressNoneTolerant:
             out = _run_task(repair_sync_task, sid="astock_list", action="sync",
                             scope="dataset", target={}, origin="manual", gen=1)
         assert out["status"] == "success"
+
+
+class TestRepairSnapshotRefresh:
+    """V2-8：auto-repair 成功终态刷新该 sid 快照——异常绝不翻转 success，锁占用跳过。"""
+
+    @staticmethod
+    def _run_refresh(snapshot, lock_acquired=True):
+        from contextlib import ExitStack
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        lock = MagicMock()
+        lock.__enter__.return_value.acquired = lock_acquired
+        patches = [
+            patch("src.data_sync.sync_lock.SyncLock", return_value=lock),
+            patch("src.scheduler.tasks.business_redis", lambda **kw: r),
+            patch("src.task_manager.create_task"),
+            patch("src.task_manager.complete_task"),
+            patch("src.task_manager.update_heartbeat"),
+            patch("src.data_sync.engine.sync_symbol",
+                  return_value={"pulled": 1, "saved": 1}),
+            patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"),
+            patch("src.data_platform.integrity_snapshot.symbols_for_sid",
+                  return_value=["A"]),
+            patch("src.data_platform.integrity_snapshot.compute_and_store_snapshot", new=snapshot),
+        ]
+        with ExitStack() as stk:
+            for p in patches:
+                stk.enter_context(p)
+            out = _run_task(repair_sync_task, sid="cb_daily", action="auto-repair",
+                            scope="dataset", target={}, origin="manual", gen=1)
+        return out, r
+
+    def test_success_refreshes_snapshot_once(self):
+        snap = MagicMock(return_value={"status": "success", "count": 1})
+        out, _r = self._run_refresh(snap)
+        assert out["status"] == "success"
+        snap.assert_called_once_with("1D", "cb_daily")
+
+    def test_refresh_exception_does_not_flip_success(self):
+        """刷新异常只留 note/warning，绝不 re-raise 翻成 failed（外层 except 陷阱）。"""
+        snap = MagicMock(side_effect=Exception("refresh boom"))
+        out, r = self._run_refresh(snap)
+        assert out["status"] == "success"
+        note = r.hget("sync:job:test-job-1", "note")
+        note = note.decode() if isinstance(note, bytes) else note
+        assert note and "快照刷新失败" in note
+        st = r.hget("sync:job:test-job-1", "status")
+        assert (st.decode() if isinstance(st, bytes) else st) == "success"
+
+    def test_lock_busy_skips_refresh(self):
+        """扫描锁被占用（用户并发扫描）→ 跳过刷新，不写快照。"""
+        snap = MagicMock(return_value={"status": "success"})
+        out, _r = self._run_refresh(snap, lock_acquired=False)
+        assert out["status"] == "success"
+        snap.assert_not_called()

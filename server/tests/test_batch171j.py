@@ -96,8 +96,8 @@ class TestPollutionScan:
 class TestPanelPurifyColumns:
 
     def _api(self, monkeypatch, bar_rows, susp=None):
-        """mock get_conn_for_heavy_read（:331 API 用 heavy 通道）+ integrity 函数源头
-        （risk.py :375 函数内局部 import ⇒ patch src.data_platform.integrity 模块属性）。"""
+        """mock get_conn_for_heavy_read + integrity 依赖（V2-8 计算链下沉层1：
+        risk._compute_integrity 仅薄包装，真源在 integrity_snapshot，patch 其模块属性）。"""
         from contextlib import contextmanager
         susp = susp or {}
         conn = MagicMock()
@@ -127,11 +127,11 @@ class TestPanelPurifyColumns:
             yield conn
 
         import src.web_api.routes.risk as risk
-        import src.data_platform.integrity as integ
-        monkeypatch.setattr(risk, "get_conn_for_heavy_read", lambda *a, **k: _cm())
-        monkeypatch.setattr(integ, "suspend_days_bulk", lambda f, l, s: susp)
-        monkeypatch.setattr(integ, "delist_map_bulk", lambda: {})
-        monkeypatch.setattr(integ, "sync_floor", lambda: None)  # 2026-12-09：隔离全局地板
+        import src.data_platform.integrity_snapshot as snap
+        monkeypatch.setattr(snap, "get_conn_for_heavy_read", lambda *a, **k: _cm())
+        monkeypatch.setattr(snap, "suspend_days_bulk", lambda f, l, s: susp)
+        monkeypatch.setattr(snap, "delist_map_bulk", lambda: {})
+        monkeypatch.setattr(snap, "sync_floor", lambda: None)  # 2026-12-09：隔离全局地板
         return risk._compute_integrity(freq="1D")
 
     def test_purified_symbol_columns(self, monkeypatch):
