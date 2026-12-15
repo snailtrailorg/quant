@@ -865,6 +865,34 @@ def _sync_astock_list(cfg: dict, end_date: str, backfill_from: str | None = None
                 (vt.rsplit(".", 1) + [""])[1], "stock", normalize_board(r[3]), r[1], r[2],
                 100, 0.01, "T+1", r[5], r[6], SM_SESSION_ASTOCK)
                for r in rows if r[0])
+
+    # V2-6：退市股补登记（方案二）——拉 list_status='D'，只写 SM、不写 asset_static_info。
+    # 不写 asset_static_info 是硬约束（审稿 P0）：_list_static_ts_codes 无过滤 fallback 会拿它
+    # DELETE bar_1D 历史数据 + 搜索/详情把退市股当在市股。只补本地有 bar 的交集（当前 5 只），
+    # 避免 347 只无 bar 标的进 symbols_for_sid 使面板膨胀。D 行后写，delist_date 不被 L 空值抹除。
+    try:
+        with rate_limit_context(_ds, "stock_basic"):
+            df_d = adapter.fetch_supply(kind, sub, list_status="D")
+            _ds.record_usage(api_calls=1, api_name="stock_basic", provider=_ds.provider)
+        d_rows = [(r.get("ts_code"), r.get("name"), r.get("industry"), r.get("market"),
+                   str(r.get("delist_date", "")))
+                  for r in df_d.to_dict("records") if r.get("ts_code")]
+        # ts_code(.SZ/.SH/.BJ) → vt_symbol(.XSHE/.XSHG/.BJSE) → 与 bar_1D.symbol 取交集
+        d_vts = [_ts_to_vt_prefix(r[0]) for r in d_rows]
+        with get_conn() as conn:
+            has_bar = {x[0] for x in conn.execute(
+                "SELECT DISTINCT symbol FROM bar_1D WHERE symbol=ANY(%s)", (d_vts,)).fetchall()}
+        # 批量收集后一次 _sm_upsert（零 N+1 连接）——只补本地有 bar 的交集
+        d_sm_rows = [(vt := _ts_to_vt_prefix(r[0]), "astock",
+                      (vt.rsplit(".", 1) + [""])[1], "stock", normalize_board(r[3]),
+                      r[1], r[2], 100, 0.01, "T+1", None, r[4], SM_SESSION_ASTOCK)
+                     for r in d_rows if _ts_to_vt_prefix(r[0]) in has_bar]
+        _sm_upsert(d_sm_rows)   # D 行后写：delist_date 不被 L 空值抹除
+        logger.info("A股列表同步：退市股补登记 %d 只（本地有 bar 交集）", len(d_sm_rows))
+    except Exception as e:
+        # fail-soft：退市补登记失败不打断主同步（与 _sm_upsert 纪律一致），但留日志
+        logger.warning("退市股补登记失败（不影响在市同步）: %s", e, exc_info=True)
+
     return {"pulled": len(df), "saved": len(df), "start": end_date,
             "failed_dates": [], "expected_days": None, "actual_days": None}
 

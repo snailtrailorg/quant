@@ -37,7 +37,7 @@ class TestUpsertRows:
         sql, params = cur.executemany.call_args[0]
         assert "ON CONFLICT (vt_symbol) DO UPDATE" in sql
         assert "multiplier=EXCLUDED.multiplier" in sql        # 品类值随行（盲审 A）
-        assert "delist_date=EXCLUDED.delist_date" in sql      # 生命周期列字段级更新（29 §四）
+        assert "delist_date=COALESCE(EXCLUDED.delist_date" in sql  # V2-6：退市事实只进不退（L行空值不抹D行退市日）
         assert "list_date=COALESCE(EXCLUDED.list_date" in sql  # 空值不抹旧
         assert len(params[0]) == 13                            # 全列携带（含 board + session_id）
         assert params[0][10] == "19991110" and params[0][11] is None  # 脏空串→NULL 清洗

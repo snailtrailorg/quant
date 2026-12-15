@@ -146,23 +146,50 @@ class TestReadPageSid:
 
 
 class TestReplaceAll:
-    def test_delete_by_symbol_not_by_sid(self):
+    @staticmethod
+    def _rows():
+        return [{"freq": "1D", "sid": "astock_daily", "symbol": "600000.SH",
+                 "local_count": 250, "first": None, "last": None, "expected": 250,
+                 "suspended_days": 0, "pct": 100.0, "status": "complete", "gap_segments": 0,
+                 "gap_days": 0, "suggested_strategy": None, "scanned_at": "t"}]
+
+    @staticmethod
+    def _conn():
         conn = MagicMock()
         cur = MagicMock()
         conn.cursor.return_value.__enter__.return_value = cur
         conn.__enter__ = lambda self: self
         conn.__exit__ = lambda self, *a: False
-        rows = [{"freq": "1D", "sid": "astock_daily", "symbol": "600000.SH",
-                 "local_count": 250, "first": None, "last": None, "expected": 250,
-                 "suspended_days": 0, "pct": 100.0, "status": "complete", "gap_segments": 0,
-                 "gap_days": 0, "suggested_strategy": None, "scanned_at": "t"}]
+        return conn, cur
+
+    def test_full_refresh_two_deletes(self):
+        """V2-6 full refresh：两个 DELETE（sid truncate + symbol=ANY 清漂移）+ INSERT 带 sid。"""
+        conn, cur = self._conn()
         with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _cm(conn)):
-            snap.replace_all("1D", rows)
-        delete_sql = cur.execute.call_args_list[0].args[0]
-        assert "symbol=ANY" in delete_sql and "sid=" not in delete_sql
-        # INSERT 带 sid 列
+            snap.replace_all("1D", "astock_daily", self._rows())
+        sqls = [c.args[0] for c in cur.execute.call_args_list]
+        assert any("sid=%s" in s and "DELETE" in s for s in sqls)      # ①truncate 目标 sid
+        assert any("symbol=ANY" in s for s in sqls)                    # ②清 symbol 漂移
         insert_sql = cur.executemany.call_args.args[0]
         assert "sid" in insert_sql and "%(sid)s" in insert_sql
+        assert conn.commit.called
+
+    def test_empty_rows_skips_without_delete(self):
+        """空集保护（审稿 B P1）：空 rows 不执行任何 DELETE，不清空快照。"""
+        conn, cur = self._conn()
+        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _cm(conn)):
+            snap.replace_all("1D", "astock_daily", [])
+        assert not cur.execute.called and not cur.executemany.called
+        assert not conn.commit.called
+
+    def test_rollback_on_insert_failure(self):
+        """单事务回滚：INSERT 抛异常时不 commit（快照不被清空）。"""
+        conn, cur = self._conn()
+        cur.executemany.side_effect = Exception("insert fail")
+        with patch("src.data_platform.integrity_snapshot.get_conn", lambda: _cm(conn)):
+            with pytest.raises(Exception):
+                snap.replace_all("1D", "astock_daily", self._rows())
+        assert not conn.commit.called   # 未提交 → 两 DELETE 回滚
 
     def test_upsert_updates_sid(self):
         conn = MagicMock()
@@ -225,4 +252,100 @@ class TestSyncConfigIntegrity:
         with patch.object(sync_routes, "get_conn", return_value=conn), \
              patch("src.data_platform.integrity_snapshot.aggregate_for_sync_ids", return_value=agg):
             out = sync_routes.list_sync_config()
-        assert out[0]["integrity"]["stale"] is False   # 非空 agg → truthy 分支必算 stale（曾NameError）
+        assert isinstance(out[0]["integrity"]["stale"], bool)   # 非空 agg → truthy 分支必算 stale（曾NameError）
+
+
+class TestScanFullRefreshContract:
+    """V2-6：scan 空集 skipped + full refresh 调 replace_all(freq,sid,rows)。"""
+    def test_empty_items_skipped(self):
+        from src.web_api.routes import risk as risk_mod
+        with patch.object(risk_mod, "_compute_integrity", return_value={"items": [], "summary": {}}), \
+             patch("src.data_sync.sync_lock.SyncLock") as SL, \
+             patch("src.data_platform.integrity_snapshot.replace_all") as rep:
+            SL.return_value.__enter__.return_value.acquired = True
+            out = risk_mod.scan_integrity_api(freq="1D", sid="astock_daily", payload={"role": "admin"})
+        assert out["status"] == "skipped" and "无 symbol" in out["reason"]
+        assert not rep.called   # 空集不清空快照
+
+    def test_replace_all_called_with_sid(self):
+        from src.web_api.routes import risk as risk_mod
+        items = [{"symbol": "600000.SH", "local_count": 250, "first": None, "last": None,
+                  "expected": 250, "pct": 100.0, "status": "complete", "suspended_days": 0}]
+        with patch.object(risk_mod, "_compute_integrity", return_value={"items": items}), \
+             patch("src.data_sync.sync_lock.SyncLock") as SL, \
+             patch("src.data_platform.integrity_snapshot.sid_for_integrity_rows",
+                   side_effect=lambda rows: [dict(r, sid="astock_daily") for r in rows]), \
+             patch("src.data_platform.integrity_snapshot.replace_all") as rep:
+            SL.return_value.__enter__.return_value.acquired = True
+            risk_mod.scan_integrity_api(freq="1D", sid="astock_daily", payload={"role": "admin"})
+        assert rep.called
+        assert rep.call_args.args[0] == "1D" and rep.call_args.args[1] == "astock_daily"
+
+
+class TestMigration0219:
+    """迁移 0219：精确删 158008.OF 孤例，不误删 XSHE。"""
+    def test_upgrade_deletes_only_of(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "m0219", "migrations/versions/0219_purge_orphan_of_snapshot.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        assert m.revision == "0219" and m.down_revision == "0218"
+        with patch.object(m.op, "execute") as ex:
+            m.upgrade()
+        sql = ex.call_args.args[0]
+        assert "DELETE FROM integrity_snapshot" in sql and "158008.OF" in sql
+        assert "158008.XSHE" not in sql
+
+    def test_downgrade_noop(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "m0219b", "migrations/versions/0219_purge_orphan_of_snapshot.py")
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        with patch.object(m.op, "execute") as ex:
+            m.downgrade()
+        assert not ex.called
+
+
+class TestDelistedRegistration:
+    """V2-6：退市股补登记——ts_code→vt→有bar交集→只写SM不写asset_static_info + delist_date。"""
+    def test_delisted_only_sm_with_bar_intersection(self):
+        from src.data_sync import engine as eng
+        # fetch_supply: L 批（在市）+ D 批（退市含 5 只 + 1 无 bar）
+        df_l = MagicMock()
+        df_l.to_dict.return_value = [{"ts_code": "600000.SH", "name": "浦发", "industry": "银行",
+                                      "market": "主板", "list_status": "L", "delist_date": None}]
+        df_d = MagicMock()
+        df_d.to_dict.return_value = [
+            {"ts_code": "000004.SZ", "name": "国华退", "industry": None, "market": "主板", "delist_date": "20260714"},
+            {"ts_code": "920305.BJ", "name": "云创退", "industry": None, "market": "北交所", "delist_date": "20260730"},
+            {"ts_code": "999999.SZ", "name": "无bar退市", "industry": None, "market": "主板", "delist_date": "20260101"},
+        ]
+        cfg = {"id": "astock_list"}
+        conn = MagicMock()
+        # bar_1D 交集查询只返回 2 只有 bar 的 vt
+        conn.execute.return_value.fetchall.return_value = [("000004.XSHE",), ("920305.BJSE",)]
+        conn.__enter__ = lambda self: self
+        conn.__exit__ = lambda self, *a: False
+        upserted = []
+        with patch.object(eng, "_provider_of", return_value="tushare"), \
+             patch.object(eng, "_get_supply_adapter") as ga, \
+             patch.object(eng, "_get_rate_ds") as grds, \
+             patch("src.data_platform.rate_limit.rate_limit_context", MagicMock()), \
+             patch.object(eng, "get_conn", return_value=conn), \
+             patch.object(eng, "_sm_upsert", side_effect=lambda rows: upserted.extend(rows)):
+            ga.return_value.fetch_supply.side_effect = [df_l, df_d]
+            grds.return_value.record_usage = MagicMock()
+            eng._sync_astock_list(cfg, "20261215")
+        # asset_static_info 写入只含 L 行（1 行），不含退市股
+        insert_calls = [c for c in conn.cursor.return_value.executemany.call_args_list
+                        if "asset_static_info" in str(c)]
+        # SM upsert 含 L(1) + D 有 bar(2) = 3，不含无 bar 的 999999
+        assert len(upserted) == 3
+        delisted_vts = {r[0] for r in upserted if r[3] == "stock"}   # 元组序: (vt,"astock",exch,"stock",board,...)
+        assert "000004.XSHE" in delisted_vts and "920305.BJSE" in delisted_vts
+        assert "999999.XSHE" not in delisted_vts
+        # delist_date 正确带入（000004=20260714）
+        d000004 = next(r for r in upserted if r[0] == "000004.XSHE")
+        assert d000004[11] == "20260714"

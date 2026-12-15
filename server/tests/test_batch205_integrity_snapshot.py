@@ -63,7 +63,7 @@ class TestSnapshotSQL:
         cur = MagicMock()
         conn.cursor.return_value.__enter__.return_value = cur
         with patch.object(snap, "get_conn", lambda: _Cm(conn)):
-            snap.replace_all("1D", [{"freq": "1D", "symbol": "X", "local_count": 1,
+            snap.replace_all("1D", "astock_daily", [{"freq": "1D", "symbol": "X", "local_count": 1,
                                      "first": None, "last": None, "expected": 1,
                                      "suspended_days": 0, "pct": 100.0, "status": "complete",
                                      "gap_segments": 0, "gap_days": 0,

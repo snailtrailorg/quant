@@ -11,20 +11,27 @@ from __future__ import annotations
 from src.data_platform.db import get_conn
 
 
-def replace_all(freq: str, rows: list[dict]) -> None:
-    """V2-5：单事务按"待插 symbol 集"覆盖（用于 POST /scan?sid=）。
+def replace_all(freq: str, sid: str, rows: list[dict]) -> None:
+    """V2-6：单事务 full refresh——扫描前 truncate 目标 sid + 清 symbol 漂移旧行 + 插入。
 
-    不按 sid 删——sid=NULL 未分类行永不属任何扫描目标，按 sid 删会使其滞留，
-    日后补登记进 SM 再扫就撞 UNIQUE(freq,symbol) 中止整批（审稿 P1）。
-    按 symbol 删既保留其他 sid 行、又不碰未分类行、兼容 category 迁移。
+    两个 DELETE：①按 sid 清该类别全部旧行（full refresh：源数据删了重扫自然消失）；
+    ②按本次 symbol 集清 sid 漂移旧行（sid=NULL 未分类行补登记后归位，防 INSERT 撞 UNIQUE
+    ——审稿 P1 历史坑）。两者都只删不插、并集相同；INSERT 在后，孤儿不冲突。
+    sid=NULL 孤例两刀都碰不到（三值逻辑+symbol 不在本次集），机制上接受滞留，由迁移清。
     """
+    if not rows:
+        # 空集保护（审稿 B P1）：symbol 集为空时不清空该 sid 快照（保留旧数据+告警）
+        import logging
+        logging.getLogger(__name__).warning(
+            "replace_all 空 rows：freq=%s sid=%s 跳过 full refresh（不清空快照）", freq, sid)
+        return
+    syms = [r["symbol"] for r in rows]
     with get_conn() as conn:
         with conn.cursor() as cur:
-            if rows:
-                syms = [r["symbol"] for r in rows]
-                cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s AND symbol=ANY(%s)",
-                            (freq, syms))
-                cur.executemany(
+            cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s AND sid=%s", (freq, sid))
+            cur.execute("DELETE FROM integrity_snapshot WHERE freq=%s AND symbol=ANY(%s)",
+                        (freq, syms))
+            cur.executemany(
                     "INSERT INTO integrity_snapshot "
                     "(freq, sid, symbol, local_count, first, last, expected, suspended_days, "
                     " pct, status, gap_segments, gap_days, suggested_strategy, scanned_at) "

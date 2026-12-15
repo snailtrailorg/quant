@@ -182,7 +182,8 @@ class SMClient:
         name, industry, multiplier, tick_size, trade_phase, list_date, delist_date, **session_id**)。
         品类值随行携带（新标的 INSERT 不落 server_default 错值——转债 T+0/乘数 10 等）；
         DO UPDATE 字段级更新（29 §四：append-only 会让 delist_date/名称变更永远为空）；
-        `list_date` 空值不抹旧（COALESCE），`delist_date` 恒覆盖（退市事实只进不退）。
+        `list_date` 空值不抹旧（COALESCE），`delist_date` 空值也不抹旧（COALESCE，V2-6——退市事实只进不退；
+        防 L 同步空 delist_date 抹掉 D 行退市日；需真清空时走显式迁移）。
 
         **`session_id` 为何必须有（批 108·步 2）**：该列 `NOT NULL DEFAULT 'astock_main'`
         （迁移 `0092`）——crypto 行若走旧 12 列签名会**落进 A 股 session**（语义污染：
@@ -217,7 +218,8 @@ class SMClient:
                     "ELSE EXCLUDED.tick_size END, "
                     "trade_phase=EXCLUDED.trade_phase, session_id=EXCLUDED.session_id, "
                     "list_date=COALESCE(EXCLUDED.list_date, security_master.list_date), "
-                    "delist_date=EXCLUDED.delist_date, updated_at=now()", clean)
+                    "delist_date=COALESCE(EXCLUDED.delist_date, security_master.delist_date), "
+                    "updated_at=now()", clean)
             conn.commit()
         return len(clean)
 

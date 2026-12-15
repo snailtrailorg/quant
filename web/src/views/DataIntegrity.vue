@@ -1,23 +1,15 @@
 <template>
   <el-card>
     <template #header>
-      <div style="display: flex; justify-content: space-between; align-items: center; gap: var(--sp-2)">
-        <span>{{ t('dataIntegrity.title', { n: summary.total || 0 }) }}</span>
-        <div style="display: flex; align-items: center; gap: var(--sp-2)">
-          <span v-if="scannedAt" :style="{ color: stale ? 'var(--warn-fill)' : 'var(--text-secondary)', fontSize: 'var(--fs-sm)' }">
-            {{ t('dataIntegrity.lastScan') }}: {{ scannedAt }} · {{ stale ? t('dataIntegrity.stale') : t('dataIntegrity.fresh') }}
-          </span>
-          <el-button v-if="sid !== '__unclassified__'" size="small" type="primary" :loading="scanning" :disabled="navReadonly"
-                     @click="onScan">{{ t('dataIntegrity.scanNow') }}</el-button>
-        </div>
+      <!-- V2-6：删标题/上次扫描/提示三处废话；扫描按钮放页签行下方标题栏（本 card header），圆形图标统一风格 -->
+      <div style="display: flex; justify-content: flex-end; align-items: center">
+        <IconBtn v-if="sid !== '__unclassified__'" :icon="Refresh" :title="t('dataIntegrity.scanNow')"
+                 :loading="scanning" :disabled="navReadonly" @click="onScan" />
       </div>
     </template>
 
     <el-alert v-if="sid === '__unclassified__'" type="warning" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
       {{ t('dataIntegrity.unclassifiedHint') }}
-    </el-alert>
-    <el-alert v-else type="info" :closable="false" show-icon style="margin-bottom: var(--sp-3)">
-      {{ t('dataIntegrity.repairHint') }}
     </el-alert>
 
     <!-- 空态 CTA：无快照时明确引导扫描，不留白 -->
@@ -77,6 +69,8 @@
 <script setup>
 import StatusTag from '../components/StatusTag.vue'
 import TableShell from '../components/TableShell.vue'
+import IconBtn from '../components/IconBtn.vue'
+import { Refresh } from '@element-plus/icons-vue'
 import { ref, computed, inject, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { getDataIntegrity, scanDataIntegrity, submitJob as submitJobApi, getJobProgress, apiErr } from '../api'
@@ -93,7 +87,6 @@ const pageSize = 200
 const loading = ref(false)
 const scanning = ref(false)
 const scannedAt = ref(null)
-const stale = ref(false)
 const loadFailed = ref(false)
 
 const completePct = computed(() => {
@@ -113,7 +106,6 @@ const load = async () => {
     summary.value = r.summary || {}
     lastLoadedPage.value = page.value
     scannedAt.value = r.scanned_at || null
-    stale.value = !!r.stale
   } catch { loadFailed.value = true }
   finally { loading.value = false }
 }

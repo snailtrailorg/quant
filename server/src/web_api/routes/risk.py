@@ -1117,6 +1117,9 @@ def scan_integrity_api(freq: str = "1D", sid: str = "",
         result = _compute_integrity(freq, sid=sid)
         if result.get("error"):
             return result
+        # V2-6 空集保护（审稿 B P1）：symbol 集为空时跳过 full refresh，不清空该 sid 快照
+        if not result.get("items"):
+            return {"status": "skipped", "reason": "sid 无 symbol，跳过 full refresh"}
         # 显隐粒度只需"有没有洞"：gap_segments 从 pct 推导（pct<100 ⇒ 至少1段），
         # gap_days 用 expected−local_count 近似。精确缺口段在用户点"修复"时由
         # GET /data-integrity/gaps 按单标的现算。
@@ -1138,7 +1141,7 @@ def scan_integrity_api(freq: str = "1D", sid: str = "",
         if warning:
             logger.warning("data-integrity 扫描 sid=%s：%d 行 SM 未登记（sid=NULL，归未分类）",
                            sid, warning)
-        replace_all(freq, rows)
+        replace_all(freq, sid, rows)
     return {"status": "success", "scanned_at": now_str, "count": len(rows),
             "warning": warning, "duration_ms": int((_t.time() - t0) * 1000)}
 
