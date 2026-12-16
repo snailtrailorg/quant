@@ -851,3 +851,21 @@
 - **副本**：`deploy/wrappers/quant-hbcheck:197` 90s 阈值副本随下次装位同步（已登记待办）。
 - **结果**：`fe6e24b`；全套 4000/58；release `202612161607-fe6e24b` 三证绿。
 
+## 2026-12-16 · 批218 旧 config-plane 收口 + 接口中心补齐
+
+- **裁定**（用户）：旧 config-plane 收口、runner task 告警、wrapper 过渡块收口「都要做，要做就做彻底」。
+- **范围**：删旧 config_store CRUD/mgmt 旧路由/旧域词表/InterfacesCard；interfaces_api 补 ds providers/ds enable/PATCH、providers 带 market+按接口类型过滤 caps、三 list deploy_markets 过滤（virtual 恒保留）；凭证防覆盖（前端空 credentials 不发键 + _cred_value 空容器 None）；写侧补 check_capability_subset 双重校验。
+- **结果**：45bf194/699e9dc；全套 4017/4；npm build 绿；release 202612162244-699e9dc 三证绿；prod /api/trading-accounts 404、providers 200。
+
+## 2026-12-16 · 批219 runner task 心跳过期告警
+
+- **裁定**：health_monitor 新增 task_hb_lost（期望=running live_task；启动宽限 TASK_HB_STARTUP_GRACE_S=180s；宽限后连续 3 轮≈90s critical；Valkey 不可达/证据缺失不判不恢复；恢复守卫与判定门同源谓词；state 键 quant:hm:task_hb_lost_streak）。
+- **边界**：updated_at 编辑任务会刷新宽限（D12 明示接受）；同账号多 live task 既有 break 行为另议。
+- **结果**：47dcb05；全套 4017/4；release 同批三证绿；_probe 六检查 ok。
+
+## 2026-12-16 · 批220 wrapper 过渡块收口与 hbcheck TTL 单源
+
+- **范围**：quant-hbcheck/quant-dbro 删 TRANSITION-0115/0189 双态与 legacy 回落 → code-only 单态；hbcheck 唯一字面量 HB_TTL_S=90 经第 5 参数传 heredoc Python，与 pulse.HEARTBEAT_TTL_S 测试守门；闸门测试去哨兵框架、retired 增 trading_account；A06/DEPLOY/模块契约/group_vars 同步。
+- **装位**：批198a 实证通道——/tmp/b220_repo（全树）+ /tmp/b220_src（扁平 SRC）+ 官方 bootstrap 脚本，michael 控制机/服务器执行；交接单已落盘，两包已生成 md5 一致。代码随 release 202612162244-699e9dc 上产；待 michael 装位后验收并收口待办。
+- **结果**：f692272；全套 4017/4；staging→prod 三证绿。
+
