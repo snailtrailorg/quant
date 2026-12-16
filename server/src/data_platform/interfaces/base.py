@@ -36,7 +36,7 @@ class InterfaceProvider(ABC):
 
     provider: str                      # 'xtp' | 'emt_emq' | 'tushare' | ...
     market: str                        # 'astock' | 'crypto'
-    default_exchanges: list[str] = []  # perp 预填单所（对齐 mgmt._default_exchanges 语义）
+    default_exchanges: list[str] = []  # perp 预填单所（新建表单预填）
     FIELD_SCHEMA: list[dict] = []
     PARAMS_SCHEMA: list[dict] = []
 

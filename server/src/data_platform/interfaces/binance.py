@@ -3,7 +3,7 @@
 与 `binance_perp.py` 的区别：`binance_perp` = 交易通道（api_key/api_secret 下单/实时）；
 `binance` = 数据源（公开批量行情端点本就无鉴权）⇒ **两处 schema 皆空**。
 
-空 schema ≠ 漏配置：`mgmt._normalize_credentials` 对无 schema provider 直接跳过校验
+空 schema 表示该 provider 无需额外模板字段校验
 （`inst.required_fields` 为空集 ⇒ 无必填字段），前端表单渲染为零字段——
 正是「此源不需要任何凭证」的正确表达（`provider = "binance"` 才进数据源页签下拉）。
 """

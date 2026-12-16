@@ -273,7 +273,7 @@ class JoinQuantDataSource(DataSource):
         """解密 (account, password)。DB 优先，.env `JQDATA_USER`/`JQDATA_PASSWORD` 兜底。
 
         凭证形态：`credentials_encrypted` 解密后是 **JSON 对象**（键＝`interfaces/joinquant.py`
-        的 `FIELD_SCHEMA` 键：account/password）——写侧 `mgmt._validate_credentials` 即按此约定校验。
+        的 `FIELD_SCHEMA` 键：account/password）——接口中心写侧即按此约定校验。
         容错：非 JSON 时按 `account:password` 单串解析（手工放库的运维路径）。
         """
         raw = ""

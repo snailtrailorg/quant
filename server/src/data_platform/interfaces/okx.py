@@ -7,7 +7,7 @@
 混用会让 `_get_supply_adapter` 找不到 adapter 而**静默回落 tushare 拉错源**——与
 `binance` / `binance_perp` 同一族教训（批 101 已立钉）。
 
-空 schema ≠ 漏配置：`mgmt._normalize_credentials` 对无 schema provider 直接跳过校验
+空 schema 表示该 provider 无需额外模板字段校验
 （`required_fields` 为空集 ⇒ 无必填字段），前端表单渲染为零字段——正是「此源不需要任何
 凭证」的正确表达（`provider = "okx"` 才进数据源页签下拉）。
 
