@@ -260,9 +260,12 @@ class TestHeartbeatDecoding:
     ⇒ cancel-all/close-all/halt 恒 409（mock 用 str-key dict 全绿掩盖）。"""
 
 
-    def test_exposure_running_requires_fresh_hb(self, monkeypatch):
+    def test_exposure_running_uses_ttl_window(self, monkeypatch):
         import time as _t
         from src.web_api.routes import risk as R
+        from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S, HeartbeatWriter
+        assert HEARTBEAT_TTL_S == 90
+        assert HeartbeatWriter(MagicMock(), "k")._ttl == HEARTBEAT_TTL_S
         monkeypatch.setattr("src.data_platform.config_store.trading_accounts_with_flags",
                             lambda: [(1, "a", "xtp", True, False)])
         monkeypatch.setattr("src.data_platform.config_store.exposure_snapshots", lambda: {})
@@ -279,8 +282,21 @@ class TestHeartbeatDecoding:
         fresh = _run({b"ts": str(_t.time()).encode(), b"working_orders": b"3"})
         assert fresh["running"] is True and fresh["working_orders"] == 3
 
-        stale = _run({b"ts": str(_t.time() - 120).encode(), b"working_orders": b"3"})
+        # 30–90s 窗：旧口径 False，新口径（TTL 存活）True 且 working_orders 输出末次值
+        mid = _run({b"ts": str(_t.time() - 60).encode(), b"working_orders": b"3"})
+        assert mid["running"] is True and mid["working_orders"] == 3
+
+        stale = _run({b"ts": str(_t.time() - 95).encode(), b"working_orders": b"3"})
         assert stale["running"] is False and stale["working_orders"] is None
+
+        old = _run({b"ts": str(_t.time() - 120).encode(), b"working_orders": b"3"})
+        assert old["running"] is False and old["working_orders"] is None
+
+        missing = _run({b"working_orders": b"3"})
+        assert missing["running"] is False and missing["working_orders"] is None
+
+        bad = _run({b"ts": b"not-a-number", b"working_orders": b"3"})
+        assert bad["running"] is False and bad["working_orders"] is None
 
     def test_halt_succeeds_when_dispatch_fails(self):
         """halt=全局止血：撤单下发失败（无 runner 409）不得让 halt 请求失败。"""

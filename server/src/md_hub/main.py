@@ -190,7 +190,7 @@ def main() -> None:
     # ——— 行情网关（批 63 二：插件化——XTP 全套收编 md_gateway.XtpMdGateway，hub 只持通用面）———
     from src.providers.xtp.session import is_trading_day
     from src.strategy_framework.runtime.loop import EngineLoop
-    from src.strategy_framework.runtime.pulse import HeartbeatWriter, SessionCounters
+    from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S, HeartbeatWriter, SessionCounters
     from src.strategy_framework.runtime.subs import SubscriptionManager
 
     agg = MinuteAggregator()
@@ -505,7 +505,7 @@ def main() -> None:
             for bar in agg.flush_stale(now):
                 _publish(bar)
 
-    hb = HeartbeatWriter(r, _key(HB_KEY, account_id), ttl=90)   # R-OBS1；超集原则：旧字段名一字不改，只增 ts
+    hb = HeartbeatWriter(r, _key(HB_KEY, account_id), ttl=HEARTBEAT_TTL_S)   # R-OBS1；超集原则：旧字段名一字不改，只增 ts
 
     def _heartbeat() -> None:
         # 批 69b：connected 导出（int(bool) 形态立法——L2 真连探测/检查单消费；窗外挂起=False 属预期态）

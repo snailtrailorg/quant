@@ -19,6 +19,8 @@ from src.providers.xtp.session import zombie_session
 
 logger = logging.getLogger("runtime.pulse")
 
+HEARTBEAT_TTL_S = 90   # 心跳键 TTL / 判活窗单源（写侧 expire + health/风控/探针读侧共用）
+
 
 class SessionCounters:
     """时段作用域会话计数器。"""
@@ -82,7 +84,7 @@ class SessionCounters:
 class HeartbeatWriter:
     """Valkey 心跳写（hset+expire；失败仅警告——心跳不致命）。"""
 
-    def __init__(self, r, key: str, ttl: int = 90,
+    def __init__(self, r, key: str, ttl: int = HEARTBEAT_TTL_S,
                  base: Callable[[], dict] | None = None):
         self._r = r
         self._key = key

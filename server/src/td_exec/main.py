@@ -271,9 +271,9 @@ class TdExec:
             logger.warning("账户/持仓快照刷新失败: %s", e)
 
     def _start_heartbeat(self):
-        from src.strategy_framework.runtime.pulse import HeartbeatWriter
+        from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S, HeartbeatWriter
         self._hb = HeartbeatWriter(
-            self._r, ALIVE_KEY.format(account=self.td_code), ttl=90,
+            self._r, ALIVE_KEY.format(account=self.td_code), ttl=HEARTBEAT_TTL_S,
             base=lambda: {"account_code": self.td_code,
                           "provider": self._row.get("provider") or "",
                           "market": self._row.get("market") or "",

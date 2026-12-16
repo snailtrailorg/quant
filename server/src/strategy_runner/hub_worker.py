@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from src.strategy_framework.runtime.alerts import make_alert, make_guard, make_valkey
 from src.strategy_framework.runtime.loop import EngineLoop
-from src.strategy_framework.runtime.pulse import HeartbeatWriter
+from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S, HeartbeatWriter
 from src.strategy_framework.runtime.xsleeper import XReadSleeper
 from src.strategy_runner import trading
 from src.data_platform.log_sink import exit_process
@@ -794,7 +794,7 @@ def run(ctx: dict) -> None:
     _td_conn_ts = [0.0]   # TD 窗开建连 60s 节流锚（P2 批 08-28，B-P1；容器型便 nonlocal 闭包）
     halt_state = {"was": False}
     _baseline_cache = {"baseline": None}   # 账户基线缓存（4a 起调用方持有）
-    hb = HeartbeatWriter(r, hb_task_key, ttl=90)
+    hb = HeartbeatWriter(r, hb_task_key, ttl=HEARTBEAT_TTL_S)
 
     # 批 171s 件四：账号内急停专用 daemon 线程 + 限时 drain 参数（drain_timeout_s）
     try:

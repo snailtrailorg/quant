@@ -401,7 +401,7 @@ def risk_exposure(_p: dict = Depends(require_perm("halt"))):
     - working_orders：HB 键 quant:hb:task:{tid} 扩展字段（5s 拍新鲜；-1=TD 断线未知）
     - 持仓市值/盈亏：position_snapshot/account_snapshot（snapshot_cycle 60s 真值；
       ts>120s=stale ⇒ None〔FE 渲染「未知」——A-P0-2：断线残影防假清仓〕）
-    - running：活 runner 在场与否（live_running_tasks ∩ 心跳）
+    - running：活 runner 在场与否（live_running_tasks ∩ 心跳；ts 距今 < HEARTBEAT_TTL_S=90s，与监控同窗）
     页脚口径：在场单数 5s 快照；持仓市值 60s 快照（>120s 显未知）。
     """
     import time as _t
@@ -420,6 +420,7 @@ def risk_exposure(_p: dict = Depends(require_perm("halt"))):
         r = business_redis(decode_responses=True, socket_timeout=3)   # bytes 键防呆
     except Exception:
         pass
+    from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S
     now = _t.time()
     items = []
     for acct_id, name, provider, acct_enabled in accts:
@@ -432,9 +433,10 @@ def risk_exposure(_p: dict = Depends(require_perm("halt"))):
                 try:
                     hb = r.hgetall(f"quant:hb:task:{tid}")
                     ts = _hb_get(hb, "ts")
-                    # 心跳新鲜才算「运行中」（僵尸 runner：行 running 但心跳死——
-                    # 171n e2e 抓到 dead runner 仍显示 running=True，误导处置人）
-                    running = bool(ts) and (now - float(ts) < 30)
+                    # 心跳存活才算「运行中」：与监控/D12 同口径（TTL=HEARTBEAT_TTL_S 窗；
+                    # 缺失/非法 ts fail-closed）；批188 起下发零判活、不依赖 running；
+                    # working_orders 在存活窗内随 running 输出末次在途数。
+                    running = bool(ts) and (now - float(ts) < HEARTBEAT_TTL_S)
                     wo = _hb_get(hb, "working_orders")
                     working = int(wo) if (running and wo is not None) else None
                 except Exception:

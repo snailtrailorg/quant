@@ -132,6 +132,7 @@ def api_probe(request: Request):
         # 空集=vacuous 真空洞（发布后全没起来最可能场景）必须 not ready。
         # 期望集比对归 SA4 周期对账/hbcheck 发布探针（职责分离，防坏行拖死发布判定）。
         import time
+        from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S
 
         r = business_redis(socket_timeout=2,
                            decode_responses=True)   # 彩排实锤：不 decode 则 scan_iter 返 bytes，rsplit(":") 炸 TypeError
@@ -150,7 +151,7 @@ def api_probe(request: Request):
                 age = time.time() - float(ts) if ts else None
             except (TypeError, ValueError):
                 age = None
-            if age is None or age > 90:
+            if age is None or age > HEARTBEAT_TTL_S:
                 stale.append(f"{k}(ts_age={age})")
         if stale:
             raise RuntimeError(f"hub 心跳不新鲜: {'; '.join(stale[:3])}")
