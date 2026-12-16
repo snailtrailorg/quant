@@ -4232,7 +4232,8 @@ def _local_bar_range(vt_symbol: str, table: str = "bar_1D") -> tuple[str | None,
     try:
         with get_conn() as conn:
             cur = conn.execute(
-                f"SELECT min(ts)::date, max(ts)::date, count(*) FROM {table} WHERE symbol=%s",
+                f"SELECT (min(ts) AT TIME ZONE 'Asia/Shanghai')::date, "
+                f"(max(ts) AT TIME ZONE 'Asia/Shanghai')::date, count(*) FROM {table} WHERE symbol=%s",
                 (vt_symbol,))
             row = cur.fetchone()
     except psycopg.errors.UndefinedTable:

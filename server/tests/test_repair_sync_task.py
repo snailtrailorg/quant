@@ -42,7 +42,7 @@ def _run_task(task, **kwargs):
         task.pop_request()
 
 
-def _base_patches(r, sync_symbol=None, sync_all=None, sync=None):
+def _base_patches(r, sync_symbol=None, sync_all=None, sync=None, backfill_symbol=None):
     lock = MagicMock()
     lock.acquired = True
     return [
@@ -52,6 +52,8 @@ def _base_patches(r, sync_symbol=None, sync_all=None, sync=None):
         patch("src.task_manager.complete_task"),
         patch("src.task_manager.update_heartbeat"),
         patch("src.data_sync.engine.sync_symbol", side_effect=sync_symbol or (lambda *a, **k: {"pulled": 1})),
+        patch("src.data_sync.engine.backfill_symbol",
+              side_effect=backfill_symbol or (lambda *a, **k: {"pulled": 1, "saved": 1})),
         patch("src.data_sync.engine.sync_all", side_effect=sync_all or (lambda *a, **k: {"status": "success"})),
         patch("src.data_sync.engine.sync", side_effect=sync or (lambda *a, **k: {"status": "success"})),
         # V2-8：auto-repair 成功终态会刷新快照——默认 stub 隔离真库（新测试另覆盖）。
@@ -95,11 +97,11 @@ class TestDispatch:
         from src.scheduler.tasks import repair_sync_task
         r = _FakeRedis()
         calls = []
-        def _sync(sid, sym, mode):
-            calls.append((sid, sym, mode))
+        def _backfill(sid, sym, start, end):
+            calls.append((sid, sym, start))
             # P3 钉：每标的 pulled/saved 非零，终态须累计而非清零
             return {"status": "success", "pulled": 3, "saved": 2}
-        patches = _base_patches(r, sync_symbol=_sync)
+        patches = _base_patches(r, backfill_symbol=_backfill)
         with ExitStack() as stack:
             for p in patches:
                 stack.enter_context(p)
@@ -113,7 +115,7 @@ class TestDispatch:
         pr.assert_not_called()   # 不再读快照/做策略判断
         sfs.assert_called_once_with("astock_daily", "1D")
         bulk.assert_not_called()   # 不得误入 strategy dispatch 的批量 else 分支
-        assert calls == [("astock_daily", "A", "auto"), ("astock_daily", "B", "auto")]
+        assert calls == [("astock_daily", "A", "19900101"), ("astock_daily", "B", "19900101")]
         assert out["status"] == "success" and out["done"] == 2 and out["total"] == 2
         # P3 回归钉：终态 rows 累计（2 标的 × pulled3/saved2 = 6/4），不得写 0 清零
         assert out["rows_pulled"] == 6 and out["rows_saved"] == 4
@@ -132,12 +134,12 @@ class TestDispatch:
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_sync.sync_lock.SyncLock"), \
              patch("src.data_platform.integrity_snapshot.symbols_for_sid") as sfs, \
-             patch("src.data_sync.engine.sync_symbol") as ssym:
+             patch("src.data_sync.engine.backfill_symbol") as bf:
             out = _run_task(repair_sync_task, sid="trade_cal", action="auto-repair",
                             scope="dataset", target={}, origin="manual", gen=1)
         assert out == {"status": "success", "reason": "skip freq"}
         sfs.assert_not_called()
-        ssym.assert_not_called()
+        bf.assert_not_called()
 
 
 class TestLifecycle:
@@ -153,7 +155,7 @@ class TestLifecycle:
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
-             patch("src.data_sync.engine.sync_symbol", side_effect=lambda s, sym, mode: calls.append(sym) or {"pulled": 1}), \
+             patch("src.data_sync.engine.backfill_symbol", side_effect=lambda s, sym, start, end: calls.append(sym) or {"pulled": 1}), \
              patch("src.data_platform.integrity_snapshot.compute_and_store_snapshot",
                    return_value={"status": "success"}):
             SL.return_value.acquired = True
@@ -172,7 +174,7 @@ class TestLifecycle:
         from src.scheduler.tasks import repair_sync_task
         r = _FakeRedis()
         calls = []
-        def _sync(s, sym, mode):
+        def _sync(s, sym, start, end):
             calls.append(sym)
             r.hset("sync:job:test-job-1", {"cancel_requested": 1})
             return {"pulled": 1}
@@ -180,7 +182,7 @@ class TestLifecycle:
              patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_sync.sync_lock.SyncLock") as SL, \
-             patch("src.data_sync.engine.sync_symbol", side_effect=_sync):
+             patch("src.data_sync.engine.backfill_symbol", side_effect=_sync):
             SL.return_value.acquired = True
             with patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
                  patch("src.data_platform.integrity_snapshot.symbols_for_sid",
@@ -314,9 +316,9 @@ class TestAutoRepairNoGate:
              patch("src.task_manager.update_heartbeat"), \
              patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"), \
              patch("src.data_platform.integrity_snapshot.symbols_for_sid", return_value=["A", "B"]), \
-             patch("src.data_sync.engine.sync_symbol",
-                   side_effect=lambda s, sym, mode: calls.append(sym) or
-                   {"status": "uptodate", "pulled": 0, "saved": 0}), \
+             patch("src.data_sync.engine.backfill_symbol",
+                   side_effect=lambda s, sym, start, end: calls.append(sym) or
+                   {"status": "empty", "pulled": 0, "saved": 0}), \
              patch("src.data_sync.engine.sync_all") as sall, \
              patch("src.data_sync.engine.sync") as bulk, \
              patch("src.data_sync.sync_lock.SyncLock"), \
@@ -375,7 +377,7 @@ class TestRepairSnapshotRefresh:
             patch("src.task_manager.create_task"),
             patch("src.task_manager.complete_task"),
             patch("src.task_manager.update_heartbeat"),
-            patch("src.data_sync.engine.sync_symbol",
+            patch("src.data_sync.engine.backfill_symbol",
                   return_value={"pulled": 1, "saved": 1}),
             patch("src.data_platform.integrity_freq_map.freq_of", return_value="1D"),
             patch("src.data_platform.integrity_snapshot.symbols_for_sid",

@@ -3083,8 +3083,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                     resume_from = last.decode() if isinstance(last, bytes) else last
 
         if action == "auto-repair":
-            # V2-7 解耦：回补不读快照、不做策略判断——对目标数据集全部标的逐个
-            # sync_symbol(auto) 实时判缺回补（每只幂等、_window_floors 尊重 retention）。
+            # V2-7 解耦：回补不读快照、不做策略判断——对目标数据集全部标的逐个回补。
+            # V2-10：逐标的直接 backfill_symbol 全区间（1 次 API/标的；地板夹断+幂等覆盖）。
             # 独立 for 循环、绕过 strategy dispatch（审 A P1：strategy 已无来源，
             # 若只换 symbols 源仍走 dispatch 必误入 else 批量、根本不逐标的）。
             freq = freq_of(sid)
@@ -3100,6 +3100,7 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
             total = len(symbols)
             rows_pulled_total = 0   # 逐标的累计——终态进度如实回显（P3：旧代码终态写0清零）
             rows_saved_total = 0
+            _today = date.today().strftime("%Y%m%d")
             skip_until = resume_from if (resume_from and resume_from in symbols) else None
             try:
                 for sym in symbols:
@@ -3112,7 +3113,11 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                                   pct=round(done / total * 100, 1) if total else 0)
                         complete_task(task_id, "cancelled", "用户取消")
                         return {"status": CANCELLED, "reason": "用户取消"}
-                    res = sync_symbol(sid, sym, mode="auto")   # 单标的实时判缺+回补
+                    # 全量回补：逐标的直接 backfill 全区间（1 次 API/标的）——不再走
+                    # sync_symbol(auto) 逐缺口段路径（老基金上百段缺口 × API → 全量
+                    # 跑不完且会 stuck；_find_gaps 还会带出地板前缺口）。backfill_symbol
+                    # 内 _window_floors 夹断 start 到地板、save_bars_overwrite 幂等覆盖。
+                    res = backfill_symbol(sid, sym, "19900101", _today)
                     done += 1
                     rows_pulled_total += res.get("pulled", 0) or 0
                     rows_saved_total += res.get("saved", 0) or 0
