@@ -948,3 +948,197 @@ def test_threshold_kind_sets_consistent():
     cfg_per_kinds = {v[1] for v in collector._CFG_KEYS["periods"].values()}
     assert thr_kinds == cfg_thr_kinds == {"mem", "disk", "swap", "cpu"}
     assert per_kinds == cfg_per_kinds == {"mem", "disk", "swap", "cpu"}
+
+# ——— 批219：runner task 心跳过期告警 task_hb_lost ———
+
+class TestTaskHbLost:
+    def test_present_heartbeat_no_alert(self):
+        from src.health_monitor.monitor import evaluate
+        f, s = evaluate(_snap(task_expected={"7": 500},
+                              task_expected_evidence=True,
+                              tasks={"7": {"md": "hub", "bars": 1, "lag": 0, "frozen": 0}}))
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f)
+        assert s["task_hb_lost_streak"]["7"] == 0
+
+    def test_missing_after_grace_needs_three_rounds(self):
+        from src.health_monitor.monitor import evaluate
+        snap = _snap(task_expected={"7": 200}, task_expected_evidence=True, tasks={})
+        f1, s1 = evaluate(snap)
+        f2, s2 = evaluate(snap, s1)
+        f3, s3 = evaluate(snap, s2)
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f1 + f2)
+        fired = [x for x in f3 if x["rule_id"] == "task_hb_lost"]
+        assert fired and fired[0]["severity"] == "critical" and fired[0]["component"] == "task-7"
+        assert s3["task_hb_lost_streak"]["7"] == 3
+
+    def test_missing_within_startup_grace_not_counted(self):
+        from src.health_monitor.monitor import evaluate
+        snap = _snap(task_expected={"7": 60}, task_expected_evidence=True, tasks={})
+        s = None
+        for _ in range(4):
+            f, s = evaluate(snap, s)
+            assert not any(x["rule_id"] == "task_hb_lost" for x in f)
+            assert s["task_hb_lost_streak"]["7"] == 0
+
+    def test_missing_then_present_resets_streak(self):
+        from src.health_monitor.monitor import evaluate
+        miss = _snap(task_expected={"7": 200}, task_expected_evidence=True, tasks={})
+        ok = _snap(task_expected={"7": 200}, task_expected_evidence=True,
+                   tasks={"7": {"md": "hub", "bars": 1, "lag": 0, "frozen": 0}})
+        _, s = evaluate(miss)
+        _, s = evaluate(miss, s)
+        f_ok, s_ok = evaluate(ok, s)
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f_ok)
+        assert s_ok["task_hb_lost_streak"]["7"] == 0
+        f1, s1 = evaluate(miss, s_ok)
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f1)
+        assert s1["task_hb_lost_streak"]["7"] == 1
+
+    def test_valkey_down_or_missing_evidence_suppresses(self):
+        from src.health_monitor.monitor import evaluate
+        f, s = evaluate(_snap(deps={"postgres": True, "valkey": False},
+                              task_expected={"7": 500}, task_expected_evidence=True, tasks={}))
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f)
+        assert s["task_hb_lost_streak"] == {}
+        f2, _ = evaluate(_snap(task_expected={"7": 500}, task_expected_evidence=False, tasks={}))
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f2)
+        f3, _ = evaluate(_snap(task_expected=None, task_expected_evidence=True, tasks={}))
+        assert not any(x["rule_id"] == "task_hb_lost" for x in f3)
+
+    def test_task_expected_ids_normal_and_error(self, monkeypatch):
+        from src.health_monitor import monitor
+        from src.data_platform import db
+
+        class _Cur:
+            def fetchall(self):
+                return [(7, 200), (8, 0)]
+
+        class _Ctx:
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+            def execute(self, sql, args=()):
+                assert "status='running'" in sql
+                return _Cur()
+
+        monkeypatch.setattr(db, "get_conn", lambda: _Ctx())
+        assert monitor._task_expected_ids() == ({"7": 200, "8": 0}, True)
+
+        def _boom():
+            raise RuntimeError("db down")
+        monkeypatch.setattr(db, "get_conn", _boom)
+        assert monitor._task_expected_ids() == ({}, False)
+
+
+class _FakeR:
+    def __init__(self):
+        self.d = {}
+    def get(self, k):
+        return self.d.get(k)
+    def set(self, k, v, ex=None):
+        self.d[k] = v
+    def delete(self, k):
+        self.d.pop(k, None)
+    def scan_iter(self, pat, count=100):
+        import fnmatch
+        for k in list(self.d):
+            if fnmatch.fnmatch(k, pat):
+                yield k
+    def hset(self, k, mapping=None):
+        self.d[k] = mapping
+    def expire(self, k, ttl):
+        pass
+
+
+def test_run_check_persists_task_hb_streak_and_fires(monkeypatch):
+    from src.health_monitor import monitor, collector
+    r = _FakeR()
+    snap = _snap(ts=100.0, tasks={}, task_expected=None, task_expected_evidence=True)
+    monkeypatch.setattr(collector, "collect", lambda: snap)
+    monkeypatch.setattr(collector, "_valkey", lambda: r)
+    monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: [])
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({"7": 200}, True))
+    got = []
+    monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append((sev, title)))
+    monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
+    monitor.run_check()
+    monitor.run_check()
+    assert not any("task_hb_lost" in t for _, t in got)
+    monitor.run_check()
+    assert any(sev == "critical" and "task_hb_lost" in t for sev, t in got)
+    assert '"7": 3' in r.d[monitor._TASK_HB_STREAK_KEY]
+
+
+def test_run_check_skips_task_recovery_when_evidence_missing(monkeypatch):
+    from src.health_monitor import monitor, collector
+    r = _FakeR()
+    r.d["quant:hm:state:task_hb_lost:task-7"] = "critical"
+    snap = _snap(ts=100.0, tasks={}, task_expected=None, task_expected_evidence=True)
+    monkeypatch.setattr(collector, "collect", lambda: snap)
+    monkeypatch.setattr(collector, "_valkey", lambda: r)
+    monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: [])
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({}, False))
+    got = []
+    monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append(title))
+    monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
+    monitor.run_check()
+    assert "quant:hm:state:task_hb_lost:task-7" in r.d
+    assert not any("task_hb_lost" in t for t in got)
+
+    # 证据恢复且心跳在 present → 正常产生恢复
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({"7": 200}, True))
+    snap["tasks"] = {"7": {"md": "hub", "bars": 1, "lag": 0, "frozen": 0}}
+    monitor.run_check()
+    assert any("task_hb_lost" in t for t in got)
+
+def test_run_check_task_stopped_produces_recovery(monkeypatch):
+    from src.health_monitor import monitor, collector
+    r = _FakeR()
+    r.d["quant:hm:state:task_hb_lost:task-7"] = "critical"
+    snap = _snap(ts=100.0, tasks={}, task_expected=None, task_expected_evidence=True)
+    monkeypatch.setattr(collector, "collect", lambda: snap)
+    monkeypatch.setattr(collector, "_valkey", lambda: r)
+    monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: [])
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({}, True))
+    got = []
+    monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append(title))
+    monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
+    monitor.run_check()
+    assert "quant:hm:state:task_hb_lost:task-7" not in r.d
+    assert any("task_hb_lost" in t for t in got)
+
+
+def test_run_check_valkey_down_skips_task_recovery(monkeypatch):
+    from src.health_monitor import monitor, collector
+    r = _FakeR()
+    r.d["quant:hm:state:task_hb_lost:task-7"] = "critical"
+    snap = _snap(ts=100.0, deps={"postgres": True, "valkey": False},
+                 tasks={}, task_expected=None, task_expected_evidence=True)
+    monkeypatch.setattr(collector, "collect", lambda: snap)
+    monkeypatch.setattr(collector, "_valkey", lambda: r)
+    monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: [])
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({"7": 200}, True))
+    got = []
+    monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append(title))
+    monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
+    monitor.run_check()
+    assert "quant:hm:state:task_hb_lost:task-7" in r.d
+    assert not any("task_hb_lost" in t for t in got)
+
+
+def test_run_check_loads_persisted_task_streak(monkeypatch):
+    from src.health_monitor import monitor, collector
+    r = _FakeR()
+    r.d[monitor._TASK_HB_STREAK_KEY] = '{"7": 2}'
+    snap = _snap(ts=100.0, tasks={}, task_expected=None, task_expected_evidence=True)
+    monkeypatch.setattr(collector, "collect", lambda: snap)
+    monkeypatch.setattr(collector, "_valkey", lambda: r)
+    monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: [])
+    monkeypatch.setattr(monitor, "_task_expected_ids", lambda: ({"7": 200}, True))
+    got = []
+    monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append((sev, title)))
+    monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
+    monitor.run_check()
+    assert any(sev == "critical" and "task_hb_lost" in t for sev, t in got)
+    assert '"7": 3' in r.d[monitor._TASK_HB_STREAK_KEY]

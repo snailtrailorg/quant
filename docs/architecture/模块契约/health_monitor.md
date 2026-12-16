@@ -33,7 +33,7 @@ CORE_UNITS: list[str]          # 4 个常驻 unit（web-api/celery-worker/beat/r
 systemctl_units(units) -> dict  # 批量 ActiveState/SubState/NRestarts；失败返回 {}（=证据缺失）
 collect(now=None) -> dict      # 幂等快照 {ts, units, deps, hubs, tasks, valkey_memory, resources, ...}；
                                # 子项失败不拖垮整体。snap["hubs"]=N 实例 dict（批 66b：SCAN
-                               # quant:hb:md-hub:* per-account 在场集 {account_id: {gen,subs,ticks,
+                               # iface:hb:md:* per-account 在场集 {account_id: {gen,subs,ticks,
                                # sess_ticks,bars,dropped_pg,tick_age}}；legacy 裸键兼容读——per-account
                                # 集空时收编为 account_id=0，键切换/回滚窗观测面不瞬盲，终态应消失）
                                # snap["resources"] 各 kind 按周期采集（_cached_kind 进程内节流）：
@@ -49,12 +49,13 @@ render_prometheus(snap) -> str # Prometheus 文本（按指标族分组——严
 ### monitor.py
 ```python
 _hub_expected_ids() -> list[str]
-    # 批 66b：R4 期望集 DB 源——external_interface enabled 且 'trading'=ANY(capabilities) 且
-    # provider∈list_md_gateway_providers() 白名单（同 SA4/deploy，防未实现行误报缺失）；
+    # R4 期望集 DB 源——market_interface 中 provider∈网关白名单；
     # 低频 30s 查询不入 collect（/metrics 高频）；查询失败返回 []（evaluate 降级空集地板判定）
+_task_expected_ids() -> tuple[dict[str, int], bool]
+    # R13 期望集：live_task status='running' → {tid: 已运行秒数}；DB 异常 ({}, False) 证据缺失不判
 evaluate(snap, state=None) -> tuple[list[dict], dict]
-    # 纯函数规则判定；state={"hub_lost_streak","sess_stall","prev_sess_ticks"}——批 66b 起均为
-    # {account_id: n} dict（per-account，调用方持久化）
+    # 纯函数规则判定；state={"hub_lost_streak","sess_stall","prev_sess_ticks","task_hb_lost_streak"}——
+    # 跨轮 dict（per-account/per-task，调用方持久化）
     # 规则：R1 unit_down（auto-restart 豁免）/R2 unit_restarted（计数沿，绕过电平状态机）
     #      R3 dep_down / R4 hub_hb_lost（批 66b：期望集(snap["hub_expected"])×在场集(snap["hubs"])
     #      交叉——DB 行是缺席发现唯一正确来源（SCAN 在场测不到缺席）；连续 2 轮；component=
@@ -65,9 +66,11 @@ evaluate(snap, state=None) -> tuple[list[dict], dict]
     #      R8-R10 资源阈值族：mem_high/swap_high/disk_high（逐挂载点，component=disk:{path}）/
     #      cpu_high（批 78，component=cpu）——阈值 snap["thresholds"]（system_config 配置驱动，
     #      cpu 缺省 0.70/0.90）；恢复豁免 res_evidence per-kind（采集缺失≠恢复）
-run_check() -> dict            # beat 30s 入口（risk 队列，expires=25）：采集→snap["hub_expected"] 注入
-                               # →判定→沿检测→告警/落库→自身心跳；跨轮状态三键值=JSON dict（批 66b：
-                               # 坏值/旧标量形态按空 dict 从零起），写回 json.dumps
+    #      R13 task_hb_lost（critical，component=task-{tid}；期望=running live_task 且
+    #      deps.valkey=True；启动宽限 180s 内不累计，过后缺失连续 3 轮触发；Valkey 不可达/
+    #      证据缺失不判不恢复）
+run_check() -> dict            # beat 30s 入口（risk 队列，expires=25）：采集→hub_expected/task_expected 注入
+                               # →判定→沿检测→告警/落库→自身心跳；跨轮状态 JSON dict 载入/写回（含 task_hb_lost_streak）
 report_schema_findings(findings) -> None
     # #48 入口路由：verify_schema 纯函数结果 → 告警/health_event（db 层不引告警依赖）
     # expectations_missing 哨兵 → warning"校验被禁用"
@@ -90,7 +93,7 @@ stdlib only（模块级）；`redis`/`src.data_platform.db`/`src.alert_notify.no
   avg 列=5 分钟矩形窗 FIR 均值（含当前行最近 5 点，部分窗口用可得行；per-kind 过滤 NULL）；
   大数字/告警判定用真值，avg 仅供 sparkline 曲线）
 - **读**：`system_config`（阈值+采集周期配置，60s 缓存）；`system_metric`（FIR 窗口取最近 4 行）；
-  `_hub_expected_ids` 读 external_interface（66b）；collector 探活 SELECT 1
+  `_hub_expected_ids` 读 market_interface；`_task_expected_ids` 读 live_task；collector 探活 SELECT 1
 
 ## 四、Valkey 键
 | 键 | 语义 |
@@ -99,6 +102,7 @@ stdlib only（模块级）；`redis`/`src.data_platform.db`/`src.alert_notify.no
 | `quant:hm:state:{rule}:{component}` | 电平沿状态（TTL 7200；R4/R6 的 component=`md-hub:{account_id}`——批 66b per-account） |
 | `quant:hm:nr:{unit}` | NRestarts 上次值（计数沿，TTL 86400） |
 | `quant:hm:hub_lost_streak` / `r6_stall` / `r6_prev_sess_ticks` | R4/R6 跨轮证据——**批 66b 起值=JSON dict** `{account_id: n}`（per-account streak；旧标量形态按空 dict 从零起） |
+| `quant:hm:task_hb_lost_streak` | R13 跨轮证据——JSON dict `{tid: n}`（task 心跳缺失连续轮数） |
 
 ## 五、不变量
 1. **通知链独立于存储**：run_check 的通知循环在最外层，Valkey 挂 → 无去重直发（dep_down(valkey) 本身就是最紧急事件）

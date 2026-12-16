@@ -25,6 +25,8 @@ _R4_STREAK_KEY = "quant:hm:hub_lost_streak"   # 批 66b：值=JSON dict（per-ac
 _R6_STALL_KEY = "quant:hm:r6_stall"           # 批 66b：值=JSON dict（per-account）        # 交易时段 sess_ticks 零增长连续轮数
 _R6_PREV_KEY = "quant:hm:r6_prev_sess_ticks"  # 批 66b：值=JSON dict（per-account）
 _SF_PREV_KEY = "quant:hm:sub_fail_prev"        # M7：sub_fail 单调计数基线（per-code JSON dict）
+_TASK_HB_STREAK_KEY = "quant:hm:task_hb_lost_streak"
+TASK_HB_STARTUP_GRACE_S = 180   # runner 暖机后才写首拍心跳；启动宽限内不判缺失
 EVENT_RETENTION_DAYS = 30
 
 
@@ -125,12 +127,33 @@ def _hub_expected_ids() -> list[str]:
         return []
 
 
+def _r13_evidence_ok(snap: dict) -> bool:
+    """R13 判定/恢复同源证据门：Valkey 可达 + 期望集已注入 + 证据有效。"""
+    return (snap.get("deps") or {}).get("valkey") is True and isinstance(
+        snap.get("task_expected"), dict) and snap.get("task_expected_evidence", True)
+
+
+def _task_expected_ids() -> tuple[dict[str, int], bool]:
+    """期望运行中的实盘任务 {tid: 已运行秒数}；DB 异常 ({}, False) 证据缺失不判。"""
+    try:
+        from src.data_platform.db import get_conn
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, COALESCE(EXTRACT(EPOCH FROM (now() - updated_at)), 0)::int "
+                "FROM live_task WHERE status='running' ORDER BY id").fetchall()
+            return {str(r[0]): int(r[1] or 0) for r in rows}, True
+    except Exception as e:
+        logger.warning("R13 task 期望集查询失败（降级不判）: %s", e)
+        return {}, False
+
+
 def evaluate(snap: dict, state: dict | None = None) -> tuple[list[dict], dict]:
     """规则判定（纯函数，供测试）。返回 (findings, state)——state 为跨轮状态字典，
     由调用方持久化（R4/R6 需要连续轮次证据）。"""
     # 批 66b：R4/R6 per-account 化（hub N 实例）——streak/prev 均为 {account_id: n} dict
     state = dict(state or {"hub_lost_streak": {}, "sess_stall": {}, "prev_sess_ticks": {}})
     state.setdefault("sub_fail_prev", {})   # M7 subscription_fail 沿基线
+    state.setdefault("task_hb_lost_streak", {})
     out: list[dict] = []
 
     # R1 常驻 unit 掉线（事实信号：systemd 状态）
@@ -246,6 +269,30 @@ def evaluate(snap: dict, state: dict | None = None) -> tuple[list[dict], dict]:
             out.append({"rule_id": "task_blind", "component": f"task-{tid}", "severity": "warning",
                         "detail": f"frozen=1 md={t.get('md')} lag={t.get('lag')}"})
 
+    # R13 runner task 心跳缺失：期望=running live_task；Valkey 不可达/证据缺失不判；
+    # 启动宽限（暖机后才写首拍）内不累计；宽限后连续 3 轮（30s/轮≈90s）critical。
+    te = snap.get("task_expected")
+    task_streaks = state["task_hb_lost_streak"]
+    if _r13_evidence_ok(snap):
+        present = set(snap.get("tasks") or {})
+        for tid, age_s in te.items():
+            tid = str(tid)
+            if tid in present:
+                task_streaks[tid] = 0
+            elif (age_s or 0) < TASK_HB_STARTUP_GRACE_S:
+                task_streaks[tid] = 0
+            else:
+                task_streaks[tid] = task_streaks.get(tid, 0) + 1
+                if task_streaks[tid] >= 3:
+                    out.append({"rule_id": "task_hb_lost", "component": f"task-{tid}",
+                                "severity": "critical",
+                                "detail": f"任务 {tid} status=running 但 quant:hb:task:{tid} 心跳缺失连续 "
+                                          f"{task_streaks[tid]} 轮（30s/轮，TTL 90s；启动宽限已过）"
+                                          f"——runner 未续心跳，查 journalctl -u quant-live-task@{tid}"})
+        for old in list(task_streaks):
+            if old not in te:
+                del task_streaks[old]
+
     # R8-R10 系统资源阈值（mem/disk/swap/cpu；阈值配置驱动 snap["thresholds"]，缺省回落硬编码；
     #   各指标独立采集（周期不同）——某 kind None=证据缺失，只跳过该 kind）
     res = snap.get("resources")
@@ -330,7 +377,9 @@ def run_check() -> dict:
     from .collector import _valkey, collect
     snap = collect()
     snap["hub_expected"] = _hub_expected_ids()
-    state = {"hub_lost_streak": {}, "sess_stall": {}, "prev_sess_ticks": {}}   # 批 66b dict 形态（标量残留=装载失败崩 evaluate）
+    snap["task_expected"], snap["task_expected_evidence"] = _task_expected_ids()
+    state = {"hub_lost_streak": {}, "sess_stall": {}, "prev_sess_ticks": {},
+             "task_hb_lost_streak": {}}   # 批 66b dict 形态（标量残留=装载失败崩 evaluate）
     new_events: list[dict] = []
     recovered: list[dict] = []
     valkey_ok = False
@@ -351,6 +400,7 @@ def run_check() -> dict:
         state["sess_stall"] = _load_dict(_R6_STALL_KEY)
         state["prev_sess_ticks"] = _load_dict(_R6_PREV_KEY)
         state["sub_fail_prev"] = _load_dict(_SF_PREV_KEY)
+        state["task_hb_lost_streak"] = _load_dict(_TASK_HB_STREAK_KEY)
         valkey_ok = True
     except Exception as e:
         logger.warning("health_monitor Valkey 状态载入失败（本轮按无历史状态判定）: %s", e)
@@ -396,6 +446,8 @@ def run_check() -> dict:
                     continue
                 if rule_id == "mapping_missing" and not snap.get("mapping_evidence", True):
                     continue
+                if rule_id == "task_hb_lost" and not _r13_evidence_ok(snap):
+                    continue
                 if (rule_id, component) not in current:
                     r.delete(state_key)
                     recovered.append({"rule_id": rule_id, "component": component})
@@ -404,6 +456,7 @@ def run_check() -> dict:
             r.set(_R6_STALL_KEY, _json.dumps(state["sess_stall"]), ex=7200)
             r.set(_R6_PREV_KEY, _json.dumps(state["prev_sess_ticks"]), ex=7200)
             r.set(_SF_PREV_KEY, _json.dumps(state["sub_fail_prev"]), ex=7200)
+            r.set(_TASK_HB_STREAK_KEY, _json.dumps(state["task_hb_lost_streak"]), ex=7200)
             r.hset(HM_HB_KEY, mapping={"ts": snap["ts"]})
             r.expire(HM_HB_KEY, 120)
         except Exception as e:
