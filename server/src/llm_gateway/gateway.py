@@ -477,7 +477,7 @@ class LLMGateway:
 
         批 71（L4）：同点并入 data_source_usage 记账（api_name='llm:chat'，calls 粒度——
         与数据源用量同表可观测，/api/data-source-usage 自动上板）。两段独立 try：llm_usage
-        失败不连带跳过 data_source_usage（v2 #13）；interface_id NULL=裸构造（0090 合法）。
+        失败不连带跳过 data_source_usage（v2 #13）；interface_code NULL 合法（裸构造/LLM 调用无接口行）。
         本批只做记账，限速/熔断语义按总方案另裁。
         """
         try:

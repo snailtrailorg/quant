@@ -90,6 +90,16 @@ class TestCircuitBreakerFromDs:
                 pass
 
 
+def test_breaker_key_uses_interface_code():
+    """熔断键 acct=interface_code（0192 code 身份），非旧 int id。"""
+    from src.data_platform import rate_limit
+    ds = TushareDataSource(params='{}', interface_code="ds-tushare")
+    with pytest.raises(ValueError):
+        with rate_limit_context(ds, "ghost_api"):
+            raise ValueError("boom")
+    assert ("tushare", "ds-tushare") in rate_limit._BREAKERS
+
+
 # --- rate-limit-override 端点（去积分档后仍存活） ---
 
 class _FakeConn:
@@ -148,7 +158,7 @@ class TestRateLimitOverrideEndpoint:
 
     def test_post_override_null_deletes_override(self, admin_client):
         """value=null 删除覆写：rate_limits 清键，生效值回落类默认（stk_mins=3600）。"""
-        row = (5, json.dumps({"rate_limits": {"stk_mins": 60}}))
+        row = ("ds-tushare", {"rate_limits": {"stk_mins": 60}})
         with _ConnPatch(row) as conn:
             r = admin_client.post("/api/datasource/tushare/rate-limit-override",
                                   json={"api_name": "stk_mins", "value": None})
@@ -158,9 +168,10 @@ class TestRateLimitOverrideEndpoint:
         assert body["effective"] == 3600.0      # 回落类默认（去积分档后）
         saved = json.loads(conn.updates[0][1][0])
         assert "stk_mins" not in saved["rate_limits"]
+        assert conn.updates[0][1][1] == "ds-tushare"      # 按 code 回写
 
     def test_post_override_value_out_of_range_rejected(self, admin_client):
-        row = (5, json.dumps({}))
+        row = ("ds-tushare", {})
         with _ConnPatch(row):
             r = admin_client.post("/api/datasource/tushare/rate-limit-override",
                                   json={"api_name": "daily", "value": 90000})
@@ -168,7 +179,7 @@ class TestRateLimitOverrideEndpoint:
         assert r.json()["code"] == "OVERRIDE_VALUE_INVALID"
 
     def test_post_override_negative_rejected(self, admin_client):
-        row = (5, json.dumps({}))
+        row = ("ds-tushare", {})
         with _ConnPatch(row):
             r = admin_client.post("/api/datasource/tushare/rate-limit-override",
                                   json={"api_name": "daily", "value": -1})
@@ -176,7 +187,7 @@ class TestRateLimitOverrideEndpoint:
         assert r.json()["code"] == "OVERRIDE_VALUE_INVALID"
 
     def test_post_circuit_breaker_saved_merged(self, admin_client):
-        row = (5, json.dumps({"circuit_breaker": {"fail_threshold": 8}}))
+        row = ("ds-tushare", {"circuit_breaker": {"fail_threshold": 8}})
         with _ConnPatch(row):
             r = admin_client.post("/api/datasource/tushare/rate-limit-override",
                                   json={"circuit_breaker": {"reset_timeout": 120}})
@@ -185,7 +196,7 @@ class TestRateLimitOverrideEndpoint:
         assert cb == {"fail_threshold": 8, "reset_timeout": 120.0}
 
     def test_post_circuit_breaker_invalid_rejected(self, admin_client):
-        row = (5, json.dumps({}))
+        row = ("ds-tushare", {})
         with _ConnPatch(row):
             r = admin_client.post("/api/datasource/tushare/rate-limit-override",
                                   json={"circuit_breaker": {"fail_threshold": 0}})
@@ -193,11 +204,23 @@ class TestRateLimitOverrideEndpoint:
         assert r.json()["code"] == "CB_VALUE_INVALID"
 
     def test_post_no_body_fields_rejected(self, admin_client):
-        row = (5, json.dumps({}))
+        row = ("ds-tushare", {})
         with _ConnPatch(row):
             r = admin_client.post("/api/datasource/tushare/rate-limit-override", json={})
         assert r.status_code == 400
         assert r.json()["code"] == "OVERRIDE_VALUE_INVALID"
+
+    def test_get_rate_limits_200_by_code(self, admin_client):
+        """原 500 回归锁：load_provider_params 按 code 读取成功返回 200。"""
+        row = ("ds-tushare", {"rate_limits": {"daily": 0.25}})
+        with _ConnPatch(row):
+            r = admin_client.get("/api/datasource/tushare/rate-limits")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["provider"] == "tushare"
+        daily = next(a for a in body["apis"] if a["api"] == "daily")
+        assert daily["override"] == 0.25 and daily["effective"] == 0.25
+        assert body["circuit_breaker"]["fail_threshold"] == 5.0
 
     def test_get_rate_limits_unknown_provider_404(self, admin_client):
         r = admin_client.get("/api/datasource/no_such_provider/rate-limits")

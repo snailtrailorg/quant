@@ -240,7 +240,7 @@ class CircuitBreaker:
             pass
 
 
-# 注册表：熔断=参数缓存（状态在 Valkey，键 (provider, acct)——批 73 键升维：值=ds.interface_id
+# 注册表：熔断=参数缓存（状态在 Valkey，键 (provider, acct)——批 73 键升维：值=ds.interface_code
 # 批 55a 已带，裸构造 None→0；批 74 多账号时 adapter 按 acct 构造 ds 即自动分键零迁移）；
 # limiter=进程内（分期裁决 B：双 worker 失真 2 倍可忍 vs 熔断完全失效——键形
 # rl:lim:{provider}:{api}:{acct} 已预留平滑过渡）
@@ -338,9 +338,9 @@ def rate_limit_context(ds, api_name: str,
     """
     provider = getattr(ds, "provider", type(ds).__name__)
     # 降级键分叉注记（双盲 A P2-5）：DB 读失败回落裸构造 TushareDataSource 时
-    # interface_id=None→acct=0，与真行键 {id} 分叉——该窗口熔断记忆孤岛化（丢记忆方向，
+    # interface_code=None→acct=0，与真行键 {code} 分叉——该窗口熔断记忆孤岛化（丢记忆方向，
     # 安全侧）；批 74 单源构造 ds 时根治。
-    acct = getattr(ds, "interface_id", None) or 0
+    acct = getattr(ds, "interface_code", None) or 0
     bkey = (provider, str(acct))
     with _REGISTRY_LOCK:
         if bkey not in _BREAKERS:   # 首次构造从 ds.params.circuit_breaker 读熔断参数

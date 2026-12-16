@@ -444,10 +444,11 @@ def _ds_cls(provider: str):
     return cls
 
 
-def _load_ds_params(provider: str) -> tuple[int, dict]:
-    """读 provider 数据源配置行 → (id, params dict)；无配置 404（限流四层三消费方①）。
+def _load_ds_params(provider: str) -> tuple[str, dict]:
+    """读 provider 数据源配置行 → (code, params dict)；无配置 404（限流四层三消费方①）。
 
     批 83a：读表下沉 config_store（层 1）——本函数只做「无行 → 404」的错误码映射。
+    0192 起数据源身份=code（ds-*）。
     """
     r = config_store.load_provider_params(provider)
     if r is None:
@@ -455,9 +456,9 @@ def _load_ds_params(provider: str) -> tuple[int, dict]:
     return r
 
 
-def _save_ds_params(dsid: int, params: dict) -> None:
-    """params 整体写回（读-改-写）——写路径下沉 config_store。"""
-    config_store.save_provider_params(dsid, params)
+def _save_ds_params(code: str, params: dict) -> None:
+    """params 整体写回（读-改-写）——写路径下沉 config_store（按 code）。"""
+    config_store.save_provider_params(code, params)
 
 
 @router.get("/api/datasource/capabilities")
@@ -508,7 +509,7 @@ def set_rate_limit_override(provider: str, req: RateLimitOverrideReq,
     后端范围校验：value ∈ [0, 86400]；fail_threshold ∈ [1,1000]；reset_timeout ∈ [1,86400]。
     """
     cls = _ds_cls(provider)
-    dsid, params = _load_ds_params(provider)
+    code, params = _load_ds_params(provider)
     if req.circuit_breaker is not None:
         cb_in = req.circuit_breaker or {}
         try:
@@ -526,14 +527,14 @@ def set_rate_limit_override(provider: str, req: RateLimitOverrideReq,
         if rt is not None:
             cb["reset_timeout"] = rt
         params = {**params, "circuit_breaker": cb}
-        _save_ds_params(dsid, params)
+        _save_ds_params(code, params)
         audit_log(payload["username"], "data_source_cb_update", f"{provider} {cb}")
         return {"ok": True, "circuit_breaker": cb}
     if req.pacer is not None:   # 批 73：provider 总闸（params.pacer.min_interval——0=关/默认）
         if not 0 <= req.pacer <= 30:
             raise ApiError(400, "PACER_VALUE_INVALID", "总闸间隔须在 [0, 30] 秒（等待上限对齐）")
         params = {**params, "pacer": {"min_interval": req.pacer}}
-        _save_ds_params(dsid, params)
+        _save_ds_params(code, params)
         audit_log(payload["username"], "data_source_pacer_update", f"{provider} min_interval={req.pacer}s")
         return {"ok": True, "pacer": {"min_interval": req.pacer}}
     if not req.api_name:
@@ -548,7 +549,7 @@ def set_rate_limit_override(provider: str, req: RateLimitOverrideReq,
         overrides[req.api_name] = req.value
         action = f"覆写 {req.value}s"
     params = {**params, "rate_limits": overrides}
-    _save_ds_params(dsid, params)
+    _save_ds_params(code, params)
     ds = cls(params=json.dumps(params))
     audit_log(payload["username"], "data_source_rate_override", f"{provider} {req.api_name} {action}")
     return {"ok": True, "api": req.api_name, "value": req.value,

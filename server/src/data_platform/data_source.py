@@ -35,10 +35,10 @@ class DataSource(ABC):
     DEFAULT_RATE_LIMITS: dict[str, float] = {}   # 子类覆写：api_name -> 最小间隔秒
 
     def __init__(self, credentials_encrypted: str | None = None, params: str | None = None,
-                 interface_id: int | None = None):
+                 interface_code: str | None = None):
         self._credentials_encrypted = credentials_encrypted
         self._params = json.loads(params) if params else {}
-        self.interface_id = interface_id   # 批55a：配置行 id（record_usage 双填用；裸构造=None）
+        self.interface_code = interface_code   # 接口 code（0192 身份；record_usage 双填用；裸构造=None）
         self._policy = self._build_rate_policy()
 
     def get_param(self, *keys, default=None):
@@ -88,10 +88,10 @@ class DataSource(ABC):
 
         重构 I9 配置热生效：不再用构造时缓存的 `_policy`（改 DB 不生效），改为
         TTL 10s 缓存重读 data_source.params 重建 policy——积分/单接口调整后 ≤10s 生效，
-        且不每次调用都查 DB。裸构造（interface_id=None，测试/降级）直接用自持 params。
+        且不每次调用都查 DB。裸构造（interface_code=None，测试/降级）直接用自持 params。
         """
         policy = self._policy
-        if self.interface_id is not None:
+        if self.interface_code is not None:
             import time as _t
             now = _t.monotonic()
             cached = getattr(self, "_policy_ttl", 0.0)
@@ -100,10 +100,16 @@ class DataSource(ABC):
                     from .db import get_conn
                     with get_conn() as conn:
                         row = conn.execute(
-                            "SELECT params FROM data_source WHERE id=%s", (self.interface_id,)).fetchone()
-                    if row and row[0]:
+                            "SELECT params FROM data_source WHERE code=%s", (self.interface_code,)).fetchone()
+                    if row is not None:
                         import json as _json
-                        self._params = _json.loads(row[0])
+                        raw = row[0]
+                        if raw is None:
+                            self._params = {}
+                        elif isinstance(raw, dict):
+                            self._params = raw
+                        else:
+                            self._params = _json.loads(raw)
                         self._policy = self._build_rate_policy()
                 except Exception:  # noqa: BLE001 — DB 抖动回落上次 policy
                     pass
@@ -117,7 +123,7 @@ class DataSource(ABC):
         """记录 API 调用到 data_source_usage 表（用量监控，A4 #36）。
 
         失败不抛（用量记录不影响主流程）。provider 缺省从 self.provider 取；
-        interface_id（批55a 键升级）从实例注入取——get_data_source 读行时带上，
+        interface_code（批55a 键升级）从实例注入取——get_data_source 读行时带上，
         裸构造（测试/.env fallback）为 NULL，provider 列仍双填保聚合视图不破。
         """
         try:
@@ -125,9 +131,9 @@ class DataSource(ABC):
             prov = provider or getattr(self, "provider", "unknown")
             with get_conn() as conn:
                 conn.execute(
-                    "INSERT INTO data_source_usage (provider, api_name, calls, success, latency_ms, interface_id) "
+                    "INSERT INTO data_source_usage (provider, api_name, calls, success, latency_ms, interface_code) "
                     "VALUES (%s,%s,%s,%s,%s,%s)",
-                    (prov, api_name, api_calls, success, latency_ms, self.interface_id))
+                    (prov, api_name, api_calls, success, latency_ms, self.interface_code))
                 conn.commit()
         except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
             pass
@@ -259,8 +265,8 @@ class JoinQuantDataSource(DataSource):
     DEFAULT_RATE_LIMITS: dict[str, float] = {}   # 额度制（行计数），非间隔制
 
     def __init__(self, credentials_encrypted: str | None = None, params: str | None = None,
-                 interface_id: int | None = None):
-        super().__init__(credentials_encrypted, params, interface_id)
+                 interface_code: str | None = None):
+        super().__init__(credentials_encrypted, params, interface_code)
         self._jq = None   # auth 后的 jqdatasdk 模块句柄（实例内缓存；跨实例不共享）
 
     def _get_credentials(self) -> tuple[str, str]:
@@ -448,14 +454,14 @@ def get_data_source(provider: str) -> DataSource | None:
         from src.data_platform.db import get_conn
         with get_conn() as conn:
             cur = conn.execute(
-                "SELECT id, credentials_encrypted, params FROM data_source "
+                "SELECT code, credentials_encrypted, params FROM data_source "
                 "WHERE provider=%s AND enabled=true "
-                "ORDER BY position, id LIMIT 1", (provider,))
+                "ORDER BY position, code LIMIT 1", (provider,))
             r = cur.fetchone()
         if not r:
             return None
         params_str = json.dumps(r[2]) if isinstance(r[2], dict) else r[2]   # jsonb→str 喂 __init__ 契约
-        return cls(credentials_encrypted=r[1], params=params_str, interface_id=r[0])
+        return cls(credentials_encrypted=r[1], params=params_str, interface_code=r[0])
     except ProviderConfigError:
         raise                      # 不吞（形态错是配置错，不是"读表失败"）
     except Exception as e:

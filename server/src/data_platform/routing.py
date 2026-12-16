@@ -86,7 +86,7 @@ class CandidateChain:
                 continue
             if time.monotonic() >= deadline:
                 break
-            if _breaker_open(c.adapter, (c.account or {}).get("id", 0)):     # 熔断源不占闸门（盲审 A/B 双 P1——先检后 admit；批 73 两段键）
+            if _breaker_open(c.adapter, (c.account or {}).get("code", (c.account or {}).get("id", 0))):     # 熔断源不占闸门（盲审 A/B 双 P1——先检后 admit；批 73 两段键）
                 _audit("skip_unhealthy", req, self, self.candidates, skipped=c.adapter)
                 continue
             if not _bulkhead_admit(c.adapter):
@@ -150,8 +150,8 @@ def _bulkhead_limit(adapter: str) -> int:
 
 def _breaker_open(adapter: str, acct=0) -> bool:
     """健康度回流（28 §6.4）：直读 Valkey 熔断状态（批 73：状态迁 Valkey——跨进程互见，
-    web dry-run 根治恒 closed）。两段键 rl:cb:{provider}:{acct}（acct=Candidate.account["id"]，
-    与写方 ds.interface_id 同源）。fail-open：Valkey 故障=视为健康（路由可用性优先）。"""
+    web dry-run 根治恒 closed）。两段键 rl:cb:{provider}:{acct}（acct=Candidate.account["code"]，
+    与写方 ds.interface_code 同源）。fail-open：Valkey 故障=视为健康（路由可用性优先）。"""
     if adapter == "local_pg":
         return False
     from .rate_limit import _r, breaker_key

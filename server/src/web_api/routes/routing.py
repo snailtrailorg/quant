@@ -76,7 +76,7 @@ def dry_run(kind: str, symbol: str, consumer: str = "default", mode: str = "cons
     for c in chain.candidates:
         # 批 73：直读 Valkey 熔断状态（两段键）——web dry-run 根治恒 closed（跨进程互见）
         try:
-            health = _r().hget(breaker_key(c.adapter, (c.account or {}).get("id", 0)), "state") or "closed"
+            health = _r().hget(breaker_key(c.adapter, (c.account or {}).get("code", (c.account or {}).get("id", 0))), "state") or "closed"
         except Exception:
             health = "unknown"   # fail-open 展示面
         out.append({

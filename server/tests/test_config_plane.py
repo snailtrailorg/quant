@@ -29,7 +29,7 @@ def _pre_0192() -> bool:
         with get_conn() as c:
             return c.execute("SELECT to_regclass('trading_account')").fetchone()[0] is not None
     except Exception:
-        return True   # 无库：沿用各用例自身 skip
+        return False  # 无库：无法确认 pre-0192，整文件 skip（旧 config-plane 另批收口）
 
 
 if not _pre_0192():

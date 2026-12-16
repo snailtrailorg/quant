@@ -210,33 +210,37 @@ def has_live_task(account_id: int) -> bool:
         return cur.fetchone() is not None
 
 
-def load_provider_params(provider: str) -> tuple[int, dict] | None:
-    """读数据源 provider 的配置行（enabled 优先，表内 position 序）→ (id, params dict)；无=None。
+def load_provider_params(provider: str) -> tuple[str, dict] | None:
+    """读数据源 provider 的配置行（enabled 优先，表内 position 序）→ (code, params dict)；无=None。
 
     批 83a：原 external_interface「数据域谓词」选行 → `data_source` 表直读（表本身即数据域）。
-    限流四层（rate_limits/熔断/pacer）经此读写（终裁三消费方①）。
+    限流四层（rate_limits/熔断/pacer）经此读写（终裁三消费方①）；0192 起数据源身份=code。
     """
     with get_conn() as conn:
         cur = conn.execute(
-            f"SELECT id, params FROM {_tbl(KIND_DATA)} WHERE provider=%s "
-            "ORDER BY enabled DESC, position, id LIMIT 1", (provider,))
+            f"SELECT code, params FROM {_tbl(KIND_DATA)} WHERE provider=%s "
+            "ORDER BY enabled DESC, position, code LIMIT 1", (provider,))
         r = cur.fetchone()
     if not r:
         return None
+    if r[1] is None:              # SQL NULL 合法（无覆写）——非损坏，不走 ERROR 分支
+        return r[0], {}
     if isinstance(r[1], dict):
         return r[0], r[1]          # params=jsonb（psycopg 读侧已 dict）
     # ↓ 只有「jsonb 字符串」才走到这里（正常是 object）。**必须响亮**：本兜底原先只静默
     #   `json.loads` 治愈，正是这层静默让双重编码损坏能长期潜伏——写端全绿、读端自愈，
-    #   只有「在 SQL 里 params->>'k'」的消费方悄悄取不到值。迁移 0120 的 CHECK 约束本应
+    #   只有「在 SQL 里 params->>'k'」的消费方悄悄取不到值。CHECK 约束本应
     #   让此分支**不可达**；一旦可达即说明有写者绕过约束（或约束被 DROP），要立刻可见。
     logger.error(
-        "data_source(%s, id=%s) params 是 jsonb **字符串**而非对象——双重编码损坏。"
-        "迁移 0120 的 ck_data_source_params_object 本应拦住它，请核查该行的写入路径；"
+        "data_source(%s, code=%s) params 是 jsonb **字符串**而非对象——双重编码损坏。"
+        "ck_data_source_params_object（迁移 0120/0192）本应拦住它，请核查该行的写入路径；"
         "本次按 json.loads 兜底治愈（原值 %r）", provider, r[0], r[1])
     try:
         return r[0], (json.loads(r[1]) if r[1] else {})
     except (TypeError, ValueError):
-        logger.error("data_source(%s, id=%s) params 内层亦非合法 JSON，按空处理", provider, r[0])
+        logger.error(
+            "data_source(%s, code=%s) params 内层亦非合法 JSON（ck_data_source_params_object 约束外损坏），按空处理",
+            provider, r[0])
         return r[0], {}
 
 
@@ -381,8 +385,8 @@ def set_positions(kind: str, ids: list[int]) -> None:
             raise
 
 
-def save_provider_params(row_id: int, params: dict) -> None:
-    """数据源行 params 整体写回（读-改-写）。双盲补审修正：有 last-writer-wins 窗口
+def save_provider_params(code: str, params: dict) -> None:
+    """数据源行 params 整体写回（读-改-写；身份=code）。双盲补审修正：有 last-writer-wins 窗口
     （两 admin 并发、或 cb 与 rate_limits 两端点并发丢一边修改）——admin 低频可接受，
     根治需 SELECT FOR UPDATE 同事务。
 
@@ -392,7 +396,7 @@ def save_provider_params(row_id: int, params: dict) -> None:
     with get_conn() as conn:
         try:
             conn.execute(f"UPDATE {_tbl(KIND_DATA)} SET params=%s::jsonb, updated_at=now() "
-                         "WHERE id=%s", (_param_jsonb(params), row_id))
+                         "WHERE code=%s", (_param_jsonb(params), code))
             conn.commit()
         except Exception:
             conn.rollback()
