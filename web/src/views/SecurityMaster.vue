@@ -21,7 +21,7 @@
           <el-descriptions-item label="Code">{{ data.attr.vt_symbol }}</el-descriptions-item>
           <el-descriptions-item :label="t('interfaces.secColMarket')">{{ t('interfaces.market' + cap(data.attr.market)) }}</el-descriptions-item>
           <el-descriptions-item :label="t('interfaces.secColExchange')">{{ data.attr.exchange }}</el-descriptions-item>
-          <el-descriptions-item :label="t('interfaces.secColCategory')">{{ t('interfaces.cat' + cap(data.attr.category)) }}</el-descriptions-item>
+          <el-descriptions-item :label="t('interfaces.secColCategory')">{{ catLabel(data.attr.category) }}</el-descriptions-item>
           <el-descriptions-item :label="t('interfaces.secColIndustry')">{{ data.attr.industry || '—' }}</el-descriptions-item>
           <el-descriptions-item :label="t('interfaces.secColMultiplier')">
             <span>{{ data.attr.multiplier }}</span>
@@ -78,10 +78,24 @@ const errMsg = ref('')
 
 const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s)
 
+const CAT_KEYS = {
+  Stock: 'interfaces.catStock', Etf: 'interfaces.catEtf', Convertible: 'interfaces.catConvertible',
+  Fund: 'interfaces.catFund', Reits: 'interfaces.catReits', Perp: 'interfaces.catPerp',
+}
+const catLabel = (category) => {
+  const key = CAT_KEYS[cap(category)]
+  return key && te(key) ? t(key) : category
+}
+
+const PHASE_KEYS = {
+  Pre: 'interfaces.secPhPre', Auction: 'interfaces.secPhAuction', Open: 'interfaces.secPhOpen',
+  Lunch: 'interfaces.secPhLunch', CloseAuct: 'interfaces.secPhCloseAuct', PostFix: 'interfaces.secPhPostFix',
+}
+
 // 阶段枚举→用户可读名（snake_case→camelCase 键；词条缺 key 回退原值——防未来新枚举裸奔）
 const phaseLabel = (phase) => {
   const camel = String(phase).split('_').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join('')
-  const key = `interfaces.secPh${camel}`
+  const key = PHASE_KEYS[camel] || `interfaces.secPh${camel}`
   return te(key) ? t(key) : phase
 }
 

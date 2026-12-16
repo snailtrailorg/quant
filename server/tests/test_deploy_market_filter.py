@@ -104,37 +104,45 @@ def test_sa4_numbered_td_suffix_stripped():
     assert PROVIDER_MARKET["xtp"] in {"astock"}
 
 
-# ---------- S4: Web 列表 ----------
+# ---------- S4: Web 列表（interfaces_api deploy_markets 收窄） ----------
 
-def _fake_row(provider, pid):
-    r = MagicMock()
-    return (r, {"provider": provider, "capabilities": [], "id": pid})
+_ROWS_MIX = [
+    {"code": "x-xtp", "provider": "xtp", "market": "astock", "is_virtual": False},
+    {"code": "x-bn", "provider": "binance_perp", "market": "crypto", "is_virtual": False},
+    {"code": "x-paper", "provider": "paper", "market": "astock", "is_virtual": True},
+    {"code": "x-custom", "provider": "custom_astock", "market": "astock", "is_virtual": False},
+]
 
 
-def test_web_list_single_market_filters_crypto_rows():
-    from src.web_api.routes import mgmt
+@pytest.mark.parametrize("fn_name", ["list_md", "list_td", "list_ds"])
+def test_interface_lists_filter_by_deploy_markets(fn_name):
+    from unittest.mock import patch
+    from src.web_api.routes import interfaces_api as IA
+    fn = getattr(IA, fn_name)
     with patch("src.quant_common.deploy_config.load_deploy_markets", return_value=("astock",)) as ld, \
-         patch("src.data_platform.capabilities.check_capability_subset", return_value=(True, "")), \
-         patch("src.data_platform.capabilities.domain_capabilities", return_value={"trading", "rt_quote"}), \
-         patch("src.data_platform.config_store.list_rows", return_value=[
-             _fake_row("xtp", 1)[0], _fake_row("binance_perp", 2)[0]]), \
-         patch("src.data_platform.config_store.row_dict", side_effect=[
-             {"provider": "xtp", "capabilities": [], "id": 1},
-             {"provider": "binance_perp", "capabilities": [], "id": 2}]):
-        out = mgmt._list(mgmt.KIND_TRADING)
-    assert [d["id"] for d in out] == [1]
+         patch.object(IA.S, "list_interfaces", return_value=_ROWS_MIX):
+        out = fn()
+    codes = [x["code"] for x in out["items"]]
+    assert codes == ["x-xtp", "x-paper", "x-custom"]   # 未知 provider 回落 row.market；virtual 恒保留
     ld.assert_called_once()
 
 
-def test_web_list_dual_market_noop():
-    from src.web_api.routes import mgmt
+@pytest.mark.parametrize("fn_name", ["list_md", "list_td", "list_ds"])
+def test_interface_lists_dual_market_noop(fn_name):
+    from unittest.mock import patch
+    from src.web_api.routes import interfaces_api as IA
+    fn = getattr(IA, fn_name)
     with patch("src.quant_common.deploy_config.load_deploy_markets", return_value=tuple(MARKETS)), \
-         patch("src.data_platform.capabilities.check_capability_subset", return_value=(True, "")), \
-         patch("src.data_platform.capabilities.domain_capabilities", return_value={"trading", "rt_quote"}), \
-         patch("src.data_platform.config_store.list_rows", return_value=[
-             _fake_row("xtp", 1)[0], _fake_row("binance_perp", 2)[0]]), \
-         patch("src.data_platform.config_store.row_dict", side_effect=[
-             {"provider": "xtp", "capabilities": [], "id": 1},
-             {"provider": "binance_perp", "capabilities": [], "id": 2}]):
-        out = mgmt._list(mgmt.KIND_TRADING)
-    assert {d["id"] for d in out} == {1, 2}
+         patch.object(IA.S, "list_interfaces", return_value=_ROWS_MIX):
+        out = fn()
+    assert {x["code"] for x in out["items"]} == {r["code"] for r in _ROWS_MIX}
+
+
+def test_interface_lists_deploy_read_failure_does_not_filter():
+    from unittest.mock import patch
+    from src.web_api.routes import interfaces_api as IA
+    rows = [{"code": "x-bn", "provider": "binance_perp", "market": "crypto"}]
+    with patch("src.quant_common.deploy_config.load_deploy_markets", side_effect=RuntimeError("no config")), \
+         patch.object(IA.S, "list_interfaces", return_value=rows):
+        out = IA.list_ds()
+    assert [x["code"] for x in out["items"]] == ["x-bn"]

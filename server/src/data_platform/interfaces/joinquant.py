@@ -4,7 +4,7 @@
 真实现与能力声明在 `adapters/joinquant_adapter.py` + `data_source.JoinQuantDataSource`。
 
 **状态（2026-10-06 批 103b 真接后）**：`provider_capabilities('joinquant')` ＝
-`{"hist_quote"}`（由 `astock_daily_jq` 经 `SYNC_ID_CAP_MAP` 归一），`provider_domain`
+`{"hist_quote"}`（由 `astock_daily_jq` 经 `SYNC_ID_CAP_MAP` 归一），`iface_kinds_of`
 ＝`data_source` ⇒ **凭证页「数据源」页签的新增下拉会出现「聚宽」**，威廉姆可自行填
 account/password。（批 103 期该 provider 能力集为空，两道目录门全跳 ⇒ 界面不可见；
 这是「stub 期注册模板」在现有立法下的必然结果，非缺陷。）

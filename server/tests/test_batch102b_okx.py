@@ -129,15 +129,15 @@ class TestProviderKeyDisambiguation:
 
         混用会让 `_get_supply_adapter` 找不到 adapter 而**静默回落 tushare**（同 binance 族）。
         """
-        from src.data_platform.capabilities import provider_capabilities, provider_domain
-        from src.quant_common.markets import NON_DATA_PROVIDERS, PROVIDER_MARKET
+        from src.data_platform.capabilities import provider_capabilities, iface_kinds_of
+        from src.quant_common.markets import IFACE_DATA, IFACE_MARKET, IFACE_TRADE, NON_DATA_PROVIDERS, PROVIDER_MARKET
         assert "okx" not in NON_DATA_PROVIDERS, "okx 是数据源（有 adapter），不是无 adapter 通道"
         assert NON_DATA_PROVIDERS["okx_perp"] == {"trading", "rt_quote"}
         assert provider_capabilities("okx") == {"hist_quote"}
         assert provider_capabilities("okx_perp") == {"trading", "rt_quote"}
         assert PROVIDER_MARKET["okx"] == "crypto" == PROVIDER_MARKET["okx_perp"]
-        assert provider_domain("okx") == "data_source"
-        assert provider_domain("okx_perp") == "trading_account"
+        assert iface_kinds_of("okx") == {IFACE_DATA}
+        assert iface_kinds_of("okx_perp") == {IFACE_MARKET, IFACE_TRADE}
 
     def test_supply_adapter_resolves_to_okx_not_tushare(self):
         """消费者断言：`provider='okx'` 真路由到 OkxAdapter（不是回落 tushare）。"""

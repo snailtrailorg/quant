@@ -246,3 +246,133 @@ def test_quote_business_codes_distinguished():
     for reason in ("no_tick", "bad_json"):
         assert _quote_business_code(reason) == "NO_QUOTE"
     assert _quote_business_code("valkey_down") == ""   # 基础设施故障不占业务码（C5）
+
+# ─────────── 批218：接口中心补齐 + 凭证防覆盖 ───────────
+
+
+def test_provider_directory_data_includes_market_and_kind_filtered_caps():
+    from src.web_api.routes.interfaces_api import _providers
+    data = {x["provider"]: x for x in _providers("data")}
+    assert {"tushare", "okx", "joinquant"} <= set(data)
+    assert data["tushare"]["market"] == "astock" and data["okx"]["market"] == "crypto"
+    assert data["tushare"]["ready"] is True
+    assert set(data["tushare"]["capabilities"]) <= {"hist_quote", "ref_data", "inst_event"}
+    md = {x["provider"]: x for x in _providers("market")}
+    trade = {x["provider"]: x for x in _providers("trade")}
+    assert md["xtp"]["market"] == "astock" and trade["xtp"]["market"] == "astock"
+    assert all(set(x["capabilities"]) <= {"rt_quote"} for x in md.values())
+    assert all(set(x["capabilities"]) <= {"trading"} for x in trade.values())
+
+
+def test_cred_value_empty_dict_or_list_means_unchanged():
+    assert S._cred_value({}) is None
+    assert S._cred_value({"credentials": {}}) is None
+    assert S._cred_value({"credentials": []}) is None
+    assert S._cred_value({"credentials": "   "}) is None
+    assert S._cred_value({"credentials": {"k": "v"}}) not in (None, "", '{"k": "v"}')
+
+
+def test_ds_enable_route_delegates_to_store(monkeypatch):
+    from src.web_api.routes import interfaces_api as IA
+    calls = []
+    monkeypatch.setattr(IA.S, "update_interface",
+                        lambda kind, code, patch, probe: calls.append((kind, code, patch)) or {"code": code})
+    out = IA.enable_ds("ds-x", {"enabled": True})
+    assert out == {"code": "ds-x"}
+    assert calls == [("ds", "ds-x", {"enabled": True})]
+
+
+def test_ds_enable_validation_requires_capabilities(monkeypatch):
+    _patch_mapping(monkeypatch)
+    with pytest.raises(S.IfaceError) as e:
+        S.validate_payload("ds", {"provider": "tushare", "capabilities": []}, lambda r, p: True)
+    assert e.value.code == "CREDENTIALS_INCOMPLETE"
+
+
+@pytest.mark.skipif(not _db_up(), reason="真库往返（无 dev 库自动跳过）")
+def test_patch_name_or_empty_credentials_keeps_ciphertext():
+    import uuid
+    from src.data_platform.db import get_conn
+    code = "ds-ut-" + uuid.uuid4().hex[:8]
+    ok = lambda role, prov: True
+    try:
+        S.create_interface("ds", {"code": code, "name": "UT", "provider": "tushare",
+                                  "market": "astock", "credentials": {"token": "abc"},
+                                  "capabilities": ["hist_quote"], "enabled": False}, ok)
+        before = S._get_interface_raw("ds", code)["credentials_encrypted"]
+        assert before
+        S.update_interface("ds", code, {"name": "UT2"}, ok)
+        assert S._get_interface_raw("ds", code)["credentials_encrypted"] == before
+        S.update_interface("ds", code, {"name": "UT3", "credentials": {}}, ok)
+        raw = S._get_interface_raw("ds", code)
+        assert raw["credentials_encrypted"] == before and raw["name"] == "UT3"
+    finally:
+        with get_conn() as c:
+            c.execute("DELETE FROM data_source WHERE code=%s", (code,))
+            c.commit()
+
+@pytest.fixture
+def admin_http_client():
+    from unittest.mock import patch
+    from fastapi.testclient import TestClient
+    from src.web_api.main import app
+    from src.web_api import auth as _auth
+    with patch.object(_auth, "verify_jwt",
+                      return_value={"sub": "1", "username": "admin", "role": "admin"}):
+        c = TestClient(app)
+        c.headers.update({"Authorization": "Bearer test-token"})
+        yield c
+
+
+def _fake_store_conn(captured=None):
+    class _Cur:
+        def fetchone(self):
+            return None
+    class _Ctx:
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return False
+        def execute(self, sql, args=()):
+            if captured is not None:
+                captured["sql"] = sql
+                captured["args"] = args
+            return _Cur()
+        def commit(self):
+            pass
+        def rollback(self):
+            pass
+    return _Ctx()
+
+
+def test_ds_enable_http_400_empty_caps_and_200_valid(admin_http_client, monkeypatch):
+    row = {"code": "ds-x", "name": "x", "provider": "tushare", "market": "astock",
+           "credentials_encrypted": None, "params": {}, "capabilities": [],
+           "impl": "legacy", "position": 0, "enabled": False}
+    monkeypatch.setattr(S, "_get_interface_raw", lambda k, c: dict(row))
+    monkeypatch.setattr(S, "get_interface", lambda k, c: {"code": c, "name": "x", "enabled": True})
+    monkeypatch.setattr(S, "get_conn", lambda: _fake_store_conn())
+    monkeypatch.setattr(S, "_bump", lambda: None)
+    r1 = admin_http_client.post("/api/data-sources/ds-x/enable", json={"enabled": True})
+    assert r1.status_code == 400 and r1.json()["code"] == "CREDENTIALS_INCOMPLETE"
+
+    monkeypatch.setattr(S, "_get_interface_raw",
+                        lambda k, c: {**row, "capabilities": ["hist_quote"]})
+    r2 = admin_http_client.post("/api/data-sources/ds-x/enable", json={"enabled": True})
+    assert r2.status_code == 200, r2.text
+
+
+def test_ds_patch_http_empty_or_missing_credentials_not_written(admin_http_client, monkeypatch):
+    row = {"code": "ds-x", "name": "old", "provider": "tushare", "market": "astock",
+           "credentials_encrypted": "CIPHER", "params": {}, "capabilities": ["hist_quote"],
+           "impl": "legacy", "position": 0, "enabled": False}
+    monkeypatch.setattr(S, "_get_interface_raw", lambda k, c: dict(row))
+    monkeypatch.setattr(S, "get_interface", lambda k, c: {"code": c, "name": "new", "has_credentials": True})
+    monkeypatch.setattr(S, "_bump", lambda: None)
+    captured = {}
+    monkeypatch.setattr(S, "get_conn", lambda: _fake_store_conn(captured))
+    r = admin_http_client.patch("/api/data-sources/ds-x",
+                                json={"name": "new", "credentials": {}})
+    assert r.status_code == 200, r.text
+    assert "credentials_encrypted" not in captured["sql"]
+    assert "CIPHER" not in str(captured["args"])

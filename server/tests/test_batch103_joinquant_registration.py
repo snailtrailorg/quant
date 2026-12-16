@@ -13,7 +13,7 @@ import src.data_platform.interfaces.joinquant  # noqa: F401  # 注册副作用
 from src.data_platform.adapters.base import _ADAPTERS
 from src.data_platform.capabilities import provider_capabilities
 from src.data_platform.interfaces import base as iface_base
-from src.quant_common.markets import DOMAIN_CAPS
+from src.data_platform.capabilities import iface_capabilities
 
 
 class TestJoinQuantRegistration:
@@ -51,8 +51,8 @@ class TestJoinQuantRegistration:
         assert cls is not None and cls.__name__ == "JoinQuantAdapter"
         caps = provider_capabilities("joinquant")
         assert caps == {"hist_quote", "ref_data"}, caps
-        assert caps <= set(DOMAIN_CAPS["data_source"]), (
-            f"聚宽能力越出数据源域：{sorted(caps - set(DOMAIN_CAPS['data_source']))}")
+        assert caps <= iface_capabilities("ds"), (
+            f"聚宽能力越出数据源接口域：{sorted(caps - iface_capabilities('ds'))}")
 
     def test_astock_daily_jq_is_declared(self):
         """真接落点：`astock_daily_jq` 为**独立 sync_id**（不占 `astock_daily` 切换位）。"""

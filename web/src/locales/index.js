@@ -77,9 +77,9 @@ export default {
       records: '记录数',
       failures: '失败',
       avgLatency: '平均延迟(ms)',
-      testFailed: '测试失败',
-      failedPrefix: '失败：',
-      connectSuccess: '连接成功',
+      
+      
+      
       configKey: '配置项',
       mode: '模式',
       more: '更多',   // 批16：回测列表「更多」按钮（操作收编弹窗入口）——第三批误加进 dashboard 块
@@ -980,24 +980,24 @@ mail: '邮件 SMTP',
       runStopped: '未运行', runRunning: '运行', runWorking: '工作', runIdle: '空转',
       runConnected: '已连', runDisconnected: '未连', ageSec: '{n}s 前', ageMin: '{n}m 前',
       virtual: '虚拟', noSchema: '该供应商未定义凭证/参数字段',
-      deleteConfirm: '确认删除 {code}？', saved: '已保存', deleted: '已删除', testOk: '连接成功',
-      capFilterPh: '按能力筛选',
+      deleteConfirm: '确认删除 {code}？', saved: '已保存', deleted: '已删除', 
+      
       colMarket: '市场',
       colCapabilities: '支持项',
-      colExchanges: '覆盖交易所',
+      
       colAccountKey: '资金账号',
-      allExchanges: '全部',
-      orderNote: '拖动调整顺序：同一供应商配了多个账号时，排在前面的先用。筛选状态下不可拖动。',
-      addTitle: '添加接口',
-      editTitle: '编辑接口',
-      providerLabel: '供应商（创建后不可改）',
-      marketLabel: '市场',
-      capsLabel: '支持项',
-      exchangesLabel: '覆盖交易所',
-      exchangesNote: '不选表示覆盖该市场的全部交易所；需要限定范围时再勾选。',
-      accountKeyLabel: '资金账号',
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
       accountKeyPh: '如 1234567，用于区分同一供应商下的多个账户',
-      credentialNote: '留空表示不修改已保存的凭证。',
+      
       marketAstock: 'A股',
       marketCrypto: '加密',
       cap_hist_quote: '历史行情',
@@ -1043,7 +1043,7 @@ mail: '邮件 SMTP',
         okx: '欧易',   // OKX 中文正名=欧易（用户裁定）；与交易通道 okx_perp「OKX 永续」分立
         joinquant: '聚宽',
       },
-      dragTitle: '拖动排序',
+      
       secTitle: '标的属性查询',
       secPh: '输入标的代码，如 600000.XSHG、000001.XSHE',
       secSearch: '查询',
@@ -1076,7 +1076,7 @@ mail: '邮件 SMTP',
       secSesStart: '开始',
       secSesEnd: '结束',
       secMultiplierTip: '一手是多少股或多少张：股票 1 手 = 100 股，可转债 1 手 = 10 张。',
-      confirmDelete: '确定删除「{name}」？删除后不可恢复。',
+      
     },
     routing: {
       rtDryTitle: '选用顺序试算',
@@ -1592,9 +1592,9 @@ mail: '邮件 SMTP',
       records: 'Records',
       failures: 'Failures',
       avgLatency: 'Avg Latency(ms)',
-      testFailed: 'Test failed',
-      failedPrefix: 'Failed: ',
-      connectSuccess: 'Connected',
+      
+      
+      
       configKey: 'Config Key',
       mode: 'Mode',
       more: 'More',
@@ -2493,24 +2493,24 @@ mail: 'Email SMTP',
       runStopped: 'Stopped', runRunning: 'Running', runWorking: 'Working', runIdle: 'Idle',
       runConnected: 'Connected', runDisconnected: 'Disconnected', ageSec: '{n}s ago', ageMin: '{n}m ago',
       virtual: 'Virtual', noSchema: 'No credential/param schema for this provider',
-      deleteConfirm: 'Delete {code}?', saved: 'Saved', deleted: 'Deleted', testOk: 'Connected',
-      capFilterPh: 'Filter by capability',
+      deleteConfirm: 'Delete {code}?', saved: 'Saved', deleted: 'Deleted', 
+      
       colMarket: 'Market',
       colCapabilities: 'Provides',
-      colExchanges: 'Exchanges',
+      
       colAccountKey: 'Fund Account',
-      allExchanges: 'All',
-      orderNote: 'Drag to reorder. When a provider has multiple accounts, the top one is used first. Dragging is disabled while a filter is active.',
-      addTitle: 'Add Interface',
-      editTitle: 'Edit Interface',
-      providerLabel: 'Vendor (cannot be changed after creation)',
-      marketLabel: 'Market',
-      capsLabel: 'Provides',
-      exchangesLabel: 'Exchanges',
-      exchangesNote: 'Leave empty to cover every exchange in this market; select only to limit the scope.',
-      accountKeyLabel: 'Fund Account',
+      
+      
+      
+      
+      
+      
+      
+      
+      
+      
       accountKeyPh: 'e.g. 1234567 — distinguishes multiple accounts under one vendor',
-      credentialNote: 'Leave blank to keep the saved credentials.',
+      
       marketAstock: 'A-shares',
       marketCrypto: 'Crypto',
       cap_hist_quote: 'Historical Quotes',
@@ -2556,7 +2556,7 @@ mail: 'Email SMTP',
         okx: 'OKX',   // batch 102b: OKX data source (distinct key from trading channel okx_perp)
         joinquant: 'JoinQuant',
       },
-      dragTitle: 'Drag to sort',
+      
       secTitle: 'Security Lookup',
       secPh: 'Enter a symbol, e.g. 600000.XSHG or 000001.XSHE',
       secSearch: 'Search',
@@ -2589,7 +2589,7 @@ mail: 'Email SMTP',
       secSesStart: 'Start',
       secSesEnd: 'End',
       secMultiplierTip: 'Units per lot: 1 lot = 100 shares for stocks, 1 lot = 10 units for convertibles.',
-      confirmDelete: 'Delete "{name}"? This cannot be undone.',
+      
     },
     routing: {
       rtDryTitle: 'Selection Order Preview',
@@ -3070,9 +3070,9 @@ mail: 'Email SMTP',
         "records": "記錄數",
         "failures": "失敗",
         "avgLatency": "平均延遲(ms)",
-        "testFailed": "測試失敗",
-        "failedPrefix": "失敗：",
-        "connectSuccess": "連線成功",
+        
+        
+        
         "configKey": "設定項",
         "mode": "模式",
         "more": "更多",
@@ -4305,25 +4305,25 @@ mail: 'Email SMTP',
         "runStopped": "未執行", "runRunning": "執行", "runWorking": "工作", "runIdle": "空轉",
         "runConnected": "已連", "runDisconnected": "未連", "ageSec": "{n}s 前", "ageMin": "{n}m 前",
         "virtual": "虛擬", "noSchema": "該供應商未定義憑證/參數欄位",
-        "deleteConfirm": "確認刪除 {code}？", "saved": "已保存", "deleted": "已刪除", "testOk": "連線成功",
+        "deleteConfirm": "確認刪除 {code}？", "saved": "已保存", "deleted": "已刪除", 
         "cardTitleTrading": "交易帳號",
-        "capFilterPh": "按能力篩選",
+        
         "colMarket": "市場",
         "colCapabilities": "支援項",
-        "colExchanges": "覆蓋交易所",
+        
         "colAccountKey": "資金帳號",
-        "allExchanges": "全部",
-        "orderNote": "拖曳調整順序：同一供應商配了多個帳號時，排在前面的先用。篩選狀態下不可拖曳。",
-        "addTitle": "新增介面",
-        "editTitle": "編輯介面",
-        "providerLabel": "供應商（建立後不可改）",
-        "marketLabel": "市場",
-        "capsLabel": "支援項",
-        "exchangesLabel": "覆蓋交易所",
-        "exchangesNote": "不選表示覆蓋該市場的全部交易所；需要限定範圍時再勾選。",
-        "accountKeyLabel": "資金帳號",
+        
+        
+        
+        
+        
+        
+        
+        
+        
+        
         "accountKeyPh": "如 1234567，用於區分同一供應商下的多個帳戶",
-        "credentialNote": "留空表示不修改已儲存的憑證。",
+        
         "marketAstock": "A股",
         "marketCrypto": "加密",
         "cap_hist_quote": "歷史行情",
@@ -4369,7 +4369,7 @@ mail: 'Email SMTP',
           "okx": "歐易",
           "joinquant": "聚寬",
         },
-        "dragTitle": "拖曳排序",
+        
         "secTitle": "標的屬性查詢",
         "secPh": "輸入標的代號，如 600000.XSHG、000001.XSHE",
         "secSearch": "查詢",
@@ -4402,7 +4402,7 @@ mail: 'Email SMTP',
         "secSesStart": "開始",
         "secSesEnd": "結束",
         "secMultiplierTip": "一手是多少股或多少張：股票 1 手 = 100 股，可轉債 1 手 = 10 張。",
-        "confirmDelete": "確定刪除「{name}」？刪除後不可恢復。",
+        
       },
       routing: {
         "rtDryTitle": "選用順序試算",

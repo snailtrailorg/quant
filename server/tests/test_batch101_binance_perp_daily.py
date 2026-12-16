@@ -126,16 +126,16 @@ class TestProviderKeyDisambiguation:
 
         混用会让 `_get_supply_adapter` 找不到 adapter 而**静默回落 tushare**。
         """
-        from src.data_platform.capabilities import provider_capabilities, provider_domain
-        from src.quant_common.markets import NON_DATA_PROVIDERS, PROVIDER_MARKET
+        from src.data_platform.capabilities import provider_capabilities, iface_kinds_of
+        from src.quant_common.markets import IFACE_DATA, IFACE_MARKET, IFACE_TRADE, NON_DATA_PROVIDERS, PROVIDER_MARKET
         assert "binance" not in NON_DATA_PROVIDERS, "binance 是数据源（有 adapter），不是无 adapter 通道"
         assert NON_DATA_PROVIDERS["binance_perp"] == {"trading", "rt_quote"}
         assert provider_capabilities("binance") == {"hist_quote"}
         assert provider_capabilities("binance_perp") == {"trading", "rt_quote"}
         # 两者同市场不同域
         assert PROVIDER_MARKET["binance"] == "crypto" == PROVIDER_MARKET["binance_perp"]
-        assert provider_domain("binance") == "data_source"
-        assert provider_domain("binance_perp") == "trading_account"
+        assert iface_kinds_of("binance") == {IFACE_DATA}
+        assert iface_kinds_of("binance_perp") == {IFACE_MARKET, IFACE_TRADE}
 
     def test_trading_channel_skeletons_not_in_provider_modules(self):
         """批 101 收口钉（威廉姆 2026-10-06 质疑后裁定）：交易通道桩不进凭证页。

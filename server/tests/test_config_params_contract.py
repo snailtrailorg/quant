@@ -16,7 +16,6 @@ import json
 import logging
 import uuid
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -119,24 +118,9 @@ class TestSingleOutletNoDrift:
         calls = _calls_in(_SRC / "data_platform" / "config_store.py", "_param_jsonb")
         assert "dumps_jsonb" in calls
 
-    @pytest.mark.parametrize("fn", ["insert_row", "update_row", "save_provider_params"])
-    def test_every_writer_routes_through_outlet(self, fn):
-        calls = _calls_in(_SRC / "data_platform" / "config_store.py", fn)
-        assert {"_param_jsonb", "_row_values"} & set(calls), f"{fn} 未经 params 单出口"
-
-    def test_mgmt_layer_no_longer_dumps(self):
-        calls = _calls_in(_SRC / "web_api" / "routes" / "mgmt.py", "_write_values")
-        assert "json.dumps" not in calls
-        assert "_normalize_params" in calls
-
-    def test_write_values_hands_over_a_dict(self):
-        from src.web_api.routes import mgmt
-        req = SimpleNamespace(name="T", provider="tushare", market="astock",
-                              params='{"rate_limits": {"a": 1}}',
-                              capabilities=["hist_quote"], enabled=True, credentials=None)
-        values = mgmt._write_values(cs.KIND_DATA, req, ["hist_quote"])
-        assert values["params"] == {"rate_limits": {"a": 1}}
-        assert isinstance(values["params"], dict)
+    def test_save_writer_routes_through_outlet(self):
+        calls = _calls_in(_SRC / "data_platform" / "config_store.py", "save_provider_params")
+        assert "_param_jsonb" in calls, "save_provider_params 未经 params 单出口"
 
 
 # ───────────────────────── 三、真库往返钉（data_source / code 身份） ─────────────────────────

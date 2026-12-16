@@ -102,7 +102,8 @@ def _cred_value(payload: dict) -> str | None:
     raw = payload.get("credentials")
     if raw is None:
         raw = payload.get("credentials_encrypted")
-    if raw is None or (isinstance(raw, str) and not raw.strip()):
+    if raw is None or (isinstance(raw, str) and not raw.strip()) or (
+            isinstance(raw, (dict, list)) and not raw):
         return None
     import json
 
@@ -223,10 +224,13 @@ def update_interface(kind: str, code: str, patch: dict,
 def validate_payload(kind: str, row: dict, carrier_probe: Callable[[str, str], bool]) -> None:
     """启用前校验（建/改/启用共用）。失败不改 enabled。"""
     # 三分类能力校验（先于载体/凭证）：ds 只能声明数据能力、md 只能 rt_quote、td 只能 trading
-    from src.data_platform.capabilities import check_iface_capabilities
+    from src.data_platform.capabilities import check_capability_subset, check_iface_capabilities
     declared = set(row.get("capabilities") or [])
     if declared:
         ok, msg = check_iface_capabilities(kind, declared)
+        if not ok:
+            raise IfaceError("CAPABILITY_INVALID", 400, msg)
+        ok, msg = check_capability_subset(str(row.get("provider") or ""), declared)
         if not ok:
             raise IfaceError("CAPABILITY_INVALID", 400, msg)
     if kind == "ds":

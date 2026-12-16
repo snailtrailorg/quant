@@ -365,7 +365,7 @@ is_live_trading_enabled() -> bool   # .env ENABLE_LIVE_TRADING（实盘第一级
 - **限流四层**（批55a 勘察定稿，详单 `docs/obsolete/任务归档/批55a-限流四层牵连勘察.md`）：**L1** `DEFAULT_RATE_LIMITS` 类默认（代码兜底）← **L2** `params.rate_limits` 单参数覆写（24 号去积分档后两级）；非法值回落+告警不崩同步。**L3 熔断** DataSource 级（D2），参数 `params.circuit_breaker`（代码默认 fail_threshold=5 / reset_timeout=60s）；进程内键=provider——同 provider 多账号共享熔断/限速（勘察发现 3 裂缝，深水区批解）。**L4** `data_source_usage` 用量（provider+interface_code 双填）
 - **params 分界**：秘密→`credentials_encrypted`；运维参数（points_tier/rate_limits/rate_time_overrides/circuit_breaker/base_url）→`params` JSON；数值一律经 `get_param_float` 钳位（不信任前端/DB 手写值）
 - **params 写契约（三层同一条律 = jsonb 对象）**——`data_source` / `market_interface` / `trade_interface` 三表（0192；config_store 限流参数读写按 `code`）：
-  **① HTTP 边界** `mgmt._normalize_params`（合法 JSON 但非对象 → 400）；**② 应用层**
+  **① 接口写侧** `iface_store` 写侧（params 须为 dict 对象）；**② 应用层**
   `config_store._param_jsonb` 单出口（非 dict → TypeError，`save_provider_params(code)` 经同一出口）；**③ 存储层** CHECK `ck_<tbl>_params_object`
   （`params IS NULL OR jsonb_typeof(params)='object'`，迁移 **0120/0192**）。
   为什么三层都要：① 报错最近，② 管本模块调用方，**③ 是唯一能看见「所有写者」的一层**

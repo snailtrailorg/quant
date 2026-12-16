@@ -161,15 +161,6 @@ IFACE_LABELS: dict[str, str] = {
     IFACE_DATA: "数据源", IFACE_MARKET: "行情接口", IFACE_TRADE: "交易接口",
 }
 
-# —— FROZEN（legacy config-plane）：config_store 旧 CRUD / mgmt 旧路由仍引用两域名，
-#    删除条件=旧 CRUD 与旧路由退役（批189-M6b 收口）。新栈一律用上面的 IFACE_*。 ——
-DOMAIN_DATA = "data_source"
-DOMAIN_TRADING = "trading_account"
-DOMAIN_CAPS: dict[str, tuple] = {
-    DOMAIN_DATA: ("hist_quote", "ref_data", "inst_event"),
-    DOMAIN_TRADING: ("rt_quote", "trading"),
-}
-
 # 权限五键 → (market, category, exchange) 无损映射(market_op 三分混一的立法化解)
 MARKET_OP_DECOMP: dict[str, tuple] = {
     "astock": ("astock", "stock", None),

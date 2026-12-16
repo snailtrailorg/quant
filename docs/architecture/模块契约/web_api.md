@@ -41,7 +41,8 @@ server/src/web_api/
 │   ├── backtest.py   # /api/backtest* /api/pool* /api/broker-usage
 │   ├── stock.py      # /api/stock/* /api/kline /api/screen* /api/convertible
 │   ├── chat.py       # /api/chat /ws/* /api/llm-* /api/astock/selection
-│   ├── mgmt.py       # /api/data-sources /api/brokers /api/tasks（批39 /api/channels 五端点已删——webhook 链退役）
+│   ├── interfaces_api.py # 接口中心三表 CRUD/providers/映射（/api/md-interfaces /api/td-interfaces /api/data-sources）
+│   ├── mgmt.py       # /api/datasource 限流 / /api/tasks / /api/accounts 权限 / /api/specs
 │   └── im_bots.py    # /api/im-bots/*（arch-19 批 2）
 └── __init__.py
 ```
@@ -88,7 +89,7 @@ PERMISSIONS: dict[str, set[str]]    # 角色 -> 权限集
 | AI 标的分析（三档项 15） | `/api/stock/{symbol}/analyze` | POST | analyst+ | LLM 网关 caller=stock_analyze，10min 缓存，SYMBOL_NOT_FOUND/LLM_UNAVAILABLE |
 | 筛选 | `/api/screen/{astock,cb,etf}` | GET | viewer+ | 标的筛选（daily_basic） |
 | **LLM用量** | `/api/llm-usage/series` | GET | viewer+ | 批50：每模型今日汇总+48h×小时曲线（generate_series 补零；原 summary 退役） |
-| **外部接口** | `- `/api/routing/*`（批 57 M2：policies CRUD+dry-run 试算+decisions 审计——全端点 system_config 键）
+| **接口中心** | `/api/data-sources` `/api/md-interfaces` `/api/td-interfaces`（含 `/providers`、`/{code}`、`/{code}/enable`、`/{td_code}/mappings`） | GET/POST/PATCH/DELETE | read / system_config | 三表接口 CRUD/providers/映射（iface_store）；列表按 deploy_markets 收窄（virtual 恒保留）；capabilities 按接口类型过滤；providers 派生自注册表并带 market/ready |
 /api/interfaces` `?cap=` `{iid}/{test}` `/api/interfaces/reorder` `/api/interfaces/providers` | GET/POST/DELETE | admin | 批55a：统一表 CRUD+分域 reorder（**批189 起改三接口族 / 行=接口 / code 身份**；本条为现行形态）；GET 按能力过滤（GIN @>）+漂移告警+附 code_capabilities；批55b：providers=新建下拉目录（注册表派生） | GET/POST | viewer+ | PT1（list/get/终止/强删/卡死检测） |
 | 消息通道 | `/api/channels` `/api/channels/{cid}/{test}` | GET/POST/POST/DELETE | admin | PT4（channel_config CRUD） | GET/POST/POST/DELETE | admin | PT6（risk_rules CRUD） |
 | 因子 | `/api/factors` `/api/factors/{name}` `/api/factors/validate` | GET/POST/POST/DELETE | viewer+ / strategy_control | 因子 CRUD（预置+自定义）+ 代码校验 |
@@ -115,7 +116,7 @@ PERMISSIONS: dict[str, set[str]]    # 角色 -> 权限集
 > 上表为 2026-08-20 P3 回写补全的缺失组（原表漏列 13 组）；`/api/help/{topic}` `/api/health/*` `/api/risk-rules` 等见各增量节。
 
 ### Pydantic 模型（main.py，请求体）
-`LoginReq` / `UserCreate` / `StrategyConfig` / `InviteReq` / `RegisterReq` / `ForgotReq` / `ResetReq` / `ChangePwdReq` / `ChatReq`(message) / `LLMModelReq` / `DataSourceReq` / `ChannelReq` / `BrokerReq` / `RiskRuleReq`
+`LoginReq` / `UserCreate` / `StrategyConfig` / `InviteReq` / `RegisterReq` / `ForgotReq` / `ResetReq` / `ChangePwdReq` / `ChatReq`(message) / `LLMModelReq` / `IMBot*Req` / `RateLimitOverrideReq` / `AccountPermissionReq` / `RiskRuleReq` / `PoolReq`
 
 ### auth.py public API
 ```python
@@ -200,7 +201,7 @@ from src.quant_common.crypto import encrypt, decrypt, mask
 | `llm_usage` | gateway._log_usage（间接） | /api/llm-usage/summary |
 | `llm_budget` | /api/llm-budget CRUD（UPDATE provider/daily_token_limit/monthly_cost_limit 等） | /api/llm-budget + budget.check_budget_alerts（llm_usage 聚合比对）（P3 回写 2026-08-20：原"待加"已过时） |
 | `im_bot_config` / `im_bot_users` | /api/im-bots CRUD + /api/im-bots/{bid}/users | im_bot 运行读 + 首见 open_id 登记 |
-| `external_interface`（批55a 统一表 0090） | /api/interfaces CRUD+reorder+test+providers；限流三端点（_load_ds_params 域内选行） | get_data_source / get_broker（间接） |
+| `data_source` / `market_interface` / `trade_interface`（三接口表，code 身份） | 接口中心端点（/api/data-sources、/api/md-interfaces、/api/td-interfaces）；限流端点（_load_ds_params 按 code） | get_data_source / get_td_identity / get_broker（间接） |
 | `data_source_usage` | record_usage（间接） | /api/data-source-usage |
 | `channel_config` | /api/channels CRUD | get_channel（间接） |
 | `risk_rules` | /api/risk-rules CRUD | risk_control._load_rules（间接） |

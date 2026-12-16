@@ -247,11 +247,12 @@ class TestLiteralProviderEffective:
 
 class TestJoinQuantSupplySample:
     def test_capability_declared(self):
-        from src.data_platform.capabilities import provider_capabilities, provider_domain
+        from src.data_platform.capabilities import provider_capabilities, iface_kinds_of
+        from src.quant_common.markets import IFACE_DATA
         caps = provider_capabilities("joinquant")
         assert "ref_data" in caps, f"joinquant 缺 ref_data: {caps}"
         assert "hist_quote" in caps
-        assert provider_domain("joinquant") == "data_source"
+        assert iface_kinds_of("joinquant") == {IFACE_DATA}
 
     def test_static_list_stock_normalized_shape(self):
         """`fetch_supply("static_list","stock")` 输出列 == `asset_static_info` 列形状。"""

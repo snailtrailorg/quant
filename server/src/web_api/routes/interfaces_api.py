@@ -60,55 +60,89 @@ KIND_PATHS = {"md": "/api/md-interfaces", "td": "/api/td-interfaces", "ds": "/ap
 
 
 def _providers(role: str) -> list[dict]:
-    """该域已登记的 provider 及端口就绪态（registry 派生；目录不写死字面量）。
+    """该接口域的 provider 目录及就绪态（market/trade 取自 registry，data 取自数据源注册表）。
 
-    ready=False = 有实体但无端口（EMT 交易 P4c 前）：UI 标「待接入」，可存草稿不可启用。
+    每项：provider / market（PROVIDER_MARKET 归属，缺省空串）/ ready / capabilities（按
+    接口类型能力集过滤）/ field_schema / params_schema。
+    ready=False = 有实体但无端口（如 EMT 交易 P4c 前）：UI 标「待接入」，可存草稿不可启用。
     """
-    import src.providers as p
-    p.ensure_registered()
-    from src.registry import DOMAIN_MARKET, DOMAIN_TRADING, pick, registered
-    domain, need = ((DOMAIN_MARKET, {"market_data"}) if role == "market"
-                    else (DOMAIN_TRADING, {"execution"}))
+    from src.data_platform.capabilities import iface_capabilities, provider_capabilities
     from src.data_platform.interfaces import list_interface_schemas
-    from src.data_platform.capabilities import provider_capabilities
+    from src.quant_common.markets import PROVIDER_MARKET
+
+    kind = {"data": "ds", "market": "md", "trade": "td"}[role]
     schemas = list_interface_schemas()
     _alias = {"emt": "emt_emq"}
+    ready_map: dict[str, bool] = {}
+    if role == "data":
+        from src.data_platform.data_source import _REGISTRY as _DS_REG
+        provs = sorted(p for p in _DS_REG if provider_capabilities(p))
+        ready_map = {p: True for p in provs}
+    else:
+        import src.providers as p
+        p.ensure_registered()
+        from src.registry import DOMAIN_MARKET, DOMAIN_TRADING, pick, registered
+        domain, need = ((DOMAIN_MARKET, {"market_data"}) if role == "market"
+                        else (DOMAIN_TRADING, {"execution"}))
+        provs = sorted({name for (dom, name) in registered() if dom == domain})
+        for prov in provs:
+            try:
+                plugin = pick(domain, prov, need, "plugin")
+                ready_map[prov] = (getattr(getattr(plugin, "manifest", None),
+                                           "exec_activation", "ready") == "ready")
+            except Exception:  # noqa: BLE001 —— 实体在、端口缺 = 待接入
+                ready_map[prov] = False
+    allowed = iface_capabilities(kind)
     out = []
-    for prov in sorted({name for (dom, name) in registered() if dom == domain}):
-        try:
-            plugin = pick(domain, prov, need, "plugin")
-            # 批193：ready=可激活（manifest.exec_activation==ready）；declared（如 EMT 外部 gate）
-            # 有端口但标待接入——与 execution 激活谓词同源，防声明即显示就绪。
-            ready = getattr(getattr(plugin, "manifest", None), "exec_activation", "ready") == "ready"
-        except Exception:  # noqa: BLE001 —— 实体在、端口缺 = 待接入
-            ready = False
+    for prov in provs:
         sch = schemas.get(prov) or schemas.get(_alias.get(prov, ""), {})
         try:
-            caps = sorted(provider_capabilities(prov))
+            caps = sorted(provider_capabilities(prov) & allowed)
         except Exception:  # noqa: BLE001 —— 老 provider 无能力映射 ⇒ 目录仍可用
             caps = []
-        out.append({"provider": prov, "ready": ready, "capabilities": caps,
+        out.append({"provider": prov, "market": PROVIDER_MARKET.get(prov, ""),
+                    "ready": ready_map.get(prov, False), "capabilities": caps,
                     "field_schema": sch.get("field_schema", []),
                     "params_schema": sch.get("params_schema", [])})
+    return out
+
+
+def _filter_deploy_markets(items: list[dict]) -> list[dict]:
+    """按 deploy_markets 收窄列表；虚拟行（paper）恒保留；读失败降级不过滤。"""
+    try:
+        from src.quant_common.deploy_config import load_deploy_markets
+        from src.quant_common.markets import PROVIDER_MARKET
+        markets = set(load_deploy_markets())
+    except Exception as e:  # noqa: BLE001
+        logger.warning("deploy_markets 读取失败（列表不过滤）: %s", e)
+        return items
+    out = []
+    for row in items:
+        if row.get("is_virtual"):
+            out.append(row)
+            continue
+        mkt = PROVIDER_MARKET.get(row.get("provider")) or row.get("market")
+        if mkt in markets:
+            out.append(row)
     return out
 
 
 @router.get("/api/md-interfaces")
 def list_md(enabled: bool | None = None, market: str | None = None,
             _u=Depends(require_perm("read"))):
-    return {"items": _wrap(S.list_interfaces, "md", enabled=enabled, market=market)}
+    return {"items": _filter_deploy_markets(_wrap(S.list_interfaces, "md", enabled=enabled, market=market))}
 
 
 @router.get("/api/td-interfaces")
 def list_td(enabled: bool | None = None, market: str | None = None,
             _u=Depends(require_perm("read"))):
-    return {"items": _wrap(S.list_interfaces, "td", enabled=enabled, market=market)}
+    return {"items": _filter_deploy_markets(_wrap(S.list_interfaces, "td", enabled=enabled, market=market))}
 
 
 @router.get("/api/data-sources")
 def list_ds(enabled: bool | None = None, market: str | None = None,
             _u=Depends(require_perm("read"))):
-    return {"items": _wrap(S.list_interfaces, "ds", enabled=enabled, market=market)}
+    return {"items": _filter_deploy_markets(_wrap(S.list_interfaces, "ds", enabled=enabled, market=market))}
 
 
 def _config_axis(kind: str, rows: list[dict], ready: dict[str, bool],
@@ -160,6 +194,11 @@ def md_providers(_u=Depends(require_perm("read"))):
 @router.get("/api/td-interfaces/providers")
 def td_providers(_u=Depends(require_perm("read"))):
     return {"items": _providers("trade")}
+
+
+@router.get("/api/data-sources/providers")
+def ds_providers(_u=Depends(require_perm("read"))):
+    return {"items": _providers("data")}
 
 
 @router.post("/api/md-interfaces")
@@ -220,6 +259,12 @@ def enable_md(code: str, payload: dict = Body(...), _u=Depends(require_perm("sys
 def enable_td(code: str, payload: dict = Body(...), _u=Depends(require_perm("system_config"))):
     on = bool(payload.get("enabled"))
     return _wrap(S.update_interface, "td", code, {"enabled": on}, _probe)
+
+
+@router.post("/api/data-sources/{code}/enable")
+def enable_ds(code: str, payload: dict = Body(...), _u=Depends(require_perm("system_config"))):
+    on = bool(payload.get("enabled"))
+    return _wrap(S.update_interface, "ds", code, {"enabled": on}, _probe)
 
 
 @router.get("/api/md-interfaces/{code}/mappings")

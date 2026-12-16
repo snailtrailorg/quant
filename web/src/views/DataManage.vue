@@ -255,7 +255,7 @@ const providerTabs = computed(() => {
   const present = [...new Set(configs.value.map(c => c.provider || 'tushare'))]
   const ordered = _PROVIDER_ORDER.filter(p => present.includes(p)).concat(present.filter(p => !_PROVIDER_ORDER.includes(p)))
   // provider 页签 label 走 interfaces.provider.* 真源（中文名），缺失回退技术名（t(技术名) 回显自身）——
-  // 与 InterfacesCard.providerLabel 同模式。src_* 旧键的值是 provider 原文，翻译结果等于没翻译。
+  // 与 接口中心.providerLabel 同模式。src_* 旧键的值是 provider 原文，翻译结果等于没翻译。
   // 页签不带 badge：数字计数无业务意义、且与其他容器页签风格不统一（用户裁定）
   return ordered.map(p => ({ key: p, i18nKey: te('interfaces.provider.' + p) ? 'interfaces.provider.' + p : p }))
 })

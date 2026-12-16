@@ -195,11 +195,10 @@ const title = computed(() => ({ ds: t('interfaces.cardTitleData'), md: t('interf
 const canWrite = computed(() => perms.value.includes('system_config'))
 const st = code => status.value[code] || {}
 const carrier = p => !!providers.value.find(v => v.provider === p)?.ready
-const CAP_KIND = { md: ['rt_quote', 'hist_quote', 'ref_data', 'inst_event'], td: ['trading'] }
 function capsOf(row) {
   if (props.kind === 'ds') return row.capabilities || []
   const p = providers.value.find(v => v.provider === row.provider)
-  return (p?.capabilities || []).filter(c => (CAP_KIND[props.kind] || []).includes(c))
+  return p?.capabilities || []
 }
 const carrierType = p => (carrier(p) ? 'success' : 'warning')
 const credType = ok => (ok ? 'success' : 'info')
@@ -212,7 +211,11 @@ const colOn = k => visible.value.includes(k)
 
 function empty() { return { _create: true, code: '', name: '', provider: '', market: 'astock', credentials: {}, params: {}, account_key: '', is_virtual: false, enabled: false } }
 function marketName(m) { return m === 'astock' ? t('interfaces.marketAstock') : m === 'crypto' ? t('interfaces.marketCrypto') : (m || '—') }
-function labelOf(f) { return f.label_key && te(f.label_key) ? t(f.label_key) : (f.label || f.key) }
+function labelOf(f) {
+  if (f.label_key && te(f.label_key)) return t(f.label_key)
+  const k = `interfaces.field.${f.key}`
+  return te(k) ? t(k) : (f.label || f.key)
+}
 function maskAcct(v) { const s = String(v || ''); return s.length > 4 ? s.slice(0, 2) + '****' + s.slice(-2) : (s || '—') }
 function missingText(m) { return ({ carrier: t('interfaces.missingCarrier'), credentials: t('interfaces.missingCredentials'), mapping: t('interfaces.missingMapping') }[m] || m) }
 function runClass(code) { const s = st(code); return s.running ? (s.connected ? 'ok' : 'warn') : 'off' }
@@ -265,9 +268,9 @@ function openEdit(r) {
 }
 async function save() {
   const f = form.value
-  const payload = { name: f.name, provider: f.provider, market: f.market, enabled: f.enabled,
-    credentials: Object.fromEntries(Object.entries(f.credentials).filter(([, v]) => v !== '' && v != null)),
-    params: f.params }
+  const creds = Object.fromEntries(Object.entries(f.credentials).filter(([, v]) => v !== '' && v != null))
+  const payload = { name: f.name, provider: f.provider, market: f.market, enabled: f.enabled, params: f.params }
+  if (Object.keys(creds).length) payload.credentials = creds   // 空凭证不发送=不改密文
   if (props.kind === 'td') { payload.account_key = f.account_key || null; payload.is_virtual = f.is_virtual }
   if (f._create) {
     payload.code = f.code
@@ -276,7 +279,7 @@ async function save() {
   saving.value = true
   try {
     if (f._create) await api.post(base(), payload)
-    else await api.post(base() + '/' + f.code, payload)
+    else await api.patch(base() + '/' + f.code, payload)
     dlg.value = false; ElMessage.success(t('interfaces.saved')); load()
   } catch (e) { ElMessage.error(apiErr(e)) } finally { saving.value = false }
 }
