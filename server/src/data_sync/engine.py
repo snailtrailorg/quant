@@ -4502,15 +4502,11 @@ def _sync_symbol_locked(sync_id: str, ts_code: str, mode: str, adapter, kind, fr
         else:
             # 有数据 -> 完整性扫描：找出上市日到今天所有缺口段，逐段补
             gaps = _find_gaps(kind, ts_code, first, last)
-            logger.info("DIAG sync_symbol %s %s auto first=%s last=%s cnt=%s gaps=%s",
-                        sync_id, ts_code, first, last, cnt, gaps[:5])
             total_pulled = 0
             total_saved = 0
             gap_ranges = []
             for g_start, g_end in gaps:
                 df = _fetch_and_save(adapter, ts_code, g_start, g_end, _save_bars, kind=kind)
-                logger.info("DIAG sync_symbol %s %s gap[%s,%s] pull=%s",
-                            sync_id, ts_code, g_start, g_end, 0 if df is None else len(df))
                 if df is not None and not df.empty:
                     total_pulled += len(df)
                     total_saved += len(df)
@@ -4573,7 +4569,6 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
     # _window_floors 四源地板——落在 retention 裁剪段的 start 会复活已裁数据。
     # 此处夹断 start=max(用户起点, 四源地板)；inception 由 _window_floors 按 vt 查 SM。
     vt = to_vt_symbol(ts_code)
-    _req_start = str(start)  # DIAG-回补诊断：记录用户请求的原始窗口
     try:
         cfg = _get_config(sync_id)
         floor, _excl = _window_floors(adapter, kind, cfg, sym=vt)
@@ -4581,17 +4576,11 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
             # 落在策略裁剪段内的起点顶到四源地板（data_platform.enforce_window 等价语义，
             # 走 engine 自身 _window_floors 真源，避免两套判定）。
             start = floor.strftime("%Y%m%d")
-        logger.info("DIAG backfill_symbol %s %s req=[%s,%s] floor=%s used_start=%s kind=%s",
-                    sync_id, ts_code, _req_start, end, floor, start, kind)
-    except Exception as de:
-        logger.warning("DIAG backfill_symbol %s %s 地板读取失败: %s", sync_id, ts_code, de)
+    except Exception:
         pass   # 地板读取失败 fail-open（不阻断回补；M0 check_retention 已过第一道闸）
     try:
         with rate_limit_context(_get_rate_ds(adapter.provider), "daily"):
             df = adapter.pull_daily(ts_code, start, end, kind=kind)
-        logger.info("DIAG backfill_symbol %s %s pull rows=%s cols=%s",
-                    sync_id, ts_code, 0 if df is None else len(df),
-                    list(df.columns)[:6] if df is not None and not df.empty else [])
     except RateLimiterUnavailable:
         raise   # V2-4b：fail-closed 异常不得被吞成 error dict（M2 计 done+1 报 success）——冒泡到顶层
     except Exception as e:
@@ -4617,9 +4606,6 @@ def _backfill_symbol_locked(sync_id: str, ts_code: str, start: str, end: str,
         adj_map = {}
     rows = adapter.to_bar_rows(df, "1D", adj_map)
     saved = save_bars_overwrite("1D", rows)  # 覆盖
-    logger.info("DIAG backfill_symbol %s %s rows=%s saved=%s adj_map=%s first_ohlc=%s",
-                sync_id, ts_code, len(rows), saved, len(adj_map),
-                rows[0][3:7] if rows else None)
     actual_first = str(df["trade_date"].min())
     actual_last = str(df["trade_date"].max())
     return {"status": "success", "pulled": len(df), "saved": saved,

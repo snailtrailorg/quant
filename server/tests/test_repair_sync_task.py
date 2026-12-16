@@ -232,6 +232,29 @@ class TestProgressPayload:
         assert json.loads(captured["clamped"]) == {"floor": None, "span": True}
         assert captured.get("next_from") == "20250101"
 
+    def test_dispatch_scope_symbol_terminal_rows_accumulated(self):
+        """dispatch 逐标的分支终态 rows_pulled/saved 须累计（不能写0覆盖running真值）。"""
+        from src.scheduler.tasks import repair_sync_task
+        r = _FakeRedis()
+        terminal = {}
+        orig_hset = r.hset
+        def _cap(key, mapping=None, **kw):
+            if mapping and mapping.get("status") == "success":
+                terminal.update(mapping)
+            return orig_hset(key, mapping, **kw)
+        r.hset = _cap
+        def _sync(sid, sym, mode):
+            return {"status": "success", "pulled": 3, "saved": 2}
+        with patch("src.scheduler.tasks.business_redis", lambda **kw: r), \
+             patch("src.task_manager.create_task"), patch("src.task_manager.complete_task"), \
+             patch("src.task_manager.update_heartbeat"), \
+             patch("src.data_sync.engine.sync_symbol", side_effect=_sync):
+            out = _run_task(repair_sync_task, sid="listed_fund_daily", action="sync",
+                            scope="symbol", target={"symbol": "158000.XSHE"},
+                            origin="manual", gen=1)
+        assert out["status"] == "success"
+        assert terminal.get("rows_pulled") == 3 and terminal.get("rows_saved") == 2
+
 
 class TestPlanRepairReal:
     """P0 回归：plan_repair 真接 market_meta（不 mock），画像字段来自真源。"""

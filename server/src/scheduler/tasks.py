@@ -3176,6 +3176,8 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                 # 不加外层 SyncLock(sid)——否则同 sid 多标的被串行化（双盲审 A-P1/I2）。
                 done = 0
                 total = len(symbols)
+                rows_pulled_total = 0   # 逐标的累计——终态如实回显（与 auto-repair 分支同口径）
+                rows_saved_total = 0
                 skip_until = resume_from if (resume_from and resume_from in symbols) else None
                 win = target.get("window") or {}
                 for sym in symbols:
@@ -3195,16 +3197,19 @@ def repair_sync_task(self, sid: str, action: str, scope: str, target: dict,
                     else:
                         res = sync_symbol(sid, sym, mode="auto")
                     done += 1
+                    rows_pulled_total += res.get("pulled", 0) or 0
+                    rows_saved_total += res.get("saved", 0) or 0
                     _progress(status="running", done=done, total=total, current=sym,
                               pct=round(done / total * 100, 1) if total else 0,
-                              rows_pulled=res.get("pulled", 0), rows_saved=res.get("saved", 0))
+                              rows_pulled=rows_pulled_total, rows_saved=rows_saved_total)
                     r.hset(ck_key, mapping={"job_id": task_id, "gen": gen, "last_done": sym,
                                             "scope": scope, "target": json.dumps(target, sort_keys=True, ensure_ascii=False),
                                             "ts": _dt_now_iso()})
                     r.expire(ck_key, 9000)
                 # 成功终态：删 ck（代次续跑仅用于同 job 重投递，不跨新任务）。
                 r.delete(ck_key)
-                final = {"status": "success", "done": done, "total": total}
+                final = {"status": "success", "done": done, "total": total,
+                         "rows_pulled": rows_pulled_total, "rows_saved": rows_saved_total}
             elif strategy == "全量":
                 _check_cancel()  # 全量启动前检查取消
                 with SyncLock(sid) as lock:
