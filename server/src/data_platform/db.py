@@ -158,7 +158,10 @@ def validate_bars(rows: list[tuple]) -> list[tuple]:
     clean = [r for r in rows if not (r[3] == 0 or r[4] == 0 or r[5] == 0 or r[6] == 0)]
     removed = len(rows) - len(clean)
     if removed:
-        logger.warning(f"validate_bars: 剔除 ohlc=0 的行 {removed} 条")
+        logger.warning("DIAG validate_bars: 剔除 ohlc=0 的行 %d 条, 输入=%s, 样例=%s",
+                       removed,
+                       [r[3:7] for r in rows[:3]],
+                       [r[3:7] for r in rows if (r[3] == 0 or r[4] == 0 or r[5] == 0 or r[6] == 0)][:2])
     if not clean:
         return clean
     # 2. 标 ts 断点（per-symbol 相邻 >7 天，记 warning 不剔）
