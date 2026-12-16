@@ -23,7 +23,7 @@ parts.py 的公共件在 main.py 顶部 import 重导出——既有测试导入
 | `main()` | 入口 `python -m src.md_hub.main` | systemd `quant-md-hub@{account_id}`（批 66b：**实例名=接口行 id（数字）**，unit 注入 `INSTANCE_NAME/ACCOUNT_ID=%i`；`@quant` 过渡实例已随 release 波次 disable——以本代码启动即 78）。启动断言 ACCOUNT_ID 必数字（非数字 exit 78）；接口行 row_id 解析：HUB_INTERFACE_ROW 过渡优先（@quant concrete unit 注入）→ 否则 ACCOUNT_ID → 皆空 EX_CONFIG(78)；网关插件 `create_md_gateway(provider)`（批 63 二：接口行 provider 选插件，未注册→78） |
 | `_stream_maxlen(market)` | `-> int` | 批 66c：STREAM_MAXLEN 缺省从 `MARKETS[market].channels.bar.stream_maxlen` 读（消声明孤岛），缺省 5000（≈20 交易日分钟 bar） |
 | `_cred_hash(credentials)` | `-> str` | 批 66a：凭证摘要（解密后明文 canonical json 的 sha256）——凭证轮换触发 exit 9 的比对基；params 变更不触发 |
-| `_poll_iface_switch(r, prev_version, row_id, current_provider, prev_cred_hash=None)` | `-> (新版本, 新凭证摘要, 是否切换)` | 批 64+66a：对账 external_interface 行——provider **或凭证摘要**变化即切换（66a 闭「只改凭证不 bump 版本漏检」缺口）。prev_version=None=首次读基线（版本与摘要同轮建立）；Valkey 读失败返回原值不判切换；读行失败**版本顺延**（固化新版本+旧摘要会漏掉本轮即轮换——盲审 A-P1）。switched 时 main 消费方 `os._exit(9)` 让 systemd 拉起重读行 |
+| `_poll_iface_switch(r, prev_version, row_id, current_provider, prev_cred_hash=None)` | `-> (新版本, 新凭证摘要, 是否切换)` | 批 64+66a：对账行情接口行（market_interface）——provider **或凭证摘要**变化即切换（66a 闭「只改凭证不 bump 版本漏检」缺口）。prev_version=None=首次读基线（版本与摘要同轮建立）；Valkey 读失败返回原值不判切换；读行失败**版本顺延**（固化新版本+旧摘要会漏掉本轮即轮换——盲审 A-P1）。switched 时 main 消费方 `os._exit(9)` 让 systemd 拉起重读行 |
 | `LATEST_TICK_PREFIX` | 重导出 | test_stock_detail 经 main 取用 |
 
 **switch.py——已删除（批 66a）**：M5 切换编排器（confirm/check/abort/diff 子命令、intent/active_instance/guarded Lua 协议）随 M5 退役整体删除（D26 §4.1——互备体系让位于实例化拓扑：一行一进程，切换=Web 拖拽行 → cfg:version 对账 exit 9 → systemd 重启读新行，`_poll_iface_switch` 承接；批189 目标态=接口级）。
@@ -85,7 +85,7 @@ EngineLoop(loop.py, step=5s) ──到期驱动──
 | `md-supervise` | 每步 | 会话监督（批 63 二收编网关插件内——XTP=L2 五段续航/重登/告警；EMQ=窗开沿重登腿）；交易日查询=md_session.is_trading_day 按日缓存（D2 下沉）；`in_session` 实参=`in_session(market)`（批 66c per-market） |
 | （内建 preflight） | 每步 | 喂狗 + 事件线程存活（R-BR12，死→exit 1） |
 
-## 心跳字段（`quant:hb:md-hub:{account_id}`（批 66b per-account，经 `_key`），TTL 90s，8 字段+ts）
+## 心跳字段（`iface:hb:md:{code}`，TTL `HEARTBEAT_TTL_S`=90s，判活 9 字段：enabled,working,subs,bars,sess_ticks,last_tick_ts,ts,pid,gen）
 
 | 字段 | 义 |
 |---|---|
@@ -97,7 +97,7 @@ EngineLoop(loop.py, step=5s) ──到期驱动──
 | `dropped_pg` | 落库缓冲溢出丢弃计数（bar_hub 落库退役后恒 0，字段保留=超集原则） |
 | `ts` | HeartbeatWriter 兜底时间戳（批 2 新增） |
 
-超集原则：旧字段名一字不改只增（消费方 `health_monitor/collector.py` SCAN `quant:hb:md-hub:*` 在场集+legacy 裸键收编 account=0）。
+字段为超集写入（消费方 `health_monitor/collector.py` SCAN `iface:hb:md:*` 在场集；`quant-hbcheck` 按上列 9 字段核齐）。
 
 ## 行为差异（批 2 迁移确证，知情接受——完整老/新映射表见 `docs/obsolete/任务归档/批2-runtime骨架与hub首迁.md`）
 
@@ -116,7 +116,7 @@ vnpy（EventEngine/MdApi，经网关插件）· Valkey · PG（system_config/liv
 
 ## 读写表
 
-system_config（读）· live_task（读）· hub_transient_subs（读 + DELETE 过期行）· trading_account（读，凭证/接口行；0116 前为 external_interface——批189 后改 market_interface）· ~~bar_hub（写，2026-09-23 迁移 0096 退役）~~ · ~~pools+pool_symbols（读，池源 2026-09-04 移除）~~ · ~~audit_log（写，switch.py 已随批 66a 删除）~~
+system_config（读）· live_task（读）· hub_transient_subs（读 + DELETE 过期行）· market_interface（读，凭证/接口行）· ~~bar_hub（写，2026-09-23 迁移 0096 退役）~~ · ~~pools+pool_symbols（读，池源 2026-09-04 移除）~~ · ~~audit_log（写，switch.py 已随批 66a 删除）~~
 
 ## 最近变更
 

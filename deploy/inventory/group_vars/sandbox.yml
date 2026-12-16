@@ -69,7 +69,7 @@ postverify_healthz_release: true     # 沙箱 healthz 桩回带 release_id（生
 # set_fact 模板必求值——缺定义=沙箱 release 全在 set_fact 中止〔快审 B-P1-1 补〕）
 deploy_hub_units: []
 deploy_hub_md_providers: [xtp, emt_emq, binance_perp, okx_perp]
-deploy_hub_hb_mode: file             # 生产: redis（quant:hb:md-hub，3b 首跑验证）
+deploy_hub_hb_mode: file             # 生产: redis（iface:hb:md:<code>，9 字段）
 deploy_hub_hb_file: "{{ deploy_root }}/shared/runtime/hub_hb.json"
 
 # ---- 版本收敛断言的被钉 release 探测通道（v3.3）----

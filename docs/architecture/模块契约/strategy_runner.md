@@ -88,7 +88,7 @@ _ts_gap_frozen(ts_key, max_ts, market) -> bool
 BarMsgState.classify(m) -> str   # gen/seq 序号分类（gen 分区内 seq 连续，R-BR6/R-DL2）：
                                  # stale_gen / gen_jump / dup_or_reorder / gap / ok
 _norm_ts(v) -> str               # ts 归一化（PG str() 与流 isoformat 断裂，S4）
-_hub_alive(r, account_id) -> bool  # 批 66b per-account：hub 心跳 quant:hb:md-hub:{account_id} 存在（TTL 内）；
+_hub_alive(r, md_code) -> bool     # hub 心跳 iface:hb:md:{md_code} 存在（TTL 内）；
                                  # 存储不可查 True（断流自然使 bar 过期）——修原裸键读=A股心跳恒真
                                  # 掩盖加密 hub 死亡（D26 零理由 #1 潜伏 bug）
 ```
@@ -138,7 +138,7 @@ systemd `quant-live-task@{tid}` / `quant-strategy@{sid}`；Web `POST /api/live-t
 ## 六、读写表（增量，全量见代码）
 - **写**：order_log（WAL 时序）· trade_log（EVENT_TRADE+对账补录，幂等 trade_ref）· account_snapshot（60s，断线不写假值）· position_snapshot/position_refresh（ST2 真相批，见接口契约）。~~bar_shadow~~（direct 影子期，批 6b 停写）~~live_task 退出回写~~（direct 专属，批 6b 随删，语义见 §二）
 - **读**：live_task（配置+停止条件）· bar_1min（暖机）· strategy_config / strategy_account（旧架构）
-- **Valkey**：`hub:bars:{account_id}:{symbol}`（worker 消费——批 66b per-account）· `quant:hb:task:{tid}`（心跳）· `quant:hb:md-hub:{account_id}`（`_hub_alive` 读）· `hub:worker:max_ts:{account_id}:{symbol}`（水位，批 66b per-account）· factor:recalc:triggered（读+清）
+- **Valkey**：`hub:bars:{account_id}:{symbol}`（worker 消费——批 66b per-account）· `quant:hb:task:{tid}`（心跳）· `iface:hb:md:{md_code}`（`_hub_alive` 读）· `hub:worker:max_ts:{account_id}:{symbol}`（水位，批 66b per-account）· factor:recalc:triggered（读+清）
 
 ## 七、不变量
 1. 下单唯一咽喉 `_gated_send`——绕过它下单=绕过全部安全门

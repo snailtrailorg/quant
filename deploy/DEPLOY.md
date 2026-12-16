@@ -23,7 +23,7 @@
 # ④ 发布后核对三证（翻链/心跳/版本收敛）
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
   'readlink -f /data/websites/snailtrail.cc/quant/server; sudo -n -u quant /usr/local/sbin/quant-hbcheck; sudo -n /usr/local/sbin/quant-pinned'
-# 预期：server→releases/<新id>；hub 心跳 8 字段；pinned={新id}
+# 预期：server→releases/<新id>；hub 心跳 9 字段全过；pinned={新id}
 
 # ⑤ 查服务日志（quant-journal wrapper 只读通道；deploy 身份）
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
@@ -60,7 +60,7 @@ sudo -u quant bash -c 'set -a && source /data/websites/snailtrail.cc/quant/share
 ```bash
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
   'readlink -f /data/websites/snailtrail.cc/quant/server; sudo -n -u quant /usr/local/sbin/quant-hbcheck; sudo -n /usr/local/sbin/quant-pinned'
-# 预期：server→releases/<新 id>；hub 心跳 8 字段；pinned= {新 id}（九单元收敛）
+# 预期：server→releases/<新 id>；hub 心跳 9 字段全过；pinned= {新 id}（九单元收敛）
 ```
 
 ## 布局与特权（三权分立）
