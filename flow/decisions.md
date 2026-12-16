@@ -837,3 +837,17 @@
 - **理由**：文件命名与实际消费者（staging/prod）错位，dev 从不读它；宽限只为兼容偶发漏识别，用户接受即时语义；三包经反向依赖证实零用途（decorator 无 Required-by / cachecontrol 零依赖 / exceptiongroup 仅 celery 的 py<3.11 marker）。
 - **影响**：deploy 链 4 处引用清理 + wrapper 新增 `prune`（六包硬编码），需 michael 重装位；SCA「可更新 PyPI 包」清零；D32/171s 不受影响。
 
+## 2026-12-16 · 批216 数据源配置读写全链按 code（用户裁定 A）
+
+- **裁定**（用户）：优先修待办「config_store 数据源路径仍按 id 查」——选 A「聚焦修 500 读写链」（不连旧 config-plane 退役）。
+- **方案审升级**：双盲审 P1 指出同一 0192 根因还断了 DataSource 运行时链（`get_data_source` SELECT id/ORDER BY id、`record_usage` INSERT 已删列 `interface_id`、`get_rate_limit` WHERE id+`json.loads(dict)`、熔断/路由键取 interface_id/id；dev 实证 usage 停写 11-18）→ 并入本批管理面+运行时原子闭合。
+- **边界**：旧 config-plane 通用 CRUD/旧 mgmt 路由仍属批189-M6b 收口另批；熔断键整数→code 旧键失配重建=安全侧。
+- **结果**：`1f3aafa`；全套 4000/58；release `202612161607-fe6e24b` 三证绿；prod rate-limits 200。
+
+## 2026-12-16 · 批217 心跳判活口径统一（用户裁定 A）
+
+- **裁定**（用户）：心跳判活统一按 TTL 存活口径（键存活=TTL 90s 窗），常量 `HEARTBEAT_TTL_S=90` 单源，写侧 3 处+风控页 running+探针 `_hub_hb` 同源；30–90s 窗由 running=False 改 True（working_orders 随 running 输出末次值=预期语义）。
+- **事实更新**：批188 起急停下发零判活，原待办「不能急停」不成立；风控页 `running` 由 `Risk.vue` 展示（Emergency 不读）。D12 §3 的 runner task-hb 过期 critical 告警实未实现 → 文档如实改现状并立小项待办。
+- **副本**：`deploy/wrappers/quant-hbcheck:197` 90s 阈值副本随下次装位同步（已登记待办）。
+- **结果**：`fe6e24b`；全套 4000/58；release `202612161607-fe6e24b` 三证绿。
+
