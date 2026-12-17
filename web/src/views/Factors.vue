@@ -6,23 +6,22 @@
         <IconBtn :icon="Plus" :title="t('factors.create')" @click="openCreate" />
       </div>
       <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-          <el-button link type="primary" @click="backToList">← {{ t('factors.backToList') }}</el-button>
-          <span style="font-weight: 600">{{ isEditing ? t('factors.editFactor') : t('factors.createFactor') }}</span>
-          <el-tag size="small">{{ typeLabel(form.ftype) }}</el-tag>
-          <el-tag v-if="editingRow?.read_only" type="info" size="small">{{ t('factors.readonly') }}</el-tag>
-          <span v-if="formDirty" style="color: var(--el-color-warning); font-size: var(--fs-foot)">{{ t('factors.unsaved') }}</span>
-        </div>
+        <span style="font-weight: 600">{{ t('factors.editFactor') }}</span>
         <div style="display: flex; align-items: center; gap: 8px">
           <template v-if="editingRow?.read_only">
-            <el-button type="primary" size="small" plain @click="onClone(editingRow)">{{ t('factors.clone') }}</el-button>
+            <IconBtn :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(editingRow)" />
+            <IconBtn :icon="Close" :title="t('common.cancel')" @click="backToList" />
           </template>
           <template v-else>
-            <el-button v-if="form.ftype !== 'dsl'" type="primary" size="small" @click="validateCode" :loading="validating">{{ t('factors.validate') }}</el-button>
-            <el-button type="success" size="small" @click="previewFactor" :loading="previewing">{{ t('factors.preview') }}</el-button>
-            <el-button type="primary" size="small" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
+            <el-tooltip :content="t('factors.validate')" placement="top" :disabled="form.ftype !== 'dsl'">
+              <span style="display: inline-flex">
+                <IconBtn :icon="DocumentChecked" :title="t('factors.validate')" @click="validateCode" :loading="validating" :disabled="form.ftype === 'dsl'" />
+              </span>
+            </el-tooltip>
+            <IconBtn :icon="TrendCharts" :title="t('factors.preview')" @click="previewFactor" :loading="previewing" />
+            <IconBtn :icon="Check" :title="t('factors.save')" @click="save" :loading="saving" />
+            <IconBtn :icon="Close" :title="t('common.cancel')" @click="backToList" />
           </template>
-          <el-button size="small" @click="backToList">{{ t('common.cancel') }}</el-button>
         </div>
       </div>
     </template>
@@ -147,7 +146,7 @@
               <el-descriptions-item :label="t('factors.pvMax')">{{ previewData.stats.max }}</el-descriptions-item>
               <el-descriptions-item :label="t('factors.pvLast')">{{ previewData.stats.last }}</el-descriptions-item>
             </el-descriptions>
-            <div ref="previewChart" style="height: 240px"></div>
+            <div ref="previewChart" style="height: 300px"></div>
           </template>
           <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding: var(--sp-3) 0">{{ t('factors.previewEmpty') }}</div>
         </div>
@@ -171,8 +170,9 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
+import { cssVar } from '../utils/cssVar'
 import { useI18n } from 'vue-i18n'
-import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
+import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled, DocumentChecked, TrendCharts, Check, Close, CopyDocument } from '@element-plus/icons-vue'
 import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode, apiErr } from '../api'
@@ -310,14 +310,41 @@ const renderPreviewChart = async (res) => {
   if (!previewChart.value) return
   const echarts = (await import('echarts')).default || (await import('echarts'))
   previewChartInst = echarts.init(previewChart.value)
-  const vals = res.values.filter(v => v.value !== null)
-  previewChartInst.setOption({
-    tooltip: { trigger: 'axis' },
-    xAxis: { type: 'category', data: vals.map(v => fmtTime.s(v.ts)) },
-    yAxis: { type: 'value', scale: true },
-    series: [{ type: 'line', data: vals.map(v => v.value), showSymbol: false }],
-    grid: { left: 50, right: 20, top: 20, bottom: 30 },
-  })
+  const vals = res.values || []
+  const bars = res.bars || []
+  const xData = vals.map(v => fmtTime.s(v.ts))
+  const factorData = vals.map(v => v.value)
+  const candles = bars.map(b => [b.open, b.close, b.low, b.high])
+  const hasKline = bars.length === vals.length && candles.length > 0 && candles.every(c => c.every(v => v != null))
+  const up = cssVar('--up')
+  const down = cssVar('--down')
+  const xAxis = { type: 'category', data: xData, boundaryGap: true }
+  if (hasKline) {
+    previewChartInst.setOption({
+      tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+      legend: { data: [t('factors.chartKline'), t('factors.chartFactor')], top: 0 },
+      grid: { left: 60, right: 60, top: 36, bottom: 36 },
+      xAxis,
+      yAxis: [
+        { type: 'value', scale: true, name: t('factors.chartPrice'), position: 'left' },
+        { type: 'value', scale: true, name: t('factors.chartFactor'), position: 'right', splitLine: { show: false } },
+      ],
+      series: [
+        { name: t('factors.chartKline'), type: 'candlestick', data: candles,
+          itemStyle: { color: up, color0: down, borderColor: up, borderColor0: down } },
+        { name: t('factors.chartFactor'), type: 'line', yAxisIndex: 1, data: factorData,
+          showSymbol: false, connectNulls: false, lineStyle: { width: 2 } },
+      ],
+    })
+  } else {
+    previewChartInst.setOption({
+      tooltip: { trigger: 'axis' },
+      xAxis,
+      yAxis: { type: 'value', scale: true },
+      series: [{ name: t('factors.chartFactor'), type: 'line', data: factorData, showSymbol: false }],
+      grid: { left: 50, right: 20, top: 20, bottom: 30 },
+    })
+  }
 }
 
 const previewFactor = async () => {

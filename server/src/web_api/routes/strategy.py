@@ -401,7 +401,18 @@ def preview_factor_api(body: dict = Body(...),
              "max": round(max(nums), 6) if nums else None,
              "mean": round(sum(nums) / len(nums), 6) if nums else None,
              "last": nums[-1] if nums else None}
-    return {"values": values, "stats": stats, "selected_freq": preview_drive_freq}
+
+    def _fnum(x):
+        try:
+            return float(x) if x is not None else None
+        except Exception:
+            return None
+
+    price_bars = [{"ts": str(b.get("ts")), "open": _fnum(b.get("open")),
+                   "high": _fnum(b.get("high")), "low": _fnum(b.get("low")),
+                   "close": _fnum(b.get("close")), "volume": _fnum(b.get("volume"))}
+                  for b in bars]
+    return {"values": values, "stats": stats, "selected_freq": preview_drive_freq, "bars": price_bars}
 
 
 @router.post("/api/factors/validate")
