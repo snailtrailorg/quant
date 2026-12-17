@@ -10,9 +10,10 @@
     <TableShell :data="strategies" storage-key="strategy-main">
       <el-table-column prop="name" :label="t('strategy.name')" show-overflow-tooltip />
       <el-table-column prop="type" :label="t('strategy.type')" />
-      <el-table-column prop="enabled" :label="t('strategy.status')">
+      <el-table-column prop="used_by" :label="t('strategy.usedBy')" min-width="100">
         <template #default="{ row }">
-          <el-tag :type="row.enabled ? 'success' : 'info'">{{ row.enabled ? t('strategy.statusRunning') : t('strategy.statusStopped') }}</el-tag>
+          <el-link v-if="usedByTasks(row).length" type="primary" @click="refsRow = row">{{ usedByTasks(row).length }} ↗</el-link>
+          <span v-else>0</span>
         </template>
       </el-table-column>
       <!-- P2-1（05 §5.6）：验证✓独立成列（证据链可点）+最近回测列；操作列发起回测/编辑/复制/删除。
@@ -44,6 +45,18 @@
         </template>
       </el-table-column>
     </TableShell>
+
+    <!-- 被引用实盘任务弹窗 -->
+    <el-dialog v-model="refsVisible" :title="t('strategy.refsTitle', { name: refsRow?.name || '' })" width="560px">
+      <TableShell v-if="refsRow" :data="usedByTasks(refsRow)" size="small" storage-key="strategy-refs">
+        <el-table-column prop="name" :label="t('common.name')" />
+        <el-table-column prop="symbol" :label="t('common.symbol')" />
+        <el-table-column prop="status" :label="t('common.status')">
+          <template #default="{ row }"><StatusTag :value="row.status" /></template>
+        </el-table-column>
+      </TableShell>
+      <div v-if="refsRow && !usedByTasks(refsRow).length" style="color: var(--text-secondary); text-align: center; padding: var(--sp-5)">—</div>
+    </el-dialog>
 
     <!-- 编辑弹窗 -->
     <el-dialog v-model="editVisible" :title="editForm.isNew ? t('strategy.createTitle') : t('strategy.editTitle')" width="720px" :close-on-click-modal="false">
@@ -210,7 +223,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, inject } from 'vue'
+import { ref, computed, onMounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { pickLocalized } from '../utils/localized'
 import { useRouter } from 'vue-router'
@@ -223,6 +236,7 @@ import api from '../api'
 import PythonEditor from '../components/PythonEditor.vue'
 import CodeEditor from '../components/CodeEditor.vue'
 import TableShell from '../components/TableShell.vue'
+import StatusTag from '../components/StatusTag.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Plus, VideoPlay, CopyDocument, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
@@ -230,6 +244,9 @@ const { t, locale } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
 const strategies = ref([])
 const availableFactors = ref([])
+const refsRow = ref(null)
+const refsVisible = computed({ get: () => !!refsRow.value, set: v => { if (!v) refsRow.value = null } })
+const usedByTasks = (row) => (liveTasksAll.value || []).filter(x => x.strategy_id === row?.id)
 const editVisible = ref(false)
 const editRow = ref(null)   // 批16：编辑弹窗 footer 删除条件渲染用
 const saving = ref(false)
