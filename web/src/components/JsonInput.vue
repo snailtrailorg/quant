@@ -2,7 +2,7 @@
   <!-- 批36b-β：JSON 参数输入统一组件（Factors 默认参数/Backtest per-symbol 两处收编）——
        textarea+失焦校验+行内错误（common.jsonInvalid 文案师终稿）；v-model 恒字符串兼容现有提交链 -->
   <div style="width: 100%">
-    <el-input :model-value="modelValue" type="textarea" :rows="rows" :placeholder="placeholder"
+    <el-input :model-value="modelValue" type="textarea" :rows="rows" :placeholder="placeholder" :disabled="disabled"
               @update:model-value="$emit('update:modelValue', $event)" @blur="validate" />
     <div v-if="err" class="json-err">{{ t('common.jsonInvalid') }}</div>
   </div>
@@ -15,6 +15,7 @@ const props = defineProps({
   modelValue: { type: String, default: '' },
   placeholder: { type: String, default: '' },
   rows: { type: Number, default: 4 },
+  disabled: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue', 'valid'])
 const { t } = useI18n()

@@ -7,7 +7,7 @@
 // editor+卸载 dispose（对话框反复开关不叠重复补全）。
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 
-const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' } })
+const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' }, readonly: { type: Boolean, default: false } })
 const emit = defineEmits(['update:modelValue'])
 const editorContainer = ref(null)
 let editor = null
@@ -102,12 +102,17 @@ onMounted(async () => {
     fontSize: 13,
     automaticLayout: true,
     placeholder: props.placeholder || undefined,
+    readOnly: props.readonly,
   })
   editor.onDidChangeModelContent(() => emit('update:modelValue', editor.getValue()))
 })
 
 watch(() => props.modelValue, v => {
   if (editor && v !== editor.getValue()) editor.setValue(v || '')
+})
+
+watch(() => props.readonly, v => {
+  if (editor) editor.updateOptions({ readOnly: v })
 })
 
 onUnmounted(() => {

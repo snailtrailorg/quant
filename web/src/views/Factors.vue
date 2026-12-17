@@ -1,51 +1,160 @@
 <template>
   <el-card>
     <template #header>
-      <div style="display: flex; justify-content: space-between; align-items: center">
+      <div v-if="!workspaceOpen" style="display: flex; justify-content: space-between; align-items: center">
         <span>{{ t('factors.title') }}</span>
         <IconBtn :icon="Plus" :title="t('factors.create')" @click="openCreate" />
       </div>
+      <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
+          <el-button link type="primary" @click="backToList">← {{ t('factors.backToList') }}</el-button>
+          <span style="font-weight: 600">{{ isEditing ? t('factors.editFactor') : t('factors.createFactor') }}</span>
+          <el-tag size="small">{{ typeLabel(form.ftype) }}</el-tag>
+          <el-tag v-if="editingRow?.read_only" type="info" size="small">{{ t('factors.readonly') }}</el-tag>
+          <span v-if="formDirty" style="color: var(--el-color-warning); font-size: var(--fs-foot)">{{ t('factors.unsaved') }}</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <template v-if="editingRow?.read_only">
+            <el-button type="primary" size="small" plain @click="onClone(editingRow)">{{ t('factors.clone') }}</el-button>
+          </template>
+          <template v-else>
+            <el-button v-if="form.ftype !== 'dsl'" type="primary" size="small" @click="validateCode" :loading="validating">{{ t('factors.validate') }}</el-button>
+            <el-button type="success" size="small" @click="previewFactor" :loading="previewing">{{ t('factors.preview') }}</el-button>
+            <el-button type="primary" size="small" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
+          </template>
+          <el-button size="small" @click="backToList">{{ t('common.cancel') }}</el-button>
+        </div>
+      </div>
     </template>
-    <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
-    <TableShell :data="factors" storage-key="factors-main">
-      <!-- 列宽用 min-width：EP 按各列最小宽比例自动分配剩余空间，宽屏铺满、窄屏收缩到下限后滚动。
-           下限依据：内容实测 + 三语言表头（英文最长），超长内容由 show-overflow-tooltip 兜底。 -->
-      <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
-        <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
-      </el-table-column>
-      <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
-      <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="115">
-        <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
-      </el-table-column>
-      <el-table-column prop="type" :label="t('common.type')" min-width="125">
-        <template #default="{ row }">
-          <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
-          <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
-        </template>
-      </el-table-column>
-      <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="75">
-        <template #default="{ row }">
-          <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
-          <span v-else>0</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
-      <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="130">
-        <template #default="{ row }">
-          <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
-          <span v-if="!row.params || !Object.keys(row.params).length"></span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="actions" :label="t('common.action')" min-width="70" fixed="right">
-        <template #default="{ row }">
-          <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
-        </template>
-      </el-table-column>
-    </TableShell>
 
-    <!-- 被引用策略列表弹窗(P2-7) -->
+    <template v-if="!workspaceOpen">
+      <TableShell :data="factors" storage-key="factors-main">
+        <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
+        </el-table-column>
+        <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="115">
+          <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
+        </el-table-column>
+        <el-table-column prop="type" :label="t('common.type')" min-width="125">
+          <template #default="{ row }">
+            <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
+            <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
+          </template>
+        </el-table-column>
+        <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="75">
+          <template #default="{ row }">
+            <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
+            <span v-else>0</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="130">
+          <template #default="{ row }">
+            <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
+            <span v-if="!row.params || !Object.keys(row.params).length"></span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="actions" :label="t('common.action')" min-width="90" fixed="right">
+          <template #default="{ row }">
+            <span style="display: inline-flex; align-items: center; gap: 4px">
+              <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
+              <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
+                <span style="display: inline-flex">
+                  <IconBtn size="small" :icon="Delete" type="danger" :title="deleteDisabledReason(row)" disabled />
+                </span>
+              </el-tooltip>
+              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+            </span>
+          </template>
+        </el-table-column>
+      </TableShell>
+    </template>
+
+    <div v-else class="factor-workspace">
+      <div class="ws-panel">
+        <div class="ws-section-title">{{ t('factors.baseConfig') }}</div>
+        <el-form :model="form" label-position="top" :disabled="!!editingRow?.read_only">
+          <el-form-item :label="t('factors.factorType')">
+            <el-radio-group v-model="form.ftype" :disabled="isEditing || !!editingRow?.read_only">
+              <el-radio value="bar_factor">{{ t('factors.typeBarFactor') }}</el-radio>
+              <el-radio value="dsl">{{ t('factors.typeDsl') }}</el-radio>
+              <el-radio value="tick_factor">{{ t('factors.typeTickFactor') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="t('factors.factorName')">
+            <el-input v-model="form.name" :disabled="isEditing || !!editingRow?.read_only" />
+          </el-form-item>
+          <el-form-item :label="t('factors.displayName')">
+            <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
+            <span style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('factors.displayNameHint') }}</span>
+          </el-form-item>
+          <el-form-item :label="t('factors.adaptCategory')">
+            <el-select v-model="form.category" style="width: 100%">
+              <el-option :label="t('factors.catTrend')" value="trend" />
+              <el-option :label="t('factors.catMeanrev')" value="meanrev" />
+              <el-option :label="t('factors.catConvertible')" value="convertible" />
+              <el-option :label="t('factors.catCrypto')" value="crypto" />
+              <el-option :label="t('factors.catCustom')" value="custom" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('common.description')">
+            <el-input v-model="form.description" />
+          </el-form-item>
+          <el-form-item :label="t('factors.defaultParams')">
+            <JsonInput v-model="form.paramsStr" :rows="2" :placeholder="t('factors.phParams')" :disabled="!!editingRow?.read_only" />
+          </el-form-item>
+        </el-form>
+
+        <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('factors.pvParams') }}</div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
+          <el-input v-model="preview.symbol" style="width: 150px" placeholder="600000.XSHG" :disabled="!!editingRow?.read_only" />
+          <el-select v-model="preview.freq" style="width: 90px" :disabled="!!editingRow?.read_only">
+            <el-option v-for="f in ['1D','1min','5min']" :key="f" :value="f" :label="f" />
+          </el-select>
+          <el-input-number v-model="preview.bars" :min="20" :max="500" :step="20" :disabled="!!editingRow?.read_only" />
+        </div>
+      </div>
+
+      <div class="ws-panel">
+        <div class="ws-section-title">{{ form.ftype === 'dsl' ? t('factors.exprLabel') : t('factors.pythonCode') }}</div>
+        <template v-if="form.ftype === 'dsl'">
+          <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :readonly="!!editingRow?.read_only" />
+          <div style="margin-top: var(--sp-15); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
+          <div style="margin-top: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslPreviewHint') }}</div>
+        </template>
+        <template v-else>
+          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>
+          <PythonEditor v-model="form.code" :height="420" :readonly="!!editingRow?.read_only" />
+          <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
+            <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
+              <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}
+            </span>
+            <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px">
+              <el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}
+            </span>
+          </div>
+        </template>
+
+        <div class="ws-preview">
+          <div class="ws-section-title">{{ t('factors.previewTitle') }}</div>
+          <div v-if="previewError" style="color: var(--el-color-danger); font-size: var(--fs-foot)">{{ previewError }}</div>
+          <template v-else-if="previewData">
+            <el-descriptions :column="5" border size="small" style="margin-bottom: var(--sp-4)">
+              <el-descriptions-item :label="t('factors.pvCount')">{{ previewData.stats.count }}</el-descriptions-item>
+              <el-descriptions-item :label="t('factors.pvErrors')">{{ previewData.stats.errors }}</el-descriptions-item>
+              <el-descriptions-item :label="t('factors.pvMin')">{{ previewData.stats.min }}</el-descriptions-item>
+              <el-descriptions-item :label="t('factors.pvMax')">{{ previewData.stats.max }}</el-descriptions-item>
+              <el-descriptions-item :label="t('factors.pvLast')">{{ previewData.stats.last }}</el-descriptions-item>
+            </el-descriptions>
+            <div ref="previewChart" style="height: 240px"></div>
+          </template>
+          <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding: var(--sp-3) 0">{{ t('factors.previewEmpty') }}</div>
+        </div>
+      </div>
+    </div>
+
     <el-dialog v-model="refsDlg" :title="t('factors.refsTitle', { name: refsFactor })" width="560px">
-      <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
       <TableShell :data="refsList" size="small" storage-key="factors-refs">
         <el-table-column prop="name" :label="t('common.name')" />
         <el-table-column prop="weight" :label="t('factors.weightInStrategy')" width="80">
@@ -56,129 +165,26 @@
       </TableShell>
       <div v-if="!refsList.length" style="color: var(--text-secondary); text-align: center; padding: var(--sp-5)">—</div>
     </el-dialog>
-
-    <!-- 编辑弹窗 -->
-    <el-dialog v-model="dialogVisible" :title="isEditing ? t('factors.editFactor') : t('factors.createFactor')" width="720px" :close-on-click-modal="false">
-      <el-form :model="form" label-width="100px" v-loading="saving">
-        <el-form-item :label="t('factors.factorType')">
-          <el-radio-group v-model="form.ftype" :disabled="isEditing">
-            <el-radio value="bar_factor">{{ t('factors.typeBarFactor') }}</el-radio>
-            <el-radio value="dsl">{{ t('factors.typeDsl') }}</el-radio>
-            <el-radio value="tick_factor">{{ t('factors.typeTickFactor') }}</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item :label="t('factors.factorName')">
-          <el-input v-model="form.name" :disabled="isEditing" />
-        </el-form-item>
-        <el-form-item :label="t('factors.displayName')">
-          <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
-          <span style="color:var(--text-secondary);font-size:var(--fs-foot)">{{ t('factors.displayNameHint') }}</span>
-        </el-form-item>
-        <el-form-item :label="t('factors.adaptCategory')">
-          <el-select v-model="form.category" style="width: 100%">
-            <el-option :label="t('factors.catTrend')" value="trend" />
-            <el-option :label="t('factors.catMeanrev')" value="meanrev" />
-            <el-option :label="t('factors.catConvertible')" value="convertible" />
-            <el-option :label="t('factors.catCrypto')" value="crypto" />
-            <el-option :label="t('factors.catCustom')" value="custom" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('common.description')">
-          <el-input v-model="form.description" />
-        </el-form-item>
-        <el-form-item :label="t('factors.defaultParams')">
-          <JsonInput v-model="form.paramsStr" :rows="2" :placeholder="t('factors.phParams')" />   <!-- 批36b-β：JSON 校验组件（dsl 禁用态由提交侧守卫） -->
-        </el-form-item>
-        <el-form-item :label="t('factors.pvParams')">
-          <el-input v-model="preview.symbol" style="width: 150px" placeholder="600000.XSHG" />
-          <el-select v-model="preview.freq" style="width: 80px; margin-left: var(--sp-15)">
-            <el-option v-for="f in ['1D','1min','5min']" :key="f" :value="f" :label="f" />
-          </el-select>
-          <el-input-number v-model="preview.bars" :min="20" :max="500" :step="20" style="margin-left: var(--sp-15)" />
-        </el-form-item>
-        <el-form-item v-if="form.ftype === 'dsl'" :label="t('factors.exprLabel')">
-          <div style="width: 100%">
-            <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" />
-            <div style="margin-top: var(--sp-15); font-size: var(--fs-foot); color: var(--el-text-color-secondary)">
-              {{ t('factors.dslHint') }}
-            </div>
-            <div style="margin-top: var(--sp-2); display: flex; gap: 8px; align-items: center">
-              <el-button type="success" size="small" @click="previewFactor" :loading="previewing">{{ t('factors.preview') }}</el-button>
-              <span style="font-size: var(--fs-foot); color: var(--el-text-color-secondary)">{{ t('factors.dslPreviewHint') }}</span>
-            </div>
-          </div>
-        </el-form-item>
-        <el-form-item v-else :label="t('factors.pythonCode')">
-          <div style="width: 100%">
-            <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--el-text-color-secondary)">
-              {{ t('factors.codeHint') }}
-            </div>
-            <PythonEditor v-model="form.code" :height="300" />
-            <div style="margin-top: var(--sp-2); display: flex; gap: 8px; align-items: center">
-              <el-button type="primary" @click="validateCode" :loading="validating">{{ t('factors.validate') }}</el-button>
-              <el-button type="success" @click="previewFactor" :loading="previewing">{{ t('factors.preview') }}</el-button>
-              <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px"><el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}</span>
-              <span v-else-if="codeValid === false" style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px"><el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}</span>
-            </div>
-          </div>
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <!-- 批16 操作收编：试算/删除自行内移入（编辑态才显示） -->
-        <div v-if="isEditing" style="display: flex; justify-content: space-between; width: 100%">
-          <div>
-            <el-button v-if="form.code && !editingRow?.read_only" size="small" @click="previewFactorFor(editingRow)">{{ t('factors.preview') }}</el-button>
-            <el-button v-if="editingRow?.read_only" size="small" type="primary" plain @click="onClone(editingRow)">{{ t('factors.clone') }}</el-button>
-            <el-button v-else-if="editingRow?.is_custom" size="small" type="danger" plain @click="onDelete(form.name)">{{ t('common.delete') }}</el-button>
-          </div>
-          <div>
-            <el-button @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
-            <el-button v-if="!editingRow?.read_only" type="primary" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
-          </div>
-        </div>
-        <template v-else>
-          <el-button type="primary" @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
-          <el-button type="primary" @click="save" :loading="saving">{{ t('factors.save') }}</el-button>
-        </template>
-      </template>
-    </el-dialog>
-
-    <!-- 链条打磨#5：试算结果抽屉 -->
-    <el-drawer v-model="previewVisible" :title="t('factors.previewTitle')" size="50%">
-      <div v-if="previewError" style="color: var(--el-color-danger)">{{ previewError }}</div>
-      <template v-else-if="previewData">
-        <el-descriptions :column="5" border size="small" style="margin-bottom: var(--sp-4)">
-          <el-descriptions-item :label="t('factors.pvCount')">{{ previewData.stats.count }}</el-descriptions-item>
-          <el-descriptions-item :label="t('factors.pvErrors')">{{ previewData.stats.errors }}</el-descriptions-item>
-          <el-descriptions-item :label="t('factors.pvMin')">{{ previewData.stats.min }}</el-descriptions-item>
-          <el-descriptions-item :label="t('factors.pvMax')">{{ previewData.stats.max }}</el-descriptions-item>
-          <el-descriptions-item :label="t('factors.pvLast')">{{ previewData.stats.last }}</el-descriptions-item>
-        </el-descriptions>
-        <div ref="previewChart" style="height: 300px"></div>
-      </template>
-    </el-drawer>
   </el-card>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { useI18n } from 'vue-i18n'
-import { Lock } from '@element-plus/icons-vue'
+import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode , apiErr } from '../api'
+import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode, apiErr } from '../api'
 import JsonInput from '../components/JsonInput.vue'
 import api from '../api'
 import PythonEditor from '../components/PythonEditor.vue'
 import DslEditor from '../components/DslEditor.vue'
 import TableShell from '../components/TableShell.vue'
 import IconBtn from '../components/IconBtn.vue'
-import { Plus, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
 const { t, locale } = useI18n()
 
-// 批213：固定词表显式映射（复用现有 cat* 词条；未收录回退原值）
 const DOMAIN_LABEL_KEY = {
   trend: 'catTrend', meanrev: 'catMeanrev', volatility: 'catVolatility',
   volume: 'catVolume', microstructure: 'catMicrostructure',
@@ -188,9 +194,9 @@ const domainLabel = v => DOMAIN_LABEL_KEY[v] ? t('factors.' + DOMAIN_LABEL_KEY[v
 const TYPE_LABEL_KEY = { bar_factor: 'typeBarFactor', tick_factor: 'typeTickFactor', dsl: 'typeDsl' }
 const typeLabel = v => TYPE_LABEL_KEY[v] ? t('factors.' + TYPE_LABEL_KEY[v]) : v
 const factors = ref([])
-const dialogVisible = ref(false)
+const workspaceOpen = ref(false)
 const isEditing = ref(false)
-const editingRow = ref(null)   // 批16：编辑弹窗 footer 试算/删除条件渲染用
+const editingRow = ref(null)
 const saving = ref(false)
 const validating = ref(false)
 const codeValid = ref(null)
@@ -210,10 +216,34 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
 `
 
 const form = ref({
-  name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, displayName: '',
+  name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}',
+  displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
 })
 
-const hasCustom = computed(() => factors.value.some(f => f.is_custom))
+const snapshotOf = () => JSON.stringify({
+  name: form.value.name, category: form.value.category, description: form.value.description,
+  code: form.value.code, paramsStr: form.value.paramsStr, ftype: form.value.ftype,
+  displayName: form.value.displayName,
+})
+const initialSnapshot = ref('')
+const markClean = () => { initialSnapshot.value = snapshotOf() }
+const formDirty = computed(() => workspaceOpen.value && snapshotOf() !== initialSnapshot.value)
+
+const preview = ref({ symbol: '600000.XSHG', freq: '1D', bars: 60 })
+const previewing = ref(false)
+const previewData = ref(null)
+const previewError = ref('')
+const previewChart = ref(null)
+let previewChartInst = null
+
+const disposePreviewChart = () => {
+  if (previewChartInst) { previewChartInst.dispose(); previewChartInst = null }
+}
+const resetPreview = () => {
+  disposePreviewChart()
+  previewData.value = null
+  previewError.value = ''
+}
 
 const load = async () => {
   try {
@@ -225,10 +255,15 @@ const load = async () => {
 const openCreate = () => {
   isEditing.value = false
   editingRow.value = null
-  form.value = { name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}', needsHistory: 0, ftype: 'bar_factor', displayName: '' }
+  form.value = {
+    name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}',
+    displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
+  }
   codeValid.value = null
   codeError.value = ''
-  dialogVisible.value = true
+  resetPreview()
+  workspaceOpen.value = true
+  markClean()
 }
 
 const openEdit = (row) => {
@@ -240,57 +275,72 @@ const openEdit = (row) => {
     description: row.description || '',
     code: row.code || '',
     paramsStr: JSON.stringify(row.params || {}, null, 2),
-    ftype: row.type || 'bar_factor',   // 保留 tick_factor/bar_factor，不硬编码 python
+    ftype: row.type || 'bar_factor',
     displayName: (row.name && row.name[locale.value]) || '',
-    displayNameLocale: locale.value,   // 冻结打开弹窗时的语言——切界面语言后不串写
-    nameVal: row.name || {},   // 保留其他语言键，提交时合并
+    displayNameLocale: locale.value,
+    nameVal: row.name || {},
   }
   codeValid.value = null
   codeError.value = ''
-  dialogVisible.value = true
+  resetPreview()
+  workspaceOpen.value = true
+  markClean()
 }
 
-const previewing = ref(false)
-const previewVisible = ref(false)
-const previewData = ref(null)
-const strategies = ref([])
-const loadStrategies = async () => { try { strategies.value = (await api.get('/strategy')) || [] } catch {} }
-onMounted(loadStrategies)
-// P2-7（05 §5.5 要点 1）：试算三参数放开——不同标的/频率的行为差异正是研究内容
-const preview = ref({ symbol: '600000.XSHG', freq: '1D', bars: 60 })
-const previewError = ref('')
-const previewChart = ref(null)
+const finishWorkspace = () => {
+  workspaceOpen.value = false
+  editingRow.value = null
+  isEditing.value = false
+  codeValid.value = null
+  codeError.value = ''
+  resetPreview()
+}
+const backToList = async () => {
+  if (formDirty.value) {
+    try {
+      await ElMessageBox.confirm(t('factors.unsavedConfirm'), t('common.confirm'), { type: 'warning' })
+    } catch { return }
+  }
+  finishWorkspace()
+}
+
+const renderPreviewChart = async (res) => {
+  await nextTick()
+  disposePreviewChart()
+  if (!previewChart.value) return
+  const echarts = (await import('echarts')).default || (await import('echarts'))
+  previewChartInst = echarts.init(previewChart.value)
+  const vals = res.values.filter(v => v.value !== null)
+  previewChartInst.setOption({
+    tooltip: { trigger: 'axis' },
+    xAxis: { type: 'category', data: vals.map(v => fmtTime.s(v.ts)) },
+    yAxis: { type: 'value', scale: true },
+    series: [{ type: 'line', data: vals.map(v => v.value), showSymbol: false }],
+    grid: { left: 50, right: 20, top: 20, bottom: 30 },
+  })
+}
+
 const previewFactor = async () => {
   previewing.value = true
   try {
     const res = await api.post('/factors/preview', {
-      code: form.value.code, symbol: preview.symbol, freq: preview.freq, bars: preview.bars,
+      code: form.value.code, symbol: preview.value.symbol, freq: preview.value.freq, bars: preview.value.bars,
       type: form.value.ftype,
       params: (() => { try { return JSON.parse(form.value.paramsStr || '{}') } catch { return {} } })(),
     })
     if (res.error) {
+      disposePreviewChart()
       previewError.value = res.error
       previewData.value = null
     } else {
       previewError.value = ''
       previewData.value = res
-      previewVisible.value = true
-      await nextTick()
-      const echarts = (await import('echarts')).default || (await import('echarts'))
-      const chart = echarts.init(previewChart.value)
-      const vals = res.values.filter(v => v.value !== null)
-      chart.setOption({
-        tooltip: { trigger: 'axis' },
-        xAxis: { type: 'category', data: vals.map(v => fmtTime.s(v.ts)) },
-        yAxis: { type: 'value', scale: true },
-        series: [{ type: 'line', data: vals.map(v => v.value), showSymbol: false }],
-        grid: { left: 50, right: 20, top: 20, bottom: 30 },
-      })
+      await renderPreviewChart(res)
     }
   } catch (e) {
+    disposePreviewChart()
     previewError.value = apiErr(e, String(e))
     previewData.value = null
-    previewVisible.value = true
   } finally { previewing.value = false }
 }
 
@@ -316,13 +366,13 @@ const validateCode = async () => {
 }
 
 const save = async () => {
+  if (editingRow.value?.read_only) return
   if (!form.value.name) { ElMessage.warning(t('factors.nameRequired')); return }
   saving.value = true
   try {
     let params = {}
     try { params = JSON.parse(form.value.paramsStr || '{}') }
     catch { ElMessage.error(t('factors.paramsInvalid')); saving.value = false; return }
-    // 批212：只覆盖当前语言键，保留其他语言；空串=删除该键
     const dn = { ...(form.value.nameVal || {}) }
     const _dl = form.value.displayNameLocale || locale.value
     if (form.value.displayName && form.value.displayName.trim()) dn[_dl] = form.value.displayName.trim()
@@ -343,23 +393,31 @@ const save = async () => {
       await createFactor(data)
       ElMessage.success(t('common.createSuccess'))
     }
-    dialogVisible.value = false
+    finishWorkspace()
     await load()
+    await loadUsages()
   } catch (e) { ElMessage.error(t('common.saveFailed') + ': ' + apiErr(e)) }
   finally { saving.value = false }
 }
 
-const onDelete = async (name) => {
+const deleteDisabledReason = (row) => {
+  if (row.read_only) return t('factors.deletePresetHint')
+  const n = usedByCount(row.identifier)
+  if (n > 0) return t('factors.deleteRefHint', { n })
+  return ''
+}
+
+const onDelete = async (row) => {
+  if (deleteDisabledReason(row)) return
   try {
-    // wd-20 §2.6：confirm 带被引用数（数据已有——usedByCount）
-    const n = usedByCount(name)
-    const msg = n ? t('factors.confirmDeleteRef', { name, n }) : t('factors.confirmDelete', { name })
-    await ElMessageBox.confirm(msg, t('common.confirm'), { type: n ? 'warning' : undefined })
-    await deleteFactor(name)
+    await ElMessageBox.confirm(t('factors.confirmDelete', { name: row.identifier }), t('common.confirm'), { type: 'warning' })
+  } catch { return }
+  try {
+    await deleteFactor(row.identifier)
     ElMessage.success(t('common.deleteSuccess'))
-    dialogVisible.value = false   // 盲审A-P2-1：删完关编辑弹窗（防对已删对象再保存）
     await load()
-  } catch { /* 取消 */ }
+    await loadUsages()
+  } catch (e) { ElMessage.error(t('common.deleteFailed') + ': ' + apiErr(e)) }
 }
 
 const onClone = async (row) => {
@@ -369,49 +427,65 @@ const onClone = async (row) => {
     })
     await cloneFactor(row.identifier, { identifier: value })
     ElMessage.success(t('common.createSuccess'))
-    dialogVisible.value = false
+    finishWorkspace()
     await load()
+    await loadUsages()
   } catch (e) { if (e !== 'cancel' && e?.message) ElMessage.error(t('common.saveFailed') + ': ' + apiErr(e)) }
 }
 
 const strategyUsages = ref([])
 const usedByCount = (fname) => strategyUsages.value.filter(names => names.includes(fname)).length
+const parseFactors = (st) => {
+  try { return typeof st?.factors === 'string' ? JSON.parse(st.factors) : (st?.factors || []) } catch { return [] }
+}
 const loadUsages = async () => {
   try {
     const sts = await api.get('/strategy')
-    strategyUsages.value = (sts || []).map(s => {
-      try { return ((typeof s.factors === 'string' ? JSON.parse(s.factors) : s.factors) || []).map(f => f.name) }
-      catch { return [] }
-    })
+    strategyUsages.value = (sts || []).map(s => parseFactors(s).map(f => f.name))
   } catch { strategyUsages.value = [] }
 }
-onMounted(() => { load(); loadUsages() })
+const strategies = ref([])
+const loadStrategies = async () => { try { strategies.value = (await api.get('/strategy')) || [] } catch { strategies.value = [] } }
+onMounted(() => { load(); loadUsages(); loadStrategies() })
+onBeforeUnmount(() => disposePreviewChart())
 
-// P2-7(05 §5.5):被引用可点(弹策略列表+各策略权重)+操作列预设因子试算
 const refsDlg = ref(false)
 const refsList = ref([])
 const refsFactor = ref('')
 const showRefs = (fname) => {
   refsFactor.value = fname
-  refsList.value = (strategies.value || []).filter(st =>
-    (st.factors || []).some(f => f.name === fname))
+  refsList.value = (strategies.value || [])
+    .map(st => ({ ...st, factors: parseFactors(st) }))
+    .filter(st => st.factors.some(f => f.name === fname))
   refsDlg.value = true
 }
-const previewFactorFor = async (row) => {
-  try {
-    const res = await api.post('/factors/preview', {
-      // W1(盲审 B-P1-2):registry entry 现带 code/type(python 自定义/dsl 通吃;
-      // 预置因子无 code 不给试算入口)
-      code: row.code || '', type: row.code ? (row.type || 'python') : undefined,
-      symbol: preview.value.symbol, freq: preview.value.freq, bars: preview.value.bars,
-      params: row.params || {},
-    })
-    if (res.error) { ElMessage.error(res.error); return }
-    previewData.value = res; previewVisible.value = true
-  } catch (e) { ElMessage.error(String(e)) }
-}
-import { ElMessage as _EM } from 'element-plus'
-
-// P2-7(05 §5.5):被引用可点(弹策略列表+各策略权重)+操作列预设因子试算
-
 </script>
+
+<style scoped>
+.factor-workspace {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+.ws-panel {
+  border: 1px solid var(--border-weak);
+  border-radius: 6px;
+  padding: var(--sp-4);
+  min-width: 0;
+}
+.ws-section-title {
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: var(--sp-3);
+}
+.ws-preview {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border-weak);
+}
+@media (max-width: 1024px) {
+  .factor-workspace { grid-template-columns: 1fr; }
+}
+</style>
