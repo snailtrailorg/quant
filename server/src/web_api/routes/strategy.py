@@ -418,10 +418,17 @@ def preview_factor_api(body: dict = Body(...),
 @router.post("/api/factors/validate")
 def validate_factor_code_api(code: dict = Body(...),
                               payload: dict = Depends(require_perm("strategy_control"))):
-    """校验因子 Python 代码。"""
-    from src.strategy_framework.factor import _check_ast_blacklist, _make_factor_class
+    """校验因子代码：Python bar/tick 走 AST+编译；DSL 走表达式白名单静态校验。"""
+    from src.strategy_framework.factor import _check_ast_blacklist, _make_factor_class, validate_dsl_expr
     code_str = code.get("code", "")
-    name = code.get("name", "test")
+    name = code.get("name") or code.get("identifier") or "test"
+    ftype = code.get("type") or "bar_factor"
+    if ftype == "dsl":
+        try:
+            max_n = validate_dsl_expr(code_str)
+            return {"valid": True, "window": max_n}
+        except Exception as e:
+            return {"valid": False, "error": str(e)}
     # AST 校验
     forbidden = _check_ast_blacklist(code_str)
     if forbidden:

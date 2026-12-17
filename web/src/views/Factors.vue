@@ -10,17 +10,13 @@
         <div style="display: flex; align-items: center; gap: 8px">
           <template v-if="editingRow?.read_only">
             <IconBtn :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(editingRow)" />
-            <IconBtn :icon="Close" :title="t('common.cancel')" @click="backToList" />
+            <IconBtn :icon="Back" :title="t('factors.backToList')" @click="backToList" />
           </template>
           <template v-else>
-            <el-tooltip :content="t('factors.validate')" placement="top" :disabled="form.ftype !== 'dsl'">
-              <span style="display: inline-flex">
-                <IconBtn :icon="DocumentChecked" :title="t('factors.validate')" @click="validateCode" :loading="validating" :disabled="form.ftype === 'dsl'" />
-              </span>
-            </el-tooltip>
+            <IconBtn :icon="Finished" :title="t('factors.validate')" @click="validateCode" :loading="validating" />
             <IconBtn :icon="TrendCharts" :title="t('factors.preview')" @click="previewFactor" :loading="previewing" />
-            <IconBtn :icon="Check" :title="t('factors.save')" @click="save" :loading="saving" />
-            <IconBtn :icon="Close" :title="t('common.cancel')" @click="backToList" />
+            <IconBtn :icon="Download" :title="t('factors.save')" @click="save" :loading="saving" />
+            <IconBtn :icon="Back" :title="t('factors.backToList')" @click="backToList" />
           </template>
         </div>
       </div>
@@ -125,15 +121,15 @@
         <template v-else>
           <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>
           <PythonEditor v-model="form.code" :height="210" :readonly="!!editingRow?.read_only" />
-          <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
-            <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
-              <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}
-            </span>
-            <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px">
-              <el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}
-            </span>
-          </div>
         </template>
+        <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
+          <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
+            <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}
+          </span>
+          <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px">
+            <el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}
+          </span>
+        </div>
 
         <div class="ws-preview">
           <div class="ws-section-title">{{ t('factors.previewTitle') }}</div>
@@ -172,7 +168,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { cssVar } from '../utils/cssVar'
 import { useI18n } from 'vue-i18n'
-import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled, DocumentChecked, TrendCharts, Check, Close, CopyDocument } from '@element-plus/icons-vue'
+import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled, Finished, TrendCharts, Download, Back, CopyDocument } from '@element-plus/icons-vue'
 import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode, apiErr } from '../api'
@@ -392,7 +388,7 @@ const validateCode = async () => {
   codeValid.value = null
   codeError.value = ''
   try {
-    const res = await validateFactorCode(form.value.code, form.value.name || 'test')
+    const res = await validateFactorCode(form.value.code, form.value.name || 'test', form.value.ftype)
     if (res.valid) {
       codeValid.value = true
       ElMessage.success(t('factors.codeValid'))
