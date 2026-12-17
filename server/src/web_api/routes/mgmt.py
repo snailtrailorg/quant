@@ -166,6 +166,11 @@ def terminate_task_api(task_id: str,
                        payload: dict = Depends(require_perm("trade"))):
     from src.task_manager import log_task, terminate_task
     terminate_task(task_id)
+    try:
+        from src.data_platform.backtest_store import cancel_backtest_run_by_task
+        cancel_backtest_run_by_task(task_id)
+    except Exception:
+        logger.warning("回测 run 终止收口失败（task_id=%s）", task_id, exc_info=True)
     log_task(task_id, "WARN", f"用户 {payload['username']} 终止任务")
     audit_log(payload["username"], "task_terminate", task_id)
     return {"ok": True}

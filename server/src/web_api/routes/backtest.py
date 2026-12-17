@@ -162,6 +162,11 @@ def delete_backtest(run_id: int, payload: dict = Depends(require_perm("strategy_
     造数脚本（seed-backtest/verify-gate）收尾清理测试 run，避免污染回测列表/成绩单。
     幂等：run 不存在返回 ok。盲审 P2：状态守卫（非终态 409 防 FK 违例）+ 审计。
     """
+    try:
+        from src.data_platform.backtest_store import reconcile_stale_backtest_runs
+        reconcile_stale_backtest_runs(run_id)
+    except Exception:
+        logger.warning("回测 run 状态对账失败（delete run=%s）", run_id, exc_info=True)
     with get_conn() as conn:
         cur = conn.execute("SELECT status FROM backtest_runs WHERE id=%s", (run_id,))
         row = cur.fetchone()
@@ -290,6 +295,11 @@ def _safe_json(v, fallback):
 
 @router.get("/api/backtest")
 def list_backtest_api(payload: dict = Depends(require_perm("read"))):
+    try:
+        from src.data_platform.backtest_store import reconcile_stale_backtest_runs
+        reconcile_stale_backtest_runs()
+    except Exception:
+        logger.warning("回测 run 状态对账失败（list）", exc_info=True)
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT b.id, b.strategy_config_id, b.symbols, b.mode, b.status, b.created_at, b.finished_at, b.summary_metrics, "
@@ -306,6 +316,11 @@ def list_backtest_api(payload: dict = Depends(require_perm("read"))):
 @router.get("/api/backtest/{run_id}")
 def get_backtest_api(run_id: int,
                      payload: dict = Depends(require_perm("read"))):
+    try:
+        from src.data_platform.backtest_store import reconcile_stale_backtest_runs
+        reconcile_stale_backtest_runs(run_id)
+    except Exception:
+        logger.warning("回测 run 状态对账失败（detail run=%s）", run_id, exc_info=True)
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, strategy_config_id, symbols, params, mode, status, summary_metrics, created_at, finished_at, task_id "
