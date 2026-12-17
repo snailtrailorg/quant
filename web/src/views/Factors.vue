@@ -266,7 +266,7 @@ const previewFactor = async () => {
     const res = await api.post('/factors/preview', {
       code: form.value.code, symbol: preview.symbol, freq: preview.freq, bars: preview.bars,
       type: form.value.ftype,
-      params: (() => { try { return JSON.parse(form.value.params || '{}') } catch { return {} } })(),
+      params: (() => { try { return JSON.parse(form.value.paramsStr || '{}') } catch { return {} } })(),
     })
     if (res.error) {
       previewError.value = res.error

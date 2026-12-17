@@ -22,7 +22,7 @@
       <TableShell :data="filteredRuns" :loading="loading" @row-click="goDetail" storage-key="backtest-list">
         <el-table-column prop="id" label="ID" min-width="80" />
         <el-table-column prop="strategy_id" :label="t('backtest.strategy')" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ strategyName(row.strategy_id) }}</template>
+          <template #default="{ row }">{{ strategyName(row.strategy_config_id) }}</template>
         </el-table-column>
         <!-- P2-4：指标摘要——列表行直接给成绩，不用点进 Run 页 -->
         <el-table-column v-if="colOn('ret')" prop="ret" :label="t('backtest.retCol')" min-width="90" class-name="num">
@@ -227,7 +227,7 @@ const deleteRun = async (row) => {
   if (!row) return
   try {
     // 盲审A-P2-2：裸 "#id" 确认不知删什么——换文案师全文案（对象+后果+不可恢复）
-    await ElMessageBox.confirm(t('backtest.confirmDelete', { id: row.id, name: strategyName(row.strategy_id) }),
+    await ElMessageBox.confirm(t('backtest.confirmDelete', { id: row.id, name: strategyName(row.strategy_config_id) }),
                                t('common.confirm'), { type: 'warning' })
     await api.delete(`/backtest/${row.id}`)
     ElMessage.success(t('common.deleteSuccess'))
