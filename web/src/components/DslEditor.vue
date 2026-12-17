@@ -1,5 +1,5 @@
 <template>
-  <div ref="editorContainer" style="width: 100%; height: 120px; border: 1px solid var(--el-border-color); border-radius: 4px"></div>
+  <div ref="editorContainer" :style="{ width: '100%', height: height + 'px' }" style="border: 1px solid var(--el-border-color); border-radius: 4px"></div>
 </template>
 <script setup>
 // W6（#2a）：DSL 表达式 Monaco 编辑器——补全/签名/高亮。
@@ -7,7 +7,7 @@
 // editor+卸载 dispose（对话框反复开关不叠重复补全）。
 import { ref, onMounted, onUnmounted, watch } from 'vue'
 
-const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' }, readonly: { type: Boolean, default: false } })
+const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' }, readonly: { type: Boolean, default: false }, height: { type: Number, default: 120 } })
 const emit = defineEmits(['update:modelValue'])
 const editorContainer = ref(null)
 let editor = null

@@ -70,7 +70,7 @@
       </TableShell>
     </template>
 
-    <div v-else class="factor-workspace">
+    <div v-else class="factor-workspace" @wheel.capture="onWorkspaceWheel">
       <div class="ws-panel">
         <div class="ws-section-title">{{ t('factors.baseConfig') }}</div>
         <el-form :model="form" label-position="top" :disabled="!!editingRow?.read_only">
@@ -118,13 +118,13 @@
       <div class="ws-panel">
         <div class="ws-section-title">{{ form.ftype === 'dsl' ? t('factors.exprLabel') : t('factors.pythonCode') }}</div>
         <template v-if="form.ftype === 'dsl'">
-          <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :readonly="!!editingRow?.read_only" />
+          <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :readonly="!!editingRow?.read_only" :height="210" />
           <div style="margin-top: var(--sp-15); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
           <div style="margin-top: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslPreviewHint') }}</div>
         </template>
         <template v-else>
           <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>
-          <PythonEditor v-model="form.code" :height="420" :readonly="!!editingRow?.read_only" />
+          <PythonEditor v-model="form.code" :height="210" :readonly="!!editingRow?.read_only" />
           <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
             <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
               <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}
@@ -295,6 +295,24 @@ const finishWorkspace = () => {
   codeError.value = ''
   resetPreview()
 }
+const onWorkspaceWheel = (e) => {
+  if (!e.deltaY) return
+  const tgt = e.target
+  const main = document.querySelector('.el-main')
+  if (!main || !tgt?.closest) return
+  if (tgt.closest('.monaco-editor')) {
+    const mon = tgt.closest('.monaco-editor')
+    const vl = mon.querySelector('.view-lines')
+    const contentH = vl ? vl.getBoundingClientRect().height : 0
+    if (contentH > mon.clientHeight - 4) return   // 代码超出编辑区：让 Monaco 内部滚动
+  }
+  if (tgt.closest('.monaco-editor') || tgt.closest('.ws-preview')) {
+    main.scrollTop += e.deltaY
+    e.preventDefault()
+    e.stopPropagation()
+  }
+}
+
 const backToList = async () => {
   if (formDirty.value) {
     try {
