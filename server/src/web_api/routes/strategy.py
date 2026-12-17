@@ -10,7 +10,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from src.data_platform.config_store import (
     create_strategy_schedule, delete_strategy_schedule, get_strategy_schedule,
-    list_strategy_schedules, strategy_exists, update_strategy_schedule,
+    list_strategy_schedules, strategy_exists, strategy_reference_counts, strategy_references,
+    update_strategy_schedule,
 )
 from src.data_platform.db import get_conn
 from src.data_platform.factor_store import factor_clone_source, factor_exists, factor_read_only
@@ -83,17 +84,21 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
     with get_conn() as conn:
         cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified FROM strategy_config ORDER BY id")
         rows = cur.fetchall()
+    refs_map = strategy_reference_counts()
     return [{"id": r[0], "name": r[1], "type": r[2], "symbol": r[3], "adapter": r[4],
-             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "signal_trigger": r[13], "intent_ttl_min": r[14], "freqs": r[15], "subscribes_tick": r[16], "backtest_verified": r[17]} for r in rows]
+             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9], "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "signal_trigger": r[13], "intent_ttl_min": r[14], "freqs": r[15], "subscribes_tick": r[16], "backtest_verified": r[17],
+             "refs": refs_map.get(r[0], {"backtest": 0, "paper": 0, "live": 0, "total": 0})} for r in rows]
 
 
 @router.delete("/api/strategy/{sid}")
 def delete_strategy_api(sid: str, payload: dict = Depends(require_perm("strategy_control"))):
-    """删除策略（web-design P2-1）：运行中任务引用时拒（FACTOR_IN_USE 同精神——防删在用配方）。"""
+    """删除策略：被回测/实盘测试/实盘交易任一引用时拒绝（有引用不删，FACTOR_IN_USE 同精神）。"""
+    refs = strategy_references(sid)
+    if refs["total"]:
+        raise ApiError(409, "STRATEGY_IN_USE",
+                       f"策略被引用（回测 {refs['backtest']} / 实盘测试 {refs['paper']} / 实盘交易 {refs['live']}），"
+                       "请先删除相关回测或任务再删除策略")
     with get_conn() as conn:
-        cur = conn.execute("SELECT COUNT(*) FROM live_task WHERE strategy_id=%s AND status='running'", (sid,))
-        if cur.fetchone()[0]:
-            raise ApiError(409, "STRATEGY_IN_USE", "有运行中实盘任务使用该策略，请先停止任务")
         cur = conn.execute("DELETE FROM strategy_config WHERE id=%s RETURNING id", (sid,))
         if not cur.fetchone():
             raise ApiError(404, "STRATEGY_NOT_FOUND", "策略不存在")

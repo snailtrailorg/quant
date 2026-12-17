@@ -200,6 +200,39 @@ def strategy_exists(strategy_id: str) -> bool:
             "SELECT 1 FROM strategy_config WHERE id=%s", (strategy_id,)).fetchone() is not None
 
 
+def strategy_references(strategy_id: str) -> dict:
+    """策略被引用统计（有引用禁止删除）：回测 run / 实盘测试(paper) / 实盘交易(live)。"""
+    with get_conn() as conn:
+        bt = conn.execute(
+            "SELECT count(*) FROM backtest_runs WHERE strategy_config_id=%s", (strategy_id,)).fetchone()[0]
+        paper = conn.execute(
+            "SELECT count(*) FROM live_task WHERE strategy_id=%s AND mode='paper'", (strategy_id,)).fetchone()[0]
+        live = conn.execute(
+            "SELECT count(*) FROM live_task WHERE strategy_id=%s AND mode='live'", (strategy_id,)).fetchone()[0]
+    return {"backtest": bt, "paper": paper, "live": live, "total": bt + paper + live}
+
+
+def strategy_reference_counts() -> dict[str, dict]:
+    """批量策略引用统计（列表列展示用，一次查询）。"""
+    out: dict[str, dict] = {}
+
+    def _slot(sid: str) -> dict:
+        return out.setdefault(sid, {"backtest": 0, "paper": 0, "live": 0, "total": 0})
+
+    with get_conn() as conn:
+        for sid, cnt in conn.execute(
+                "SELECT strategy_config_id, count(*) FROM backtest_runs "
+                "WHERE strategy_config_id IS NOT NULL GROUP BY strategy_config_id").fetchall():
+            _slot(sid)["backtest"] = cnt
+        for sid, mode, cnt in conn.execute(
+                "SELECT strategy_id, mode, count(*) FROM live_task "
+                "WHERE strategy_id IS NOT NULL GROUP BY strategy_id, mode").fetchall():
+            _slot(sid)["paper" if mode == "paper" else "live"] = cnt
+    for v in out.values():
+        v["total"] = v["backtest"] + v["paper"] + v["live"]
+    return out
+
+
 def list_strategy_schedules(strategy_id: str) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(

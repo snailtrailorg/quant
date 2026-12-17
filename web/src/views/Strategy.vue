@@ -12,7 +12,7 @@
       <el-table-column prop="type" :label="t('strategy.type')" />
       <el-table-column prop="used_by" :label="t('strategy.usedBy')" min-width="100">
         <template #default="{ row }">
-          <el-link v-if="usedByTasks(row).length" type="primary" @click="refsRow = row">{{ usedByTasks(row).length }} ↗</el-link>
+          <el-link v-if="refsCount(row).total" type="primary" :title="refsTooltip(row)" @click="refsRow = row">{{ refsCount(row).total }} ↗</el-link>
           <span v-else>0</span>
         </template>
       </el-table-column>
@@ -48,14 +48,15 @@
 
     <!-- 被引用实盘任务弹窗 -->
     <el-dialog v-model="refsVisible" :title="t('strategy.refsTitle', { name: refsRow?.name || '' })" width="560px">
-      <TableShell v-if="refsRow" :data="usedByTasks(refsRow)" size="small" storage-key="strategy-refs">
+      <TableShell v-if="refsRow" :data="refsList" size="small" storage-key="strategy-refs">
+        <el-table-column prop="kind" :label="t('common.type')" width="110" />
         <el-table-column prop="name" :label="t('common.name')" />
         <el-table-column prop="symbol" :label="t('common.symbol')" />
-        <el-table-column prop="status" :label="t('common.status')">
+        <el-table-column prop="status" :label="t('common.status')" width="110">
           <template #default="{ row }"><StatusTag :value="row.status" /></template>
         </el-table-column>
       </TableShell>
-      <div v-if="refsRow && !usedByTasks(refsRow).length" style="color: var(--text-secondary); text-align: center; padding: var(--sp-5)">—</div>
+      <div v-if="refsRow && !refsList.length" style="color: var(--text-secondary); text-align: center; padding: var(--sp-5)">—</div>
     </el-dialog>
 
     <!-- 编辑弹窗 -->
@@ -246,7 +247,30 @@ const strategies = ref([])
 const availableFactors = ref([])
 const refsRow = ref(null)
 const refsVisible = computed({ get: () => !!refsRow.value, set: v => { if (!v) refsRow.value = null } })
-const usedByTasks = (row) => (liveTasksAll.value || []).filter(x => x.strategy_id === row?.id)
+const refsBreakdown = (row) => {
+  const id = row?.id
+  const bts = (backtestRuns.value || []).filter(b => b.strategy_config_id === id)
+  const papers = (paperTasks.value || []).filter(x => x.strategy_id === id)
+  const lives = (liveTasksAll.value || []).filter(x => x.strategy_id === id)
+  return { backtest: bts.length, paper: papers.length, live: lives.length, total: bts.length + papers.length + lives.length }
+}
+const refsCount = (row) => row?.refs || refsBreakdown(row)
+const refsTooltip = (row) => {
+  const c = refsCount(row)
+  return `${t('strategy.refTypeBacktest')} ${c.backtest} / ${t('strategy.refTypePaper')} ${c.paper} / ${t('strategy.refTypeLive')} ${c.live}`
+}
+const refsList = computed(() => {
+  if (!refsRow.value) return []
+  const id = refsRow.value.id
+  return [
+    ...(backtestRuns.value || []).filter(b => b.strategy_config_id === id)
+      .map(b => ({ kind: t('strategy.refTypeBacktest'), name: '#' + b.id, symbol: (b.symbols || []).join(', '), status: b.status })),
+    ...(paperTasks.value || []).filter(x => x.strategy_id === id)
+      .map(x => ({ kind: t('strategy.refTypePaper'), name: x.name, symbol: x.symbol, status: x.status })),
+    ...(liveTasksAll.value || []).filter(x => x.strategy_id === id)
+      .map(x => ({ kind: t('strategy.refTypeLive'), name: x.name, symbol: x.symbol, status: x.status })),
+  ]
+})
 const editVisible = ref(false)
 const editRow = ref(null)   // 批16：编辑弹窗 footer 删除条件渲染用
 const saving = ref(false)
@@ -301,11 +325,13 @@ const load = async () => { strategies.value = await getStrategies() }
 // P2-1：最近回测映射 + 证据链跳转 + 一键回测 + 复制/删除
 const backtestRuns = ref([])
 const liveTasksAll = ref([])
+const paperTasks = ref([])
 const loadExtra = async () => {
-  // 批9：两源各自独立容错→并发不短路（保部分失败可见语义）
+  // 批9：三源各自独立容错→并发不短路（保部分失败可见语义）
   await Promise.all([
     (async () => { try { backtestRuns.value = await api.get('/backtest') } catch { backtestRuns.value = [] } })(),
     (async () => { try { liveTasksAll.value = await api.get('/live-task') } catch { liveTasksAll.value = [] } })(),
+    (async () => { try { paperTasks.value = await api.get('/paper-trade') } catch { paperTasks.value = [] } })(),
   ])
 }
 const lastRun = (row) => {
@@ -323,10 +349,13 @@ const onCopy = async (row) => {
   } catch { ElMessage.error(t('common.failed')) }
 }
 const onDelete = async (row) => {
+  const c = refsCount(row)
+  if (c.total) {
+    ElMessage.warning(t('strategy.deleteBlocked', { bt: c.backtest, paper: c.paper, live: c.live }))
+    return
+  }
   try {
-    const n = runningTasksFor(row.id).length
-    await ElMessageBox.confirm(n ? t('strategy.deleteBlocked', { n }) : t('strategy.confirmDeleteName', { name: row.name }),
-                               t('common.confirm'), { type: 'warning' })
+    await ElMessageBox.confirm(t('strategy.confirmDeleteName', { name: row.name }), t('common.confirm'), { type: 'warning' })
     await api.delete(`/strategy/${row.id}`); ElMessage.success(t('common.success')); editVisible.value = false; load()   // 盲审A-P2-1：删完关编辑弹窗（防对已删对象再保存）
   } catch (e) { if (e?.response) ElMessage.error(t('common.failed')) }
 }
