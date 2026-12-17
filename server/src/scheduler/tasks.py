@@ -1726,6 +1726,8 @@ def _finalize_backtest_run_status(conn, run_id: int):
                  (run_status, run_id))
     if run_status == 'done':
         write_summary_metrics(conn, run_id)
+    else:
+        write_failure_summary(conn, run_id)
     return run_status
 
 
@@ -1750,14 +1752,19 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
+        _msg = "策略/run 不存在"
+        _detail = json.dumps({"error": _msg,
+                              "logs": [{"ts": datetime.now().isoformat(timespec="seconds"),
+                                        "level": "error", "msg": _msg}]}, ensure_ascii=False)
+        logger.error("回测子任务失败 run=%s symbol=%s: %s", run_id, symbol, _msg)
         with get_conn() as conn:
             conn.execute(
                 "UPDATE backtest_symbols SET status='error', result=%s WHERE run_id=%s AND symbol=%s",
-                (json.dumps({"error": "策略/run 不存在"}), run_id, symbol))
+                (_detail, run_id, symbol))
             _finalize_backtest_run_status(conn, run_id)
             conn.commit()
-        r.set(pub_key + ":error", "策略/run 不存在")
-        return {"status": "error", "error": "策略/run 不存在"}
+        r.set(pub_key + ":error", _msg)
+        return {"status": "error", "error": _msg}
 
     params = json.loads(rr[1])
     # per-symbol 参数覆盖（symbol_params 列，可能为 NULL）
@@ -1845,9 +1852,13 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         # 此前照常 status='done' + 存全 0 指标——预检形同虚设
         _pc_err = (result.metrics or {}).get("error")
         if _pc_err:
-            _detail = json.dumps({"error": _pc_err,
-                                  "issues": (result.metrics or {}).get("issues") or (result.metrics or {}).get("details")},
+            _issues = (result.metrics or {}).get("issues") or (result.metrics or {}).get("details") or []
+            _msg = _pc_err + (": " + "; ".join(str(x) for x in _issues) if _issues else "")
+            _detail = json.dumps({"error": _pc_err, "issues": _issues,
+                                  "logs": [{"ts": datetime.now().isoformat(timespec="seconds"),
+                                            "level": "error", "msg": _msg}]},
                                  ensure_ascii=False)
+            logger.warning("回测预检失败 run=%s symbol=%s: %s", run_id, symbol, _msg)
             with get_conn() as conn:
                 conn.execute(
                     "UPDATE backtest_symbols SET status='failed', result=%s WHERE run_id=%s AND symbol=%s",
@@ -1855,7 +1866,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
                 _finalize_backtest_run_status(conn, run_id)
                 conn.commit()
             r.set(pub_key + ":error", _pc_err, ex=3600)
-            return {"status": "failed", "symbol": symbol, "error": _pc_err}
+            return {"status": "failed", "symbol": symbol, "error": _msg}
         result_json = json.dumps({
             "total_return_pct": result.total_return_pct, "win_rate": result.win_rate,
             "max_drawdown_pct": result.max_drawdown_pct, "sharpe_ratio": result.sharpe_ratio,
@@ -1875,14 +1886,40 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         r.set(pub_key + ":done", result_json, ex=3600)
         return {"status": "done", "symbol": symbol, "return": result.total_return_pct}
     except Exception as e:
+        _msg = str(e)[:200]
+        _detail = json.dumps({"error": _msg,
+                              "logs": [{"ts": datetime.now().isoformat(timespec="seconds"),
+                                        "level": "error", "msg": _msg}]}, ensure_ascii=False)
+        logger.exception("回测子任务异常 run=%s symbol=%s", run_id, symbol)
         with get_conn() as conn:
             conn.execute(
                 "UPDATE backtest_symbols SET status='error', result=%s WHERE run_id=%s AND symbol=%s",
-                (json.dumps({"error": str(e)[:200]}), run_id, symbol))
+                (_detail, run_id, symbol))
             _finalize_backtest_run_status(conn, run_id)
             conn.commit()
-        r.set(pub_key + ":error", str(e)[:200], ex=3600)
-        return {"status": "error", "symbol": symbol, "error": str(e)[:200]}
+        r.set(pub_key + ":error", _msg, ex=3600)
+        return {"status": "error", "symbol": symbol, "error": _msg}
+
+
+def write_failure_summary(conn, run_id: int) -> None:
+    """失败 run 的成绩单写入失败原因（summary_metrics.error）→ 列表 Failure 列/详情可读。"""
+    cur = conn.execute(
+        "SELECT symbol, result FROM backtest_symbols WHERE run_id=%s AND status IN ('failed','error') ORDER BY symbol",
+        (run_id,))
+    msgs = []
+    for sym, rj in cur.fetchall():
+        try:
+            r = json.loads(rj) if rj else {}
+        except Exception:
+            r = {}
+        err = str(r.get("error") or "回测失败")
+        issues = r.get("issues") or []
+        if issues:
+            err = f"{err}: {'; '.join(str(x) for x in issues)}"
+        msgs.append(f"{sym}: {err}")
+    if msgs:
+        conn.execute("UPDATE backtest_runs SET summary_metrics=%s WHERE id=%s",
+                     (json.dumps({"error": " | ".join(msgs)}, ensure_ascii=False), run_id))
 
 
 def write_summary_metrics(conn, run_id: int) -> None:

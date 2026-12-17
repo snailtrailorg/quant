@@ -11,6 +11,10 @@
       </div>
     </template>
 
+    <el-alert v-if="result.error || result.issues?.length" type="error" :closable="false" style="margin-bottom: var(--sp-5)">
+      {{ result.error || t('backtest.failedTag') }}<span v-if="result.issues?.length">: {{ result.issues.join('; ') }}</span>
+    </el-alert>
+
     <!-- 指标概览（ptrade 批 3：10 指标） -->
     <el-row :gutter="12" style="margin-bottom: var(--sp-5)">
       <el-col :span="4" v-for="m in overviewMetrics" :key="m.key" style="margin-bottom: var(--sp-3)">

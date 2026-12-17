@@ -10,6 +10,10 @@
       </div>
     </template>
 
+    <el-alert v-if="failureReason" type="error" :closable="false" style="margin-bottom: var(--sp-5)">
+      {{ t('backtest.reason') }}: {{ failureReason }}
+    </el-alert>
+
     <el-row :gutter="20" style="margin-bottom: var(--sp-5)">
       <el-col :span="6"><el-card shadow="hover"><div class="stat"><div class="label">{{ t('backtest.totalReturn') }}</div><div class="value">{{ pct(run.total_return_pct) }}</div></div></el-card></el-col>
       <el-col :span="6"><el-card shadow="hover"><div class="stat"><div class="label">{{ t('backtest.winRate') }}</div><div class="value">{{ pct(run.win_rate) }}</div></div></el-card></el-col>
@@ -115,6 +119,16 @@ const metricsVisible = computed({
 })
 const summary = ref(null)
 const summaryLoading = ref(false)
+const failureReason = computed(() => {
+  if (run.value?.status !== 'failed') return ''
+  const top = run.value?.summary?.error || run.value?.error
+  if (top) return top
+  return (run.value?.symbols || []).filter(s => s.status === 'failed' || s.status === 'error')
+    .map(s => {
+      const issues = s.result?.issues || []
+      return `${s.symbol}: ${s.result?.error || t('backtest.failedTag')}${issues.length ? ' — ' + issues.join('; ') : ''}`
+    }).join(' | ')
+})
 
 // 批17 17B：列显示配置——代码/操作列恒显不进 defs；夏普=低频指标列默认隐（样本天数无表内列，指标弹窗可见）
 const runColDefs = computed(() => [
