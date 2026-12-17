@@ -288,6 +288,11 @@ class TestBacktestTaskContracts:
         # done 判定把 failed 算终态
         assert "status NOT IN ('done','failed','error')" in src
 
+    def test_all_terminal_paths_finalize_run_status(self):
+        """预检 failed / 异常 error / 成功 done / 策略缺失都必须收口 run 终态（不得遗留 running）。"""
+        src = open("src/scheduler/tasks.py").read()
+        assert src.count("_finalize_backtest_run_status(conn, run_id)") >= 4
+
 
 # ── #1 跨进程加载（源码契约：三进程都调）──
 

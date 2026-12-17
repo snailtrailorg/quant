@@ -1711,6 +1711,24 @@ def backtest_run_task(self, run_id: int):
     return {"status": "running", "run_id": run_id, "symbols": len(symbols)}
 
 
+def _finalize_backtest_run_status(conn, run_id: int):
+    """单标的终态收口：全部子任务到终态后置 run done/failed（全败= failed，R-S5）。"""
+    cur = conn.execute(
+        "SELECT count(*) FROM backtest_symbols WHERE run_id=%s AND status NOT IN ('done','failed','error')",
+        (run_id,))
+    if cur.fetchone()[0] != 0:
+        return None
+    cur2 = conn.execute(
+        "SELECT count(*) FROM backtest_symbols WHERE run_id=%s AND status='done'", (run_id,))
+    ok_cnt = cur2.fetchone()[0]
+    run_status = 'done' if ok_cnt > 0 else 'failed'
+    conn.execute("UPDATE backtest_runs SET status=%s, finished_at=now() WHERE id=%s",
+                 (run_status, run_id))
+    if run_status == 'done':
+        write_summary_metrics(conn, run_id)
+    return run_status
+
+
 @app.task(name="src.scheduler.tasks.backtest_symbol_task",
           bind=True, soft_time_limit=3600, time_limit=4200)
 def backtest_symbol_task(self, run_id: int, symbol: str):
@@ -1732,6 +1750,12 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE backtest_symbols SET status='error', result=%s WHERE run_id=%s AND symbol=%s",
+                (json.dumps({"error": "策略/run 不存在"}), run_id, symbol))
+            _finalize_backtest_run_status(conn, run_id)
+            conn.commit()
         r.set(pub_key + ":error", "策略/run 不存在")
         return {"status": "error", "error": "策略/run 不存在"}
 
@@ -1828,6 +1852,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
                 conn.execute(
                     "UPDATE backtest_symbols SET status='failed', result=%s WHERE run_id=%s AND symbol=%s",
                     (_detail, run_id, symbol))
+                _finalize_backtest_run_status(conn, run_id)
                 conn.commit()
             r.set(pub_key + ":error", _pc_err, ex=3600)
             return {"status": "failed", "symbol": symbol, "error": _pc_err}
@@ -1845,20 +1870,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             conn.execute(
                 "UPDATE backtest_symbols SET status='done', result=%s WHERE run_id=%s AND symbol=%s",
                 (result_json, run_id, symbol))
-            cur = conn.execute(
-                "SELECT count(*) FROM backtest_symbols WHERE run_id=%s AND status NOT IN ('done','failed','error')",
-                (run_id,))
-            pending = cur.fetchone()[0]
-            if pending == 0:
-                # R-S5：全败 run 置 failed（全 done 才 done）——防零成功回测过 F-44 验证门
-                cur2 = conn.execute(
-                    "SELECT count(*) FROM backtest_symbols WHERE run_id=%s AND status='done'", (run_id,))
-                ok_cnt = cur2.fetchone()[0]
-                run_status = 'done' if ok_cnt > 0 else 'failed'
-                conn.execute("UPDATE backtest_runs SET status=%s, finished_at=now() WHERE id=%s",
-                             (run_status, run_id))
-                if run_status == 'done':
-                    write_summary_metrics(conn, run_id)   # wd-20 §1.3：成绩单写入方
+            _finalize_backtest_run_status(conn, run_id)
             conn.commit()
         r.set(pub_key + ":done", result_json, ex=3600)
         return {"status": "done", "symbol": symbol, "return": result.total_return_pct}
@@ -1867,6 +1879,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             conn.execute(
                 "UPDATE backtest_symbols SET status='error', result=%s WHERE run_id=%s AND symbol=%s",
                 (json.dumps({"error": str(e)[:200]}), run_id, symbol))
+            _finalize_backtest_run_status(conn, run_id)
             conn.commit()
         r.set(pub_key + ":error", str(e)[:200], ex=3600)
         return {"status": "error", "symbol": symbol, "error": str(e)[:200]}
