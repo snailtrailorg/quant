@@ -59,7 +59,9 @@
                   <IconBtn size="small" :icon="Delete" type="danger" :title="deleteDisabledReason(row)" disabled />
                 </span>
               </el-tooltip>
-              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+              <span v-else style="display: inline-flex">
+                <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+              </span>
             </span>
           </template>
         </el-table-column>
