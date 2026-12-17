@@ -301,10 +301,8 @@ const onWorkspaceWheel = (e) => {
   const main = document.querySelector('.el-main')
   if (!main || !tgt?.closest) return
   if (tgt.closest('.monaco-editor')) {
-    const mon = tgt.closest('.monaco-editor')
-    const vl = mon.querySelector('.view-lines')
-    const contentH = vl ? vl.getBoundingClientRect().height : 0
-    if (contentH > mon.clientHeight - 4) return   // 代码超出编辑区：让 Monaco 内部滚动
+    const vsb = tgt.closest('.monaco-editor').querySelector('.scrollbar.vertical')
+    if (vsb && !vsb.classList.contains('invisible')) return   // 代码超出编辑区：让 Monaco 内部滚动
   }
   if (tgt.closest('.monaco-editor') || tgt.closest('.ws-preview')) {
     main.scrollTop += e.deltaY
