@@ -321,7 +321,7 @@ const loadFactors = async () => { const r = await getFactorList(); availableFact
 const openCreate = () => {
   editRow.value = null
   editForm.value = {
-    id: '', name: '', enabled: true,
+    id: '', name: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
     mode: 'dsl',
     factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
   drive_freq: 'bar_minute',
@@ -341,6 +341,8 @@ const openEdit = (row) => {
   editForm.value = {
     id: row.id,
     name: row.name,
+    type: row.type || 'astock_analysis',
+    adapter: row.adapter || 'xtp',
     enabled: row.enabled,
     mode: row.params?.mode || 'dsl',
     factors: (row.factors || []).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
@@ -423,7 +425,10 @@ const saveEdit = async () => {
       params.python_code = editForm.value.pythonCode
     }
     const payload = {
+      id: editForm.value.id,
       name: editForm.value.name,
+      type: editForm.value.type || 'astock_analysis',
+      adapter: editForm.value.adapter || 'xtp',
       symbol: '',
       enabled: editForm.value.enabled,
       factors: editForm.value.mode === 'dsl' ? editForm.value.factors.filter(f => f.name) : [],
@@ -433,7 +438,7 @@ const saveEdit = async () => {
       freqs: editForm.value.freqs || [], subscribes_tick: !!editForm.value.subscribes_tick,
     }
     if (editForm.value.isNew) {
-      await createStrategy({ ...payload, id: editForm.value.id, type: 'astock_analysis', adapter: 'xtp', risk: {} })
+      await createStrategy({ ...payload, risk: {} })
     } else {
       await updateStrategy(editForm.value.id, payload)
     }
