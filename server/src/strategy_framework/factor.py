@@ -693,7 +693,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "SELECT id, read_only FROM factor_def WHERE identifier=%s", (name,))
         existing = cur.fetchone()
         if existing and existing[1]:
-            raise ValueError("FACTOR_READONLY：预装因子不可修改，请复制后编辑")
+            raise ValueError("FACTOR_READONLY：预置因子不可覆盖，请修改因子名称后另存为新因子")
         if existing and not upsert:
             raise ValueError("FACTOR_NAME_EXISTS：因子名已存在")
         if existing:

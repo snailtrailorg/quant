@@ -291,7 +291,7 @@ def create_factor_api(req: dict = Body(...),
     new_name = req.get("identifier", "")
     _ro = factor_read_only(new_name)
     if _ro:
-        raise ApiError(403, "FACTOR_READONLY", "预装因子不可修改，请复制后编辑")
+        raise ApiError(403, "FACTOR_READONLY", "预置因子名称已占用，请换一个因子名称")
     if _ro is not None:
         raise ApiError(409, "FACTOR_NAME_EXISTS", f"因子 {new_name} 已存在")
     try:
@@ -443,10 +443,10 @@ def validate_factor_code_api(code: dict = Body(...),
 @router.post("/api/factors/{name}")
 def update_factor_api(name: str, req: dict = Body(...),
                        payload: dict = Depends(require_perm("strategy_control"))):
-    """更新自定义因子。预装模板只读。"""
+    """更新自定义因子。预置因子不可覆盖（需改名另存为新因子）。"""
     from src.strategy_framework.factor import _DN_UNSET, register_custom_factor
     if factor_read_only(name):
-        raise ApiError(403, "FACTOR_READONLY", "预装因子不可修改，请复制后编辑")
+        raise ApiError(403, "FACTOR_READONLY", "预置因子不可覆盖，请修改因子名称后另存为新因子")
     try:
         result = register_custom_factor(
             name=name,

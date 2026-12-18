@@ -8,28 +8,26 @@
       <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
         <span style="font-weight: 600">{{ t('factors.editFactor') }}</span>
         <div style="display: flex; align-items: center; gap: 8px">
-          <template v-if="editingRow?.read_only">
-            <IconBtn :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(editingRow)" />
-            <IconBtn :icon="Back" :title="t('factors.backToList')" @click="backToList" />
-          </template>
-          <template v-else>
-            <IconBtn :icon="Finished" :title="t('factors.validate')" @click="validateCode" :loading="validating" />
-            <IconBtn :icon="TrendCharts" :title="t('factors.preview')" @click="previewFactor" :loading="previewing" />
-            <IconBtn :icon="Download" :title="t('factors.save')" @click="save" :loading="saving" />
-            <IconBtn :icon="Back" :title="t('factors.backToList')" @click="backToList" />
-          </template>
+          <IconBtn :icon="Finished" :title="t('factors.validate')" @click="validateCode" :loading="validating" />
+          <IconBtn :icon="TrendCharts" :title="t('factors.preview')" @click="previewFactor" :loading="previewing" />
+          <IconBtn :icon="Download" :title="t('factors.save')" @click="save" :loading="saving" />
+          <IconBtn :icon="Back" :title="t('factors.backToList')" @click="backToList" />
         </div>
       </div>
     </template>
 
     <template v-if="!workspaceOpen">
-      <TableShell :data="factors" storage-key="factors-main">
+      <TableShell :data="factors" storage-key="factors-main-v2">
         <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
         </el-table-column>
         <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="115">
-          <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
+        <el-table-column prop="description" :label="t('common.description')" min-width="260" show-overflow-tooltip />
+        <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="150">
+          <template #default="{ row }">
+            <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
+            <span v-if="!row.params || !Object.keys(row.params).length"></span>
+          </template>
         </el-table-column>
         <el-table-column prop="type" :label="t('common.type')" min-width="125">
           <template #default="{ row }">
@@ -37,31 +35,30 @@
             <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
           </template>
         </el-table-column>
-        <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="75">
+        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="110">
+          <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
+        </el-table-column>
+        <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="95">
           <template #default="{ row }">
             <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
             <span v-else>0</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="130">
-          <template #default="{ row }">
-            <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
-            <span v-if="!row.params || !Object.keys(row.params).length"></span>
           </template>
         </el-table-column>
         <el-table-column prop="actions" :label="t('common.action')" min-width="90" fixed="right">
           <template #default="{ row }">
             <span style="display: inline-flex; align-items: center; gap: 4px">
               <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
-              <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
-                <span style="display: inline-flex">
-                  <IconBtn size="small" :icon="Delete" type="danger" :title="deleteDisabledReason(row)" disabled />
-                </span>
-              </el-tooltip>
-              <span v-else style="display: inline-flex">
-                <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+              <span v-if="row.read_only" style="display: inline-flex">
+                <IconBtn size="small" :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(row)" />
               </span>
+              <template v-else>
+                <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
+                  <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+                </span>
+                <span v-else style="display: inline-flex">
+                  <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+                </span>
+              </template>
             </span>
           </template>
         </el-table-column>
@@ -71,16 +68,16 @@
     <div v-else class="factor-workspace" @wheel.capture="onWorkspaceWheel">
       <div class="ws-panel">
         <div class="ws-section-title">{{ t('factors.baseConfig') }}</div>
-        <el-form :model="form" label-position="top" :disabled="!!editingRow?.read_only">
+        <el-form :model="form" label-position="top">
           <el-form-item :label="t('factors.factorType')">
-            <el-radio-group v-model="form.ftype" :disabled="isEditing || !!editingRow?.read_only">
+            <el-radio-group v-model="form.ftype">
               <el-radio value="bar_factor">{{ t('factors.typeBarFactor') }}</el-radio>
               <el-radio value="dsl">{{ t('factors.typeDsl') }}</el-radio>
               <el-radio value="tick_factor">{{ t('factors.typeTickFactor') }}</el-radio>
             </el-radio-group>
           </el-form-item>
           <el-form-item :label="t('factors.factorName')">
-            <el-input v-model="form.name" :disabled="isEditing || !!editingRow?.read_only" />
+            <el-input v-model="form.name" />
           </el-form-item>
           <el-form-item :label="t('factors.displayName')">
             <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
@@ -99,30 +96,30 @@
             <el-input v-model="form.description" />
           </el-form-item>
           <el-form-item :label="t('factors.defaultParams')">
-            <JsonInput v-model="form.paramsStr" :rows="2" :placeholder="t('factors.phParams')" :disabled="!!editingRow?.read_only" />
+            <JsonInput v-model="form.paramsStr" :rows="2" :placeholder="t('factors.phParams')" />
           </el-form-item>
         </el-form>
 
         <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('factors.pvParams') }}</div>
         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">
-          <el-input v-model="preview.symbol" style="width: 150px" placeholder="600000.XSHG" :disabled="!!editingRow?.read_only" />
-          <el-select v-model="preview.freq" style="width: 90px" :disabled="!!editingRow?.read_only">
+          <el-input v-model="preview.symbol" style="width: 150px" placeholder="600000.XSHG" />
+          <el-select v-model="preview.freq" style="width: 90px">
             <el-option v-for="f in ['1D','1min','5min']" :key="f" :value="f" :label="f" />
           </el-select>
-          <el-input-number v-model="preview.bars" :min="20" :max="500" :step="20" :disabled="!!editingRow?.read_only" />
+          <el-input-number v-model="preview.bars" :min="20" :max="500" :step="20" />
         </div>
       </div>
 
       <div class="ws-panel">
         <div class="ws-section-title">{{ form.ftype === 'dsl' ? t('factors.exprLabel') : t('factors.pythonCode') }}</div>
         <template v-if="form.ftype === 'dsl'">
-          <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :readonly="!!editingRow?.read_only" :height="210" />
+          <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :height="210" />
           <div style="margin-top: var(--sp-15); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
           <div style="margin-top: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslPreviewHint') }}</div>
         </template>
         <template v-else>
           <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>
-          <PythonEditor v-model="form.code" :height="210" :readonly="!!editingRow?.read_only" />
+          <PythonEditor v-model="form.code" :height="210" />
         </template>
         <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
           <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
@@ -407,13 +404,12 @@ const validateCode = async () => {
 }
 
 const save = async () => {
-  if (editingRow.value?.read_only) return
   if (!form.value.name) { ElMessage.warning(t('factors.nameRequired')); return }
   saving.value = true
   try {
     let params = {}
     try { params = JSON.parse(form.value.paramsStr || '{}') }
-    catch { ElMessage.error(t('factors.paramsInvalid')); saving.value = false; return }
+    catch { ElMessage.error(t('factors.paramsInvalid')); return }
     const dn = { ...(form.value.nameVal || {}) }
     const _dl = form.value.displayNameLocale || locale.value
     if (form.value.displayName && form.value.displayName.trim()) dn[_dl] = form.value.displayName.trim()
@@ -427,10 +423,24 @@ const save = async () => {
       params,
       type: form.value.ftype,
     }
-    if (isEditing.value) {
+    const isPreset = !!editingRow.value?.read_only
+    const originalName = editingRow.value?.identifier || ''
+    const nameChanged = isEditing.value && form.value.name !== originalName
+    if (isEditing.value && !nameChanged) {
+      if (isPreset) {
+        ElMessage.error(t('factors.presetNoOverride'))
+        return
+      }
+      const n = usedByCount(form.value.name)
+      if (n > 0) {
+        try {
+          await ElMessageBox.confirm(t('factors.overwriteRefWarn', { n }), t('common.confirm'), { type: 'warning' })
+        } catch { return }
+      }
       await updateFactor(form.value.name, data)
       ElMessage.success(t('common.updateSuccess'))
     } else {
+      // 新建 / 名称变更：按当前编辑内容存为新因子，旧因子保持原样
       await createFactor(data)
       ElMessage.success(t('common.createSuccess'))
     }
