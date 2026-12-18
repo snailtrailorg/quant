@@ -5,6 +5,7 @@
 </template>
 <script setup>
 import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { currentMonacoTheme, bindMonacoTheme } from '../utils/monacoTheme'
 const props = defineProps({
   modelValue: { type: String, default: '' },
   language: { type: String, default: 'plaintext' },
@@ -13,17 +14,19 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 const box = ref(null)
 let editor = null
+let unbindTheme = null
 onMounted(async () => {
   try {
     const monaco = await import('monaco-editor')
     editor = monaco.editor.create(box.value, {
-      value: props.modelValue, language: props.language, theme: 'vs-dark',
+      value: props.modelValue, language: props.language, theme: currentMonacoTheme(),
       fontSize: 13, minimap: { enabled: false }, lineNumbers: 'on',
       automaticLayout: true, scrollBeyondLastLine: false, tabSize: 2,
     })
     editor.onDidChangeModelValue(() => emit('update:modelValue', editor.getValue()))
+    unbindTheme = bindMonacoTheme(monaco)
   } catch (e) { console.warn('Monaco 加载失败，降级 textarea', e) }
 })
 watch(() => props.modelValue, v => { if (editor && editor.getValue() !== v) editor.setValue(v || '') })
-onBeforeUnmount(() => { try { editor?.dispose() } catch {} })
+onBeforeUnmount(() => { unbindTheme?.(); try { editor?.dispose() } catch {} })
 </script>

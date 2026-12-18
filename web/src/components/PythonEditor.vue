@@ -4,6 +4,7 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount, watch, shallowRef } from 'vue'
+import { currentMonacoTheme, bindMonacoTheme } from '../utils/monacoTheme'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -16,6 +17,7 @@ const emit = defineEmits(['update:modelValue'])
 const editorContainer = ref(null)
 let editor = null
 let monaco = null
+let unbindTheme = null
 
 onMounted(async () => {
   try {
@@ -24,7 +26,7 @@ onMounted(async () => {
     editor = monaco.editor.create(editorContainer.value, {
       value: props.modelValue,
       language: 'python',
-      theme: 'vs-dark',
+      theme: currentMonacoTheme(),
       fontSize: 13,
       minimap: { enabled: false },
       lineNumbers: 'on',
@@ -37,6 +39,7 @@ onMounted(async () => {
     editor.onDidChangeModelContent(() => {
       emit('update:modelValue', editor.getValue())
     })
+    unbindTheme = bindMonacoTheme(monaco)
   } catch (e) {
     console.error('Monaco Editor 加载失败:', e)
   }
@@ -53,6 +56,7 @@ watch(() => props.readonly, (val) => {
 })
 
 onBeforeUnmount(() => {
+  unbindTheme?.()
   if (editor) editor.dispose()
 })
 </script>
