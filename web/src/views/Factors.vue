@@ -113,9 +113,8 @@
       <div class="ws-panel">
         <div class="ws-section-title">{{ form.ftype === 'dsl' ? t('factors.exprLabel') : t('factors.pythonCode') }}</div>
         <template v-if="form.ftype === 'dsl'">
+          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
           <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :height="210" />
-          <div style="margin-top: var(--sp-15); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
-          <div style="margin-top: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslPreviewHint') }}</div>
         </template>
         <template v-else>
           <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>

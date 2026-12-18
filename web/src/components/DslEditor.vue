@@ -6,7 +6,6 @@
 // 注册纪律（盲审 A-P1）：语言/补全是 monaco 全局——**模块级单次注册**，组件实例只建
 // editor+卸载 dispose（对话框反复开关不叠重复补全）。
 import { ref, onMounted, onUnmounted, watch } from 'vue'
-import { currentMonacoTheme, bindMonacoTheme } from '../utils/monacoTheme'
 
 const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' }, readonly: { type: Boolean, default: false }, height: { type: Number, default: 120 } })
 const emit = defineEmits(['update:modelValue'])
@@ -90,7 +89,6 @@ async function ensureLanguage(monaco) {
 }
 
 let disposed = false
-let unbindTheme = null
 onMounted(async () => {
   const monaco = await import('monaco-editor')
   await ensureLanguage(monaco)
@@ -98,7 +96,7 @@ onMounted(async () => {
   editor = monaco.editor.create(editorContainer.value, {
     value: props.modelValue || '',
     language: 'quant-dsl',
-    theme: currentMonacoTheme(),
+    theme: 'vs-dark',
     minimap: { enabled: false },
     lineNumbers: 'off',
     scrollBeyondLastLine: false,
@@ -108,7 +106,6 @@ onMounted(async () => {
     readOnly: props.readonly,
   })
   editor.onDidChangeModelContent(() => emit('update:modelValue', editor.getValue()))
-  unbindTheme = bindMonacoTheme(monaco)
 })
 
 watch(() => props.modelValue, v => {
@@ -122,7 +119,6 @@ watch(() => props.readonly, v => {
 onUnmounted(() => {
   // 实例级 dispose（全局语言注册保留——模块级单次语义）;disposed 拦 import 竞态
   disposed = true
-  unbindTheme?.()
   editor?.dispose()
   editor = null
 })
