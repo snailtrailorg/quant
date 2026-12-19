@@ -224,6 +224,7 @@ input, textarea, select, button { font-family: inherit; }
 .el-form-item--default { --font-size: var(--fs-body); --el-form-label-font-size: var(--fs-label); }
 .el-form-item--small { --font-size: var(--fs-label); --el-form-label-font-size: var(--fs-label); }
 .el-form-item--large { --font-size: var(--fs-body); --el-form-label-font-size: var(--fs-label); }
+.el-form-item__label { font-weight: 500; }
 .el-select__wrapper { font-size: var(--fs-body); }
 .el-button--small { font-size: var(--fs-label); }
 /* 工作区（因子/策略编辑器）共享排版角色：区块标题/提示/空态/字段标签——单源定义，页面只留布局 */
@@ -232,10 +233,10 @@ input, textarea, select, button { font-family: inherit; }
   font-size: var(--fs-body); font-weight: 600; color: var(--text-primary);
   margin-bottom: var(--sp-3);
 }
-.ws-hint { font-size: var(--fs-foot); color: var(--text-secondary); margin-bottom: var(--sp-2); }
-.ws-empty { font-size: var(--fs-foot); color: var(--text-secondary); padding: var(--sp-2) 0; }
-.ws-field-label { font-size: var(--fs-foot); color: var(--text-secondary); }
-.ws-error { font-size: var(--fs-foot); color: var(--el-color-danger); }
+.ws-hint { font-size: var(--fs-foot); line-height: var(--lh-base); color: var(--text-secondary); margin-bottom: var(--sp-2); }
+.ws-empty { font-size: var(--fs-foot); line-height: var(--lh-base); color: var(--text-secondary); padding: var(--sp-2) 0; }
+.ws-field-label { font-size: var(--fs-foot); line-height: var(--lh-base); color: var(--text-secondary); }
+.ws-error { font-size: var(--fs-foot); line-height: var(--lh-base); color: var(--el-color-danger); }
 .ws-inline-field {
   display: flex; align-items: center; gap: var(--sp-2);
   font-size: var(--fs-foot); color: var(--text-secondary);
