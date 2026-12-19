@@ -326,7 +326,7 @@ class Strategy:
             return
         sig.symbol = getattr(sig, "symbol", "") or self.symbol
         sig.price = sig.price or price
-        self._apply_execution_rules(sig, price, respect_explicit=False)
+        self._apply_execution_rules(sig, price, respect_explicit=bool(getattr(sig, "_ctx_explicit", False)))
         self.place_order(sig)
 
     def _apply_execution_rules(self, sig, price: float, *, respect_explicit: bool = True):
@@ -846,6 +846,7 @@ class StrategyContext:
         self._drive_freq = "bar_minute"   # 批200：宿主注入
         self.data = None        # 批197：宿主注入同一 FactorDataStore
         self.calc = None        # 批199：宿主注入同一 FactorCalcFacade
+        self._tick: dict = {}
 
     def _update(self, bar: dict, history: list[dict] | None, params: dict):
         self._bar = bar
@@ -863,7 +864,42 @@ class StrategyContext:
             supply_degraded=self._supply_degraded, data=self.data,
             drive_freq=getattr(self, "_drive_freq", None) or "bar_minute")
 
+    def _update_tick(self, tick: dict, params: dict | None = None):
+        """tick 事件上下文：保留上次 bar 的 history，当前 bar 视图映射 tick 字段。"""
+        t = dict(tick or {})
+        self._tick = t
+        bar = dict(t)
+        lp = t.get("last_price")
+        if lp is not None:
+            bar.setdefault("close", lp)
+            bar.setdefault("open", lp)
+            bar.setdefault("high", lp)
+            bar.setdefault("low", lp)
+            bar.setdefault("volume", 0)
+        bar.setdefault("close", 0)
+        self._bar = bar
+        if params is not None:
+            self._params = params
+        self._signal = None
+        self.calc = self.data.calc if self.data is not None else None
+        self._bar_ctx = build_bar_ctx(
+            bar, self._history,
+            daily_history=self._daily_history,
+            daily_n=getattr(self, "_daily_n", 0) or 0,
+            static=self._static,
+            supply_degraded=self._supply_degraded, data=self.data,
+            drive_freq=getattr(self, "_drive_freq", None) or "bar_minute")
+
     # ——— 只读数据 ———
+
+    @property
+    def tick(self) -> dict:
+        """当前 tick 快照 dict（ts/last_price/bid_vol/ask_vol 等）。"""
+        return self._tick
+
+    def get_tick(self, field: str = "last_price", default: float = 0.0):
+        """取当前 tick 字段值（on_tick 回调内有效）。"""
+        return self._tick.get(field, default)
 
     def get_bar(self, field: str = "close", default: float = 0.0) -> float:
         """取当前 bar 的字段值。字段: close/open/high/low/volume/ts"""
@@ -907,6 +943,7 @@ class StrategyContext:
             price=self._bar.get("close", 0), price_type=price_type,
             order_validity=None, reason="Python 策略买入",
         )
+        self._signal._ctx_explicit = True
         return self._signal
 
     def sell(self, volume: float | None = None, price_type: str | None = None) -> Signal:
@@ -916,6 +953,7 @@ class StrategyContext:
             price=self._bar.get("close", 0), price_type=price_type,
             order_validity=None, reason="Python 策略卖出",
         )
+        self._signal._ctx_explicit = True
         return self._signal
 
     def hold(self, reason: str = "") -> Signal:
@@ -1012,3 +1050,30 @@ class PythonStrategy(Strategy):
                 self.place_order(sig)
             return sig
         return None
+
+    def on_tick(self, tick: dict) -> Signal | None:
+        """Python 模式 on_tick：exec 用户代码，调用用户 on_tick(ctx)（订阅 Tick 后生效）。"""
+        self._ctx._daily_history = self._daily_history
+        self._ctx._static = self._static
+        self._ctx._supply_degraded = self._supply_degraded
+        self._ctx._daily_n = self._daily_n
+        self._ctx._drive_freq = getattr(self, "_drive_freq", "bar_minute")
+        self._ctx.data = self._factor_data
+        self._ctx._update_tick(tick, self.config.params)
+        safe_builtins = {
+            "abs": abs, "max": max, "min": min, "sum": sum,
+            "round": round, "float": float, "int": int,
+            "len": len, "range": range, "list": list, "dict": dict,
+            "str": str, "bool": bool, "True": True, "False": False, "None": None,
+            "print": print,
+        }
+        namespace = {"ctx": self._ctx, "on_bar": None, "on_tick": None, "__builtins__": safe_builtins}
+        if self._compiled:
+            exec(self._compiled, namespace)
+        user_on_tick = namespace.get("on_tick")
+        if not callable(user_on_tick):
+            return None
+        sig = user_on_tick(self._ctx)
+        if sig is None:
+            sig = self._ctx._signal
+        return sig

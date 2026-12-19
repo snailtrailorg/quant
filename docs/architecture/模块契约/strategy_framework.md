@@ -72,6 +72,7 @@ class StrategyContext:                        # Python 模式用户唯一可用 
 
 @dataclass Signal: action: Action / score / symbol / volume / price / reason
     # ActionSignal 扩展：volume_type(SHARES/PERCENT/ALL_IN) / price_type(LIMIT/MARKET) / order_validity(DAY/GTC)
+# Python 代码模式：PythonStrategy.on_tick(tick) exec 用户 on_tick(ctx)；ctx.get_tick/tick 读快照；返回 Signal 经 dispatch_tick emit_signal（显式 volume/price_type 优先、validity 用任务规则）
 class Action(Enum): BUY=1 / SELL=2 / HOLD=0
 @dataclass StrategyConfig:
     id / name / type / symbol / adapter / enabled / factors: list[dict]

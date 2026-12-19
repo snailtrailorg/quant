@@ -95,6 +95,9 @@
               <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
             </el-select>
           </el-form-item>
+          <el-form-item v-if="editForm.mode === 'python'" :label="t('strategy.subTick')">
+            <el-switch v-model="editForm.subscribes_tick" />
+          </el-form-item>
         </el-form>
       </div>
 
@@ -146,6 +149,7 @@
         <template v-else>
           <div class="ws-subtitle">{{ t('strategy.pythonCode') }}</div>
           <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('strategy.pythonHint') }}</div>
+          <div v-if="editForm.subscribes_tick" class="ws-hint">{{ t('strategy.tickHint') }}</div>
           <PythonEditor v-model="editForm.pythonCode" :height="260" />
           <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
             <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: var(--sp-1)">
