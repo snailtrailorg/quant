@@ -168,7 +168,7 @@ def delete_backtest(run_id: int, payload: dict = Depends(require_perm("strategy_
     except Exception:
         logger.warning("回测 run 状态对账失败（delete run=%s）", run_id, exc_info=True)
     with get_conn() as conn:
-        cur = conn.execute("SELECT status FROM backtest_runs WHERE id=%s", (run_id,))
+        cur = conn.execute("SELECT status, strategy_config_id FROM backtest_runs WHERE id=%s", (run_id,))
         row = cur.fetchone()
         if not row:
             conn.commit()
@@ -177,6 +177,9 @@ def delete_backtest(run_id: int, payload: dict = Depends(require_perm("strategy_
             conn.commit()
             raise ApiError(409, "RUN_ACTIVE", f"run {run_id} 仍在 {row[0]}，仅终态可删")
         conn.execute("DELETE FROM backtest_runs WHERE id=%s", (run_id,))
+        if row[1]:
+            from src.data_platform.backtest_store import refresh_strategy_last_backtest
+            refresh_strategy_last_backtest(conn, row[1])
         conn.commit()
     audit_log(payload["username"], "backtest_delete", f"run {run_id}")
     return {"ok": True}

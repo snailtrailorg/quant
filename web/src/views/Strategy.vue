@@ -14,7 +14,7 @@
         <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
       </el-table-column>
       <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
-        <template #default="{ row }">{{ factorNames(row).join(', ') || '—' }}</template>
+        <template #default="{ row }">{{ pickLocalized(row.factor_names, locale, '—') || '—' }}</template>
       </el-table-column>
       <el-table-column prop="used_by" :label="t('strategy.usedBy')" width="100">
         <template #default="{ row }">
@@ -24,11 +24,11 @@
       </el-table-column>
       <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="200">
         <template #default="{ row }">
-          <span v-if="lastRun(row)" style="cursor:pointer" @click="$router.push(`/backtest/${lastRun(row).id}`)">
-            <span :class="(bs(lastRun(row)).ret ?? 0) >= 0 ? 'up' : 'down'">
-              {{ pct(bs(lastRun(row)).ret) }}
+          <span v-if="row.last_backtest_run_id != null" style="cursor:pointer" @click="$router.push(`/backtest/${row.last_backtest_run_id}`)">
+            <span :class="(row.last_backtest_return_pct ?? 0) >= 0 ? 'up' : 'down'">
+              {{ pct(row.last_backtest_return_pct) }}
             </span>
-            <span style="color: var(--text-secondary); font-size: var(--fs-foot)"> #{{ lastRun(row).id }}</span>
+            <span style="color: var(--text-secondary); font-size: var(--fs-foot)"> #{{ row.last_backtest_run_id }}</span>
           </span>
           <span v-else style="color: var(--text-secondary)">—</span>
         </template>
@@ -236,7 +236,7 @@ import { pickLocalized } from '../utils/localized'
 import { useRouter } from 'vue-router'
 const router = useRouter()
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { bs, pct } from '../utils/backtestSummary'
+import { pct } from '../utils/backtestSummary'
 import { getStrategies, updateStrategy, createStrategy, getFactorList, validatePythonCode } from '../api'
 import { CAPITAL_INPUT } from '../utils/inputRanges'
 import api from '../api'
@@ -264,12 +264,6 @@ const refsCount = (row) => row?.refs || refsBreakdown(row)
 const parseStrategyFactors = (raw) => {
   try { return typeof raw === 'string' ? JSON.parse(raw || '[]') : (raw || []) } catch { return [] }
 }
-const factorDisplayName = (ident) => {
-  const fac = availableFactors.value.find(x => x.identifier === ident)
-  return fac ? pickLocalized(fac.name, locale.value, fac.identifier) : ident
-}
-const factorNames = (row) => parseStrategyFactors(row?.factors)
-  .map(f => factorDisplayName(f?.name || f?.identifier)).filter(Boolean)
 const freqLabel = (v) => v === 'bar_daily' ? t('strategy.freqDaily')
   : v === 'bar_minute' ? t('strategy.freqMinute') : (v || '—')
 const deleteDisabledReason = (row) => {
@@ -355,10 +349,6 @@ const loadExtra = async () => {
     (async () => { try { liveTasksAll.value = await api.get('/live-task') } catch { liveTasksAll.value = [] } })(),
     (async () => { try { paperTasks.value = await api.get('/paper-trade') } catch { paperTasks.value = [] } })(),
   ])
-}
-const lastRun = (row) => {
-  const runs = backtestRuns.value.filter(b => b.strategy_config_id === row.id && b.status === 'done')
-  return runs[0] || null
 }
 const runningTasksFor = (sid) => liveTasksAll.value.filter(x => x.strategy_id === sid && x.status === 'running')
 const runBacktest = (row) => { router.push({ path: '/backtest', query: { strategy: row.id } }) }

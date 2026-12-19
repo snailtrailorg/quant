@@ -15,6 +15,56 @@ from .db import get_conn
 logger = logging.getLogger(__name__)
 
 
+def _summary_return_pct(sm_raw) -> float | None:
+    try:
+        sm = json.loads(sm_raw) if isinstance(sm_raw, str) else (sm_raw or {})
+    except ValueError:
+        sm = {}
+    if not isinstance(sm, dict):
+        return None
+    v = sm.get("total_return_pct")
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def sync_strategy_last_backtest(conn, run_id: int) -> None:
+    """回测 run 完成时更新策略列表的最近回测缓存（仅 done 且不覆盖更新的记录）。"""
+    row = conn.execute(
+        "SELECT strategy_config_id, summary_metrics, finished_at FROM backtest_runs "
+        "WHERE id=%s AND status='done'", (run_id,)).fetchone()
+    if not row or not row[0]:
+        return
+    sid, sm_raw, finished = row
+    ret = _summary_return_pct(sm_raw)
+    conn.execute(
+        "UPDATE strategy_config SET last_backtest_run_id=%s, last_backtest_return_pct=%s, "
+        "last_backtest_at=COALESCE(%s, now()) WHERE id=%s "
+        "AND (last_backtest_at IS NULL OR last_backtest_at <= COALESCE(%s, now()))",
+        (run_id, ret, finished, sid, finished))
+
+
+def refresh_strategy_last_backtest(conn, strategy_id: str) -> None:
+    """重算策略最近回测缓存（回测删除后调用；无 done run 则清空）。"""
+    row = conn.execute(
+        "SELECT id, summary_metrics, finished_at FROM backtest_runs "
+        "WHERE strategy_config_id=%s AND status='done' "
+        "ORDER BY finished_at DESC NULLS LAST, id DESC LIMIT 1",
+        (strategy_id,)).fetchone()
+    if not row:
+        conn.execute(
+            "UPDATE strategy_config SET last_backtest_run_id=NULL, "
+            "last_backtest_return_pct=NULL, last_backtest_at=NULL WHERE id=%s",
+            (strategy_id,))
+        return
+    run_id, sm_raw, finished = row
+    conn.execute(
+        "UPDATE strategy_config SET last_backtest_run_id=%s, last_backtest_return_pct=%s, "
+        "last_backtest_at=%s WHERE id=%s",
+        (run_id, _summary_return_pct(sm_raw), finished, strategy_id))
+
+
 def _write_done_summary(conn, run_id: int) -> None:
     cur = conn.execute(
         "SELECT result FROM backtest_symbols WHERE run_id=%s AND status='done'", (run_id,))
@@ -49,6 +99,7 @@ def _write_done_summary(conn, run_id: int) -> None:
             "benchmark_volatility": _avg("benchmark_volatility"),
             "trade_count": int(sum(int(r.get("total_trades") or 0) for r in rows)),
         }), run_id))
+    sync_strategy_last_backtest(conn, run_id)
 
 
 def _write_failure_summary(conn, run_id: int) -> None:

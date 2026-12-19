@@ -1954,6 +1954,8 @@ def write_summary_metrics(conn, run_id: int) -> None:
             "benchmark_volatility": _avg("benchmark_volatility"),
             "trade_count": int(sum(int(r.get("total_trades") or 0) for r in rows)),
         }), run_id))
+    from src.data_platform.backtest_store import sync_strategy_last_backtest
+    sync_strategy_last_backtest(conn, run_id)
 
 
 # ====================================================================
