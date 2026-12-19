@@ -7,22 +7,19 @@
       </div>
     </template>
     <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
-    <TableShell :data="strategies" storage-key="strategy-main">
-      <el-table-column prop="name" :label="t('strategy.name')" show-overflow-tooltip />
-      <el-table-column prop="type" :label="t('strategy.type')" />
-      <el-table-column prop="used_by" :label="t('strategy.usedBy')" min-width="100">
+    <TableShell :data="strategies" storage-key="strategy-main-v2">
+      <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
+      <el-table-column prop="type" :label="t('strategy.type')" width="150" />
+      <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
+        <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
+      </el-table-column>
+      <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
+        <template #default="{ row }">{{ factorNames(row).join(', ') || '—' }}</template>
+      </el-table-column>
+      <el-table-column prop="used_by" :label="t('strategy.usedBy')" width="100">
         <template #default="{ row }">
           <el-link v-if="refsCount(row).total" type="primary" :title="refsTooltip(row)" @click="refsRow = row">{{ refsCount(row).total }} ↗</el-link>
           <span v-else>0</span>
-        </template>
-      </el-table-column>
-      <!-- P2-1（05 §5.6）：验证✓独立成列（证据链可点）+最近回测列；操作列发起回测/编辑/复制/删除。
-           链条打磨#22：策略无启停是设计（实盘启停唯一入口=LiveTask）；symbol:"" 是契约——勿修 -->
-      <el-table-column prop="backtest_verified" :label="t('strategy.verifyCol')" width="120">
-        <template #default="{ row }">
-          <el-tag v-if="row.backtest_verified" type="success" size="small" style="cursor:pointer"
-                  @click="gotoVerifiedRun(row)">✓ {{ t('strategy.verified') }}</el-tag>
-          <el-tag v-else type="info" size="small">{{ t('strategy.unverified') }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="200">
@@ -36,12 +33,21 @@
           <span v-else style="color: var(--text-secondary)">—</span>
         </template>
       </el-table-column>
-      <el-table-column prop="actions" :label="t('common.action')" width="260" fixed="right">   <!-- 批53:操作列固定(原 min-width 260 在 flex 表吸富余→实测 450px) -->
+      <el-table-column prop="actions" :label="t('common.action')" width="320" fixed="right">
         <template #default="{ row }">
-          <!-- 批16 v2：行内=回测+复制（迭代主路径）+编辑；删除收进编辑弹窗（盲审 A-P1-4） -->
           <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
-          <IconBtn size="small" :icon="CopyDocument" :title="t('common.copy')" @click="onCopy(row)" :disabled="navReadonly" />
-          <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
+          <span style="display: inline-flex">
+            <IconBtn size="small" :icon="CopyDocument" :title="t('common.copy')" @click="onCopy(row)" :disabled="navReadonly" />
+          </span>
+          <span style="display: inline-flex">
+            <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
+          </span>
+          <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
+            <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+          </span>
+          <span v-else style="display: inline-flex">
+            <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
+          </span>
         </template>
       </el-table-column>
     </TableShell>
@@ -239,7 +245,7 @@ import CodeEditor from '../components/CodeEditor.vue'
 import TableShell from '../components/TableShell.vue'
 import StatusTag from '../components/StatusTag.vue'
 import IconBtn from '../components/IconBtn.vue'
-import { Plus, VideoPlay, CopyDocument, Edit, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
+import { Plus, VideoPlay, CopyDocument, Edit, Delete, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
 
 const { t, locale } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
@@ -255,6 +261,22 @@ const refsBreakdown = (row) => {
   return { backtest: bts.length, paper: papers.length, live: lives.length, total: bts.length + papers.length + lives.length }
 }
 const refsCount = (row) => row?.refs || refsBreakdown(row)
+const parseStrategyFactors = (raw) => {
+  try { return typeof raw === 'string' ? JSON.parse(raw || '[]') : (raw || []) } catch { return [] }
+}
+const factorDisplayName = (ident) => {
+  const fac = availableFactors.value.find(x => x.identifier === ident)
+  return fac ? pickLocalized(fac.name, locale.value, fac.identifier) : ident
+}
+const factorNames = (row) => parseStrategyFactors(row?.factors)
+  .map(f => factorDisplayName(f?.name || f?.identifier)).filter(Boolean)
+const freqLabel = (v) => v === 'bar_daily' ? t('strategy.freqDaily')
+  : v === 'bar_minute' ? t('strategy.freqMinute') : (v || '—')
+const deleteDisabledReason = (row) => {
+  const c = refsCount(row)
+  if (!c.total) return ''
+  return t('strategy.deleteBlocked', { bt: c.backtest, paper: c.paper, live: c.live })
+}
 const refsTooltip = (row) => {
   const c = refsCount(row)
   return `${t('strategy.refTypeBacktest')} ${c.backtest} / ${t('strategy.refTypePaper')} ${c.paper} / ${t('strategy.refTypeLive')} ${c.live}`
@@ -339,7 +361,6 @@ const lastRun = (row) => {
   return runs[0] || null
 }
 const runningTasksFor = (sid) => liveTasksAll.value.filter(x => x.strategy_id === sid && x.status === 'running')
-const gotoVerifiedRun = (row) => { const r = lastRun(row); if (r) router.push(`/backtest/${r.id}`) }
 const runBacktest = (row) => { router.push({ path: '/backtest', query: { strategy: row.id } }) }
 const onCopy = async (row) => {
   try {
@@ -391,7 +412,7 @@ const openEdit = (row) => {
     adapter: row.adapter || 'xtp',
     enabled: row.enabled,
     mode: row.params?.mode || 'dsl',
-    factors: (row.factors || []).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
+    factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
     aggregator: { ...row.aggregator } || { threshold_buy: 0.3, threshold_sell: -0.3 },
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
     volumeType: row.params?.volume_type || 'SHARES',
