@@ -6,6 +6,7 @@
 // 注册纪律（盲审 A-P1）：语言/补全是 monaco 全局——**模块级单次注册**，组件实例只建
 // editor+卸载 dispose（对话框反复开关不叠重复补全）。
 import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { baseEditorOptions } from '../utils/monacoBase'
 
 const props = defineProps({ modelValue: { type: String, default: '' }, placeholder: { type: String, default: '' }, readonly: { type: Boolean, default: false }, height: { type: Number, default: 120 } })
 const emit = defineEmits(['update:modelValue'])
@@ -93,18 +94,13 @@ onMounted(async () => {
   const monaco = await import('monaco-editor')
   await ensureLanguage(monaco)
   if (disposed || !editorContainer.value) return   // 盲审 A-P1:import 期间卸载——分离 DOM 上不建
-  editor = monaco.editor.create(editorContainer.value, {
+  editor = monaco.editor.create(editorContainer.value, baseEditorOptions({
     value: props.modelValue || '',
     language: 'quant-dsl',
-    theme: 'vs-dark',
-    minimap: { enabled: false },
     lineNumbers: 'off',
-    scrollBeyondLastLine: false,
-    fontSize: 13,
-    automaticLayout: true,
     placeholder: props.placeholder || undefined,
     readOnly: props.readonly,
-  })
+  }))
   editor.onDidChangeModelContent(() => emit('update:modelValue', editor.getValue()))
 })
 

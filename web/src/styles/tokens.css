@@ -59,6 +59,7 @@
   --font-ui: "NotoSansSC Web", -apple-system, "PingFang SC", "HarmonyOS Sans SC", "MiSans",
              "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
   --font-num: "JBMono Web", "NotoSansSC Web", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --font-code: "JBMono Web", "NotoSansSC Web", ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
 
   /* —— 字号六级（14号 v1.1 §2.1 三点校准 clamp @1280/@1707/@1920，单一驱动源=--fs-body；
         公式勿凭感觉改——基准变按三点法重算斜率（斜率=Δpx/Δvw），14号 §4 末注）—— */
@@ -68,6 +69,7 @@
   --fs-card:  calc(var(--fs-body) * 1.15);
   --fs-label: calc(var(--fs-body) * 0.92);
   --fs-foot:  calc(var(--fs-body) * 0.87);
+  --fs-code:  var(--fs-body);
 
   /* —— 间距/圆角/阴影 —— */
   --sp-1: 4px;  --sp-15: 6px; --sp-2: 8px;  --sp-25: 10px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
@@ -217,6 +219,27 @@ body, .el-table, .el-form-item__label { line-height: var(--lh-base); }
 /* 批126f：图标钮相邻间距立法（用户裁定 8px 标准）——EP 默认 .el-button+.el-button=12px
    偏松；行内操作列（IconBtn 并排）与 header 工具栏（gap: var(--icon-gap)）同值全站统一 */
 .icon-btn + .icon-btn { margin-left: var(--icon-gap); }
+/* 表单/控件字体统一：原生 input/button 不继承字体族，EP 未显式设置 -> UA Arial（2026-12-19 修） */
+input, textarea, select, button { font-family: inherit; }
+.el-form-item--default { --font-size: var(--fs-body); --el-form-label-font-size: var(--fs-label); }
+.el-form-item--small { --font-size: var(--fs-label); --el-form-label-font-size: var(--fs-label); }
+.el-form-item--large { --font-size: var(--fs-body); --el-form-label-font-size: var(--fs-label); }
+.el-select__wrapper { font-size: var(--fs-body); }
+.el-button--small { font-size: var(--fs-label); }
+/* 工作区（因子/策略编辑器）共享排版角色：区块标题/提示/空态/字段标签——单源定义，页面只留布局 */
+.ws-section-title {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  font-size: var(--fs-body); font-weight: 600; color: var(--text-primary);
+  margin-bottom: var(--sp-3);
+}
+.ws-hint { font-size: var(--fs-foot); color: var(--text-secondary); margin-bottom: var(--sp-2); }
+.ws-empty { font-size: var(--fs-foot); color: var(--text-secondary); padding: var(--sp-2) 0; }
+.ws-field-label { font-size: var(--fs-foot); color: var(--text-secondary); }
+.ws-error { font-size: var(--fs-foot); color: var(--el-color-danger); }
+.ws-inline-field {
+  display: flex; align-items: center; gap: var(--sp-2);
+  font-size: var(--fs-foot); color: var(--text-secondary);
+}
 /* 批167 规则立法①：页签标题字号=内容卡标题字号（fs-body；字重 600 由 TabsShell 批163 先行）
    ——EP tabs 无字号变量，全局直写 */
 .el-tabs__item { font-size: var(--fs-card); font-weight: 600; }   /* 批167 修正案：页签标题=卡头标题同款（fs-card+600——对齐 tokens:179 卡头既有立法；首版误对 fs-body 且漏字重） */

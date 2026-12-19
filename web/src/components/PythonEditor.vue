@@ -3,7 +3,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onBeforeUnmount, watch, shallowRef } from 'vue'
+import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { baseEditorOptions } from '../utils/monacoBase'
 
 const props = defineProps({
   modelValue: { type: String, default: '' },
@@ -21,19 +22,14 @@ onMounted(async () => {
   try {
     monaco = await import('monaco-editor')
     monaco.languages.register({ id: 'python' })
-    editor = monaco.editor.create(editorContainer.value, {
+    editor = monaco.editor.create(editorContainer.value, baseEditorOptions({
       value: props.modelValue,
       language: 'python',
-      theme: 'vs-dark',
-      fontSize: 13,
-      minimap: { enabled: false },
       lineNumbers: 'on',
-      scrollBeyondLastLine: false,
-      automaticLayout: true,
       readOnly: props.readonly,
       tabSize: 4,
       insertSpaces: true,
-    })
+    }))
     editor.onDidChangeModelContent(() => {
       emit('update:modelValue', editor.getValue())
     })

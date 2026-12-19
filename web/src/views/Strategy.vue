@@ -6,7 +6,7 @@
         <IconBtn :icon="Plus" :title="t('strategy.create')" @click="!navReadonly && openCreate()" :disabled="navReadonly" />
       </div>
       <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
-        <span style="font-weight: 600">{{ t('strategy.editorTitle') }}</span>
+        <span>{{ t('strategy.editorTitle') }}</span>
         <div style="display: flex; align-items: center; gap: 8px">
           <IconBtn :icon="Finished" :title="t('strategy.codeValidate')" @click="validateCode" :loading="validating" :disabled="editForm.mode !== 'python'" />
           <IconBtn :icon="Download" :title="t('common.save')" @click="saveEdit" :loading="saving" :disabled="navReadonly" />
@@ -112,7 +112,7 @@
       <div class="ws-panel">
         <!-- 因子组合 -->
         <template v-if="editForm.mode === 'dsl'">
-          <div class="ws-subtitle">
+          <div class="ws-section-title">
             <span>{{ t('strategy.factorConfig') }}</span>
             <el-button size="small" type="primary" plain @click="addFactor">{{ t('strategy.addFactor') }}</el-button>
           </div>
@@ -128,12 +128,12 @@
             </div>
             <div v-if="factorSchema(f.name).length" class="factor-params">
               <div v-for="p in factorSchema(f.name)" :key="p.k" style="display: flex; align-items: center; gap: var(--sp-1)">
-                <span style="font-size: var(--fs-foot); color: var(--text-secondary)">{{ p.k }}:</span>
+                <span class="ws-field-label">{{ p.k }}:</span>
                 <el-input-number v-model="f.params[p.k]" :step="1" size="small" style="width: 110px" />
               </div>
             </div>
           </div>
-          <div class="ws-subtitle" style="margin-top: var(--sp-4)">{{ t('strategy.signalAgg') }}</div>
+          <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('strategy.signalAgg') }}</div>
           <div style="display: flex; gap: var(--sp-6); align-items: center; flex-wrap: wrap">
             <div class="ws-inline-field">
               <span>{{ t('strategy.thresholdBuy') }}</span>
@@ -148,8 +148,8 @@
 
         <!-- Python 代码 -->
         <template v-else>
-          <div class="ws-subtitle">{{ t('strategy.pythonCode') }}</div>
-          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('strategy.pythonHint') }}</div>
+          <div class="ws-section-title">{{ t('strategy.pythonCode') }}</div>
+          <div class="ws-hint">{{ t('strategy.pythonHint') }}</div>
           <div v-if="editForm.subscribes_tick" class="ws-hint">{{ t('strategy.tickHint') }}</div>
           <PythonEditor v-model="editForm.pythonCode" :height="260" />
           <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
@@ -161,7 +161,7 @@
             </span>
           </div>
 
-          <div class="ws-subtitle" style="margin-top: var(--sp-4)">
+          <div class="ws-section-title" style="margin-top: var(--sp-4)">
             <span>{{ t('strategy.needsTitle') }}</span>
             <el-button size="small" type="primary" plain @click="addNeedRow">{{ t('strategy.needsAdd') }}</el-button>
           </div>
@@ -175,7 +175,7 @@
           </div>
           <div v-if="!editForm.needsRows.length" class="ws-empty">{{ t('strategy.needsEmpty') }}</div>
 
-          <div class="ws-subtitle" style="margin-top: var(--sp-4)">
+          <div class="ws-section-title" style="margin-top: var(--sp-4)">
             <span>{{ t('strategy.paramDef') }}</span>
             <el-button size="small" type="primary" plain @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
           </div>
@@ -596,43 +596,11 @@ onUnmounted(() => window.removeEventListener('beforeunload', handleBeforeUnload)
   padding: var(--sp-4);
   min-width: 0;
 }
-.ws-section-title {
-  font-size: var(--fs-label);
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: var(--sp-3);
-}
-.ws-subtitle {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: var(--fs-label);
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: var(--sp-2);
-}
-.ws-empty {
-  color: var(--text-secondary);
-  font-size: var(--fs-foot);
-  padding: var(--sp-2) 0;
-}
-.ws-hint {
-  color: var(--text-secondary);
-  font-size: var(--fs-foot);
-  margin-bottom: var(--sp-2);
-}
 .need-row {
   display: flex;
   gap: var(--sp-2);
   align-items: center;
   margin-bottom: var(--sp-2);
-}
-.ws-inline-field {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  font-size: var(--fs-foot);
-  color: var(--text-secondary);
 }
 .factor-row {
   padding: var(--sp-2);

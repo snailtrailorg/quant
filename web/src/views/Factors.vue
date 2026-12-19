@@ -6,7 +6,7 @@
         <IconBtn :icon="Plus" :title="t('factors.create')" @click="openCreate" />
       </div>
       <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
-        <span style="font-weight: 600">{{ t('factors.editFactor') }}</span>
+        <span>{{ t('factors.editFactor') }}</span>
         <div style="display: flex; align-items: center; gap: 8px">
           <IconBtn :icon="Finished" :title="t('factors.validate')" @click="validateCode" :loading="validating" />
           <IconBtn :icon="TrendCharts" :title="t('factors.preview')" @click="previewFactor" :loading="previewing" />
@@ -69,7 +69,7 @@
           </el-form-item>
           <el-form-item :label="t('factors.displayName')">
             <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
-            <span style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('factors.displayNameHint') }}</span>
+            <span class="ws-field-label">{{ t('factors.displayNameHint') }}</span>
           </el-form-item>
           <el-form-item :label="t('factors.adaptCategory')">
             <el-select v-model="form.category" style="width: 100%">
@@ -101,25 +101,25 @@
       <div class="ws-panel">
         <div class="ws-section-title">{{ form.ftype === 'dsl' ? t('factors.exprLabel') : t('factors.pythonCode') }}</div>
         <template v-if="form.ftype === 'dsl'">
-          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.dslHint') }}</div>
+          <div class="ws-hint">{{ t('factors.dslHint') }}</div>
           <DslEditor v-model="form.code" :placeholder="t('factors.dslPlaceholder')" :height="210" />
         </template>
         <template v-else>
-          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('factors.codeHint') }}</div>
+          <div class="ws-hint">{{ t('factors.codeHint') }}</div>
           <PythonEditor v-model="form.code" :height="210" />
         </template>
         <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
-          <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px">
+          <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: var(--sp-1)">
             <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('factors.codeValid') }}
           </span>
-          <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px">
+          <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: var(--sp-1)">
             <el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}
           </span>
         </div>
 
         <div class="ws-preview">
           <div class="ws-section-title">{{ t('factors.previewTitle') }}</div>
-          <div v-if="previewError" style="color: var(--el-color-danger); font-size: var(--fs-foot)">{{ previewError }}</div>
+          <div v-if="previewError" class="ws-error">{{ previewError }}</div>
           <template v-else-if="previewData">
             <el-descriptions :column="5" border size="small" style="margin-bottom: var(--sp-4)">
               <el-descriptions-item :label="t('factors.pvCount')">{{ previewData.stats.count }}</el-descriptions-item>
@@ -130,7 +130,7 @@
             </el-descriptions>
             <div ref="previewChart" style="height: 300px"></div>
           </template>
-          <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding: var(--sp-3) 0">{{ t('factors.previewEmpty') }}</div>
+          <div v-else class="ws-empty">{{ t('factors.previewEmpty') }}</div>
         </div>
       </div>
     </div>
@@ -511,12 +511,6 @@ const showRefs = (fname) => {
   border-radius: 6px;
   padding: var(--sp-4);
   min-width: 0;
-}
-.ws-section-title {
-  font-size: var(--fs-label);
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: var(--sp-3);
 }
 .ws-preview {
   margin-top: var(--sp-4);
