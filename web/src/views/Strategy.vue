@@ -50,15 +50,13 @@
         </el-table-column>
         <el-table-column prop="actions" :label="t('common.action')" width="160" fixed="right">
           <template #default="{ row }">
-            <span style="display: inline-flex; align-items: center; gap: var(--sp-1)">
-              <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
-              <IconBtn size="small" :icon="CopyDocument" :title="t('strategy.copyAsNew')" @click="onCopy(row)" :disabled="navReadonly" />
-              <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
-              <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
-                <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
-              </span>
-              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
-            </span>
+            <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
+            <IconBtn size="small" :icon="CopyDocument" :title="t('strategy.copyAsNew')" @click="onCopy(row)" :disabled="navReadonly" />
+            <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
+            <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
+              <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+            </el-tooltip>
+            <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
           </template>
         </el-table-column>
       </TableShell>

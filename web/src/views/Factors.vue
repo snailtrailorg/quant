@@ -17,7 +17,7 @@
     </template>
 
     <template v-if="!workspaceOpen">
-      <TableShell :data="factors" storage-key="factors-main-v2">
+      <TableShell :data="factors" storage-key="factors-main-v3">
         <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
           <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
         </el-table-column>
@@ -38,20 +38,16 @@
             <span v-else>0</span>
           </template>
         </el-table-column>
-        <el-table-column prop="actions" :label="t('common.action')" min-width="90" fixed="right">
+        <el-table-column prop="actions" :label="t('common.action')" min-width="130" fixed="right">
           <template #default="{ row }">
-            <span style="display: inline-flex; align-items: center; gap: 4px">
-              <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
-              <IconBtn size="small" :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(row)" />
-              <template v-if="!row.read_only">
-                <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
-                  <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
-                </span>
-                <span v-else style="display: inline-flex">
-                  <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
-                </span>
-              </template>
-            </span>
+            <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
+            <IconBtn size="small" :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(row)" />
+            <template v-if="!row.read_only">
+              <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
+                <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+              </el-tooltip>
+              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" />
+            </template>
           </template>
         </el-table-column>
       </TableShell>
