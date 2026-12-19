@@ -1,58 +1,196 @@
 <template>
   <el-card>
     <template #header>
-      <div style="display: flex; justify-content: space-between; align-items: center">
+      <div v-if="!workspaceOpen" style="display: flex; justify-content: space-between; align-items: center">
         <span>{{ t('strategy.title') }}</span>
         <IconBtn :icon="Plus" :title="t('strategy.create')" @click="!navReadonly && openCreate()" :disabled="navReadonly" />
       </div>
+      <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+        <span style="font-weight: 600">{{ t('strategy.editorTitle') }}</span>
+        <div style="display: flex; align-items: center; gap: 8px">
+          <IconBtn :icon="Finished" :title="t('strategy.codeValidate')" @click="validateCode" :loading="validating" :disabled="editForm.mode !== 'python'" />
+          <IconBtn :icon="Download" :title="t('common.save')" @click="saveEdit" :loading="saving" :disabled="navReadonly" />
+          <IconBtn :icon="VideoPlay" :title="t('strategy.saveAndBacktest')" @click="saveAndBacktest" :loading="saving" :disabled="navReadonly" />
+          <IconBtn :icon="Back" :title="t('strategy.backToList')" @click="backToList" />
+        </div>
+      </div>
     </template>
-    <!-- 批17 17A：TableShell 列宽拖拽+持久化 -->
-    <TableShell :data="strategies" storage-key="strategy-main-v2">
-      <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
-      <el-table-column prop="type" :label="t('strategy.type')" width="150" />
-      <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
-        <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
-      </el-table-column>
-      <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
-        <template #default="{ row }">{{ pickLocalized(row.factor_names, locale, '—') || '—' }}</template>
-      </el-table-column>
-      <el-table-column prop="used_by" :label="t('strategy.usedBy')" width="100">
-        <template #default="{ row }">
-          <el-link v-if="refsCount(row).total" type="primary" :title="refsTooltip(row)" @click="refsRow = row">{{ refsCount(row).total }} ↗</el-link>
-          <span v-else>0</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="200">
-        <template #default="{ row }">
-          <span v-if="row.last_backtest_run_id != null" style="cursor:pointer" @click="$router.push(`/backtest/${row.last_backtest_run_id}`)">
-            <span :class="(row.last_backtest_return_pct ?? 0) >= 0 ? 'up' : 'down'">
-              {{ pct(row.last_backtest_return_pct) }}
-            </span>
-            <span style="color: var(--text-secondary); font-size: var(--fs-foot)"> #{{ row.last_backtest_run_id }}</span>
-          </span>
-          <span v-else style="color: var(--text-secondary)">—</span>
-        </template>
-      </el-table-column>
-      <el-table-column prop="actions" :label="t('common.action')" width="320" fixed="right">
-        <template #default="{ row }">
-          <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
-          <span style="display: inline-flex">
-            <IconBtn size="small" :icon="CopyDocument" :title="t('common.copy')" @click="onCopy(row)" :disabled="navReadonly" />
-          </span>
-          <span style="display: inline-flex">
-            <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
-          </span>
-          <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
-            <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
-          </span>
-          <span v-else style="display: inline-flex">
-            <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
-          </span>
-        </template>
-      </el-table-column>
-    </TableShell>
 
-    <!-- 被引用实盘任务弹窗 -->
+    <!-- 列表视图 -->
+    <template v-if="!workspaceOpen">
+      <TableShell :data="strategies" storage-key="strategy-main-v2">
+        <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="type" :label="t('strategy.type')" width="150" />
+        <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
+          <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
+        </el-table-column>
+        <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
+          <template #default="{ row }">{{ pickLocalized(row.factor_names, locale, '—') || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="used_by" :label="t('strategy.usedBy')" width="100">
+          <template #default="{ row }">
+            <el-link v-if="refsCount(row).total" type="primary" :title="refsTooltip(row)" @click="refsRow = row">{{ refsCount(row).total }} ↗</el-link>
+            <span v-else>0</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="200">
+          <template #default="{ row }">
+            <span v-if="row.last_backtest_run_id != null" style="cursor:pointer" @click="$router.push(`/backtest/${row.last_backtest_run_id}`)">
+              <span :class="(row.last_backtest_return_pct ?? 0) >= 0 ? 'up' : 'down'">
+                {{ pct(row.last_backtest_return_pct) }}
+              </span>
+              <span style="color: var(--text-secondary); font-size: var(--fs-foot)"> #{{ row.last_backtest_run_id }}</span>
+            </span>
+            <span v-else style="color: var(--text-secondary)">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="actions" :label="t('common.action')" width="320" fixed="right">
+          <template #default="{ row }">
+            <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
+            <span style="display: inline-flex">
+              <IconBtn size="small" :icon="CopyDocument" :title="t('common.copy')" @click="onCopy(row)" :disabled="navReadonly" />
+            </span>
+            <span style="display: inline-flex">
+              <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
+            </span>
+            <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
+              <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+            </span>
+            <span v-else style="display: inline-flex">
+              <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
+            </span>
+          </template>
+        </el-table-column>
+      </TableShell>
+    </template>
+
+    <!-- 策略编辑器工作区 -->
+    <div v-else class="strategy-workspace" @wheel.capture="onWorkspaceWheel">
+      <!-- 左栏：基础配置 + 运行频率 -->
+      <div class="ws-panel">
+        <el-alert v-if="runningTasksFor(editForm.id).length" type="warning" :closable="false" style="margin-bottom: var(--sp-3)">
+          {{ t('strategy.snapshotIsolation', { n: runningTasksFor(editForm.id).length }) }}
+        </el-alert>
+        <div class="ws-section-title">{{ t('strategy.baseConfig') }}</div>
+        <el-form :model="editForm" label-position="top">
+          <el-form-item label="ID">
+            <el-input v-model="editForm.id" :placeholder="t('strategy.idHint')" :disabled="!editForm.isNew" />
+          </el-form-item>
+          <el-form-item :label="t('common.name')">
+            <el-input v-model="editForm.name" />
+          </el-form-item>
+        </el-form>
+
+        <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('strategy.runFreq') }}</div>
+        <el-form :model="editForm" label-position="top">
+          <el-form-item :label="t('strategy.driveFreq')">
+            <el-select v-model="editForm.drive_freq" style="width: 100%">
+              <el-option :label="t('strategy.freqMinute') + '（bar_minute）'" value="bar_minute" />
+              <el-option :label="t('strategy.freqDaily') + '（bar_daily）'" value="bar_daily" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('strategy.freqs')">
+            <el-select v-model="editForm.freqs" multiple style="width: 100%">
+              <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('strategy.subTick')">
+            <el-switch v-model="editForm.subscribes_tick" />
+          </el-form-item>
+        </el-form>
+      </div>
+
+      <!-- 右栏：逻辑写法 + 对应配置 -->
+      <div class="ws-panel">
+        <div class="ws-section-title">{{ t('strategy.mode') }}</div>
+        <el-radio-group v-model="editForm.mode" style="margin-bottom: var(--sp-4)">
+          <el-radio-button value="dsl">{{ t('strategy.dslMode') }}</el-radio-button>
+          <el-radio-button value="python">{{ t('strategy.pythonMode') }}</el-radio-button>
+        </el-radio-group>
+
+        <!-- 因子组合 -->
+        <template v-if="editForm.mode === 'dsl'">
+          <div class="ws-subtitle">
+            <span>{{ t('strategy.factorConfig') }}</span>
+            <el-button size="small" type="primary" plain @click="addFactor">{{ t('strategy.addFactor') }}</el-button>
+          </div>
+          <div v-if="!editForm.factors.length" class="ws-empty">{{ t('strategy.factorModeHint') }}</div>
+          <div v-for="(f, i) in editForm.factors" :key="i" class="factor-row">
+            <div style="display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap">
+              <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 220px" @change="onFactorChange(f)">
+                <el-option v-for="fac in availableFactors" :key="fac.identifier"
+                           :label="`${pickLocalized(fac.name, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
+              </el-select>
+              <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 130px" />
+              <el-button size="small" type="danger" plain @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
+            </div>
+            <div v-if="factorSchema(f.name).length" class="factor-params">
+              <div v-for="p in factorSchema(f.name)" :key="p.k" style="display: flex; align-items: center; gap: var(--sp-1)">
+                <span style="font-size: var(--fs-foot); color: var(--text-secondary)">{{ p.k }}:</span>
+                <el-input-number v-model="f.params[p.k]" :step="1" size="small" style="width: 110px" />
+              </div>
+            </div>
+          </div>
+          <div class="ws-subtitle" style="margin-top: var(--sp-4)">{{ t('strategy.signalAgg') }}</div>
+          <div style="display: flex; gap: var(--sp-6); align-items: center; flex-wrap: wrap">
+            <div class="ws-inline-field">
+              <span>{{ t('strategy.thresholdBuy') }}</span>
+              <el-input-number v-model="editForm.aggregator.threshold_buy" :step="0.1" :precision="2" style="width: 140px" />
+            </div>
+            <div class="ws-inline-field">
+              <span>{{ t('strategy.thresholdSell') }}</span>
+              <el-input-number v-model="editForm.aggregator.threshold_sell" :step="0.1" :precision="2" style="width: 140px" />
+            </div>
+          </div>
+        </template>
+
+        <!-- Python 代码 -->
+        <template v-else>
+          <div class="ws-subtitle">{{ t('strategy.pythonCode') }}</div>
+          <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--text-secondary)">{{ t('strategy.pythonHint') }}</div>
+          <PythonEditor v-model="editForm.pythonCode" :height="260" />
+          <div v-if="codeValid === true || codeValid === false" style="margin-top: var(--sp-2)">
+            <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: var(--sp-1)">
+              <el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('strategy.codeValid') }}
+            </span>
+            <span v-else style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: var(--sp-1)">
+              <el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}
+            </span>
+          </div>
+
+          <div class="ws-subtitle" style="margin-top: var(--sp-4)">
+            <span>{{ t('strategy.paramDef') }}</span>
+            <el-button size="small" type="primary" plain @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
+          </div>
+          <div v-for="(pd, i) in editForm.parameterDefs" :key="i" class="param-def-row">
+            <div style="display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center">
+              <el-input v-model="pd.name" :placeholder="t('strategy.phParamName')" style="width: 140px" />
+              <el-select v-model="pd.type" :placeholder="t('common.type')" style="width: 110px">
+                <el-option :label="t('strategy.optNumber')" value="number" />
+                <el-option :label="t('strategy.optBoolean')" value="boolean" />
+                <el-option :label="t('strategy.optString')" value="string" />
+                <el-option :label="t('strategy.optSelect')" value="select" />
+              </el-select>
+              <el-input v-model="pd.label" :placeholder="t('strategy.phLabel')" style="width: 130px" />
+              <el-input-number v-if="pd.type === 'number'" v-model="pd.default"
+                               :min="pd.min ?? undefined" :max="pd.max ?? undefined" :controls="false" style="width: 110px" />
+              <el-input v-else-if="pd.type !== 'boolean'" v-model="pd.default" :placeholder="t('strategy.phDefault')" style="width: 110px" />
+              <el-switch v-model="pd.default" v-else />
+              <template v-if="pd.type === 'number'">
+                <el-input-number v-model="pd.min" :placeholder="t('strategy.phMin')" style="width: 110px" :controls="false" />
+                <el-input-number v-model="pd.max" :placeholder="t('strategy.phMax')" style="width: 110px" :controls="false" />
+                <el-input-number v-model="pd.step" :placeholder="t('strategy.phStep')" style="width: 100px" :controls="false" />
+              </template>
+              <el-button size="small" type="danger" plain @click="editForm.parameterDefs.splice(i, 1)">{{ t('common.delete') }}</el-button>
+            </div>
+            <el-input v-model="pd.description" :placeholder="t('strategy.phDesc')" style="margin-top: var(--sp-2)" />
+          </div>
+          <div v-if="!editForm.parameterDefs.length" class="ws-empty">{{ t('strategy.paramDefHint') }}</div>
+        </template>
+      </div>
+    </div>
+
+    <!-- 被引用对象弹窗 -->
     <el-dialog v-model="refsVisible" :title="t('strategy.refsTitle', { name: refsRow?.name || '' })" width="560px">
       <TableShell v-if="refsRow" :data="refsList" size="small" storage-key="strategy-refs">
         <el-table-column prop="kind" :label="t('common.type')" width="110" />
@@ -63,147 +201,6 @@
         </el-table-column>
       </TableShell>
       <div v-if="refsRow && !refsList.length" style="color: var(--text-secondary); text-align: center; padding: var(--sp-5)">—</div>
-    </el-dialog>
-
-    <!-- 编辑弹窗 -->
-    <el-dialog v-model="editVisible" :title="editForm.isNew ? t('strategy.createTitle') : t('strategy.editTitle')" width="720px" :close-on-click-modal="false">
-      <!-- P2-2（05 §5.6 要点 4）：快照隔离横幅——改在跑策略不影响存量任务（快照固化） -->
-      <el-alert v-if="runningTasksFor(editForm.id).length" type="warning" :closable="false" style="margin-bottom: var(--sp-3)">
-        {{ t('strategy.snapshotIsolation', { n: runningTasksFor(editForm.id).length }) }}
-      </el-alert>
-      <el-form :model="editForm" label-width="100px" v-loading="saving">
-        <el-form-item label="ID">
-          <el-input v-model="editForm.id" :placeholder="t('strategy.idHint')" :disabled="!editForm.isNew" />
-        </el-form-item>
-        <el-form-item :label="t('common.name')">
-          <el-input v-model="editForm.name" />
-        </el-form-item>
-        <el-form-item :label="t('strategy.enable')">
-          <el-switch v-model="editForm.enabled" />
-        </el-form-item>
-        <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin: -var(--sp-25) 0 var(--sp-25) 100px">
-          {{ t('strategy.hintNoSymbol') }}
-        </div>
-
-        <!-- 模式切换 -->
-                <!-- P2-2(wd-05 §5.6/arch-16 §6):多频率 needs 声明段 -->
-        <el-form-item :label="t('strategy.needsDecl')">
-          <el-checkbox v-model="editForm.needs_daily" :label="t('strategy.needsDaily')" />
-          <el-checkbox v-model="editForm.needs_minute" :label="t('strategy.needsMinute')" style="margin-left: var(--sp-3)" />
-        </el-form-item>
-        <el-form-item :label="t('strategy.driveFreq')">
-          <el-select v-model="editForm.drive_freq" style="width: 160px">
-            <el-option label="bar_minute（分钟）" value="bar_minute" />
-            <el-option label="bar_daily（日线）" value="bar_daily" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('strategy.freqs')">
-          <el-select v-model="editForm.freqs" multiple style="width: 260px">
-            <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('strategy.subTick')">
-          <el-switch v-model="editForm.subscribes_tick" />
-        </el-form-item>
-<el-divider content-position="left">{{ t('strategy.mode') }}</el-divider>
-        <el-form-item :label="t('strategy.mode')">
-          <el-radio-group v-model="editForm.mode">
-            <el-radio-button value="dsl">{{ t('strategy.dslMode') }}</el-radio-button>
-            <el-radio-button value="python">{{ t('strategy.pythonMode') }}</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-
-        <!-- DSL 模式 -->
-        <template v-if="editForm.mode === 'dsl'">
-          <el-divider content-position="left">{{ t('strategy.factorConfig') }}</el-divider>
-          <div v-for="(f, i) in editForm.factors" :key="i" style="margin-bottom: var(--sp-3)">
-            <div style="display: flex; gap: 8px; align-items: center">
-              <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 180px" @change="onFactorChange(f)">
-                <el-option v-for="fac in availableFactors" :key="fac.identifier" :label="`${pickLocalized(fac.name, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
-              </el-select>
-              <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 120px" />
-              <el-button type="danger" @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
-            </div>
-            <!-- 链条打磨#9：因子参数子表单（按因子 schema 动态展开——此前 params 锁死默认值改不了） -->
-            <div v-if="factorSchema(f.name).length" style="display: flex; gap: 12px; margin: var(--sp-15) 0 0 188px; flex-wrap: wrap">
-              <div v-for="p in factorSchema(f.name)" :key="p.k" style="display: flex; align-items: center; gap: 4px">
-                <span style="font-size: var(--fs-foot); color: var(--el-text-color-secondary)">{{ p.k }}:</span>
-                <el-input-number v-model="f.params[p.k]" :step="1" size="small" style="width: 110px" />
-              </div>
-            </div>
-          </div>
-          <el-button type="primary" @click="addFactor">{{ t('strategy.addFactor') }}</el-button>
-
-          <el-divider content-position="left">{{ t('strategy.signalAgg') }}</el-divider>
-          <el-form-item :label="t('strategy.thresholdBuy')">
-            <el-input-number v-model="editForm.aggregator.threshold_buy" :step="0.1" :precision="2" />
-          </el-form-item>
-          <el-form-item :label="t('strategy.thresholdSell')">
-            <el-input-number v-model="editForm.aggregator.threshold_sell" :step="0.1" :precision="2" />
-          </el-form-item>
-
-        </template>
-
-        <!-- Python 模式 -->
-        <template v-if="editForm.mode === 'python'">
-          <el-divider content-position="left">{{ t('strategy.pythonCode') }}</el-divider>
-          <el-form-item>
-            <div style="width: 100%">
-              <div style="margin-bottom: var(--sp-2); font-size: var(--fs-foot); color: var(--el-text-color-secondary)">
-                {{ t('strategy.pythonHint') }}
-              </div>
-              <PythonEditor v-model="editForm.pythonCode" :height="350" />
-              <div style="margin-top: var(--sp-2); display: flex; gap: 8px; align-items: center">
-                <el-button type="primary" @click="validateCode" :loading="validating">{{ t('strategy.codeValidate') }}</el-button>
-                <span v-if="codeValid === true" style="color: var(--el-color-success); display: inline-flex; align-items: center; gap: 4px"><el-icon :size="14"><CircleCheckFilled /></el-icon>{{ t('strategy.codeValid') }}</span>
-                <span v-else-if="codeValid === false" style="color: var(--el-color-danger); display: inline-flex; align-items: center; gap: 4px"><el-icon :size="14"><CircleCloseFilled /></el-icon>{{ codeError }}</span>
-              </div>
-            </div>
-          </el-form-item>
-        </template>
-
-        <!-- 参数定义 -->
-        <el-divider content-position="left">{{ t('strategy.paramDef') }}</el-divider>
-        <div v-for="(pd, i) in editForm.parameterDefs" :key="i" style="margin-bottom: var(--sp-3); padding: var(--sp-2); border: 1px solid var(--border-weak); border-radius: 4px">
-          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center">
-            <el-input v-model="pd.name" :placeholder="t('strategy.phParamName')" style="width: 140px" />
-            <el-select v-model="pd.type" :placeholder="t('common.type')" style="width: 100px">
-              <el-option :label="t('strategy.optNumber')" value="number" />
-              <el-option :label="t('strategy.optBoolean')" value="boolean" />
-              <el-option :label="t('strategy.optString')" value="string" />
-              <el-option :label="t('strategy.optSelect')" value="select" />
-            </el-select>
-            <el-input v-model="pd.label" :placeholder="t('strategy.phLabel')" style="width: 120px" />
-            <el-input-number v-if="pd.type === 'number'" v-model="pd.default"
-                             :min="pd.min ?? undefined" :max="pd.max ?? undefined" :controls="false" style="width: 100px" />   <!-- 批36a-4：number 默认值数值控件（原文本框类型不受控） -->
-            <el-input v-else-if="pd.type !== 'boolean'" v-model="pd.default" :placeholder="t('strategy.phDefault')" style="width: 100px" />
-            <el-switch v-model="pd.default" v-else />
-            <template v-if="pd.type === 'number'">
-              <el-input-number v-model="pd.min" :placeholder="t('strategy.phMin')" style="width: 110px" :controls="false" />
-              <el-input-number v-model="pd.max" :placeholder="t('strategy.phMax')" style="width: 110px" :controls="false" />
-              <el-input-number v-model="pd.step" :placeholder="t('strategy.phStep')" style="width: 100px" :controls="false" />
-            </template>
-            <el-button type="danger" @click="editForm.parameterDefs.splice(i, 1)">{{ t('common.delete') }}</el-button>
-          </div>
-          <el-input v-model="pd.description" :placeholder="t('strategy.phDesc')" style="margin-top: var(--sp-15)" />
-        </div>
-        <el-button type="primary" @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
-      </el-form>
-      <template #footer>
-        <div v-if="!editForm.isNew" style="display: flex; justify-content: space-between; width: 100%">
-          <el-button size="small" type="danger" plain @click="onDelete(editRow)">{{ t('common.delete') }}</el-button>
-          <div>
-            <el-button @click="editVisible = false">{{ t('common.cancel') }}</el-button>
-            <el-button type="primary" @click="saveEdit" :loading="saving">{{ t('common.save') }}</el-button>
-            <el-button type="success" @click="saveAndBacktest" :loading="saving">{{ t('strategy.saveAndBacktest') }}</el-button>
-          </div>
-        </div>
-        <template v-else>
-          <el-button type="primary" @click="editVisible = false">{{ t('common.cancel') }}</el-button>
-          <el-button type="primary" @click="saveEdit" :loading="saving">{{ t('common.save') }}</el-button>
-          <el-button type="success" @click="saveAndBacktest" :loading="saving">{{ t('strategy.saveAndBacktest') }}</el-button>
-        </template>
-      </template>
     </el-dialog>
   </el-card>
 </template>
@@ -217,21 +214,23 @@ const router = useRouter()
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { pct } from '../utils/backtestSummary'
 import { getStrategies, updateStrategy, createStrategy, getFactorList, validatePythonCode } from '../api'
-import { CAPITAL_INPUT } from '../utils/inputRanges'
 import api from '../api'
 import PythonEditor from '../components/PythonEditor.vue'
-import CodeEditor from '../components/CodeEditor.vue'
 import TableShell from '../components/TableShell.vue'
 import StatusTag from '../components/StatusTag.vue'
 import IconBtn from '../components/IconBtn.vue'
-import { Plus, VideoPlay, CopyDocument, Edit, Delete, CircleCheckFilled, CircleCloseFilled } from '@element-plus/icons-vue'
+import {
+  Plus, VideoPlay, CopyDocument, Edit, Delete, CircleCheckFilled, CircleCloseFilled, Finished, Download, Back,
+} from '@element-plus/icons-vue'
 
 const { t, locale } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
 const strategies = ref([])
 const availableFactors = ref([])
+const workspaceOpen = ref(false)
 const refsRow = ref(null)
 const refsVisible = computed({ get: () => !!refsRow.value, set: v => { if (!v) refsRow.value = null } })
+
 const refsBreakdown = (row) => {
   const id = row?.id
   const bts = (backtestRuns.value || []).filter(b => b.strategy_config_id === id)
@@ -266,8 +265,7 @@ const refsList = computed(() => {
       .map(x => ({ kind: t('strategy.refTypeLive'), name: x.name, symbol: x.symbol, status: x.status })),
   ]
 })
-const editVisible = ref(false)
-const editRow = ref(null)   // 批16：编辑弹窗 footer 删除条件渲染用
+
 const saving = ref(false)
 const validating = ref(false)
 const codeValid = ref(null)  // null=未校验, true=通过, false=失败
@@ -298,15 +296,28 @@ const DEFAULT_PYTHON_TEMPLATE = `def on_bar(ctx):
     return ctx.hold()
 `
 
-const editForm = ref({
-  id: '', name: '', enabled: true,
+const EMPTY_FORM = () => ({
+  id: '', name: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
   mode: 'dsl',
-  factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
+  factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
   freqs: [], subscribes_tick: false,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   parameterDefs: [],
+  isNew: true,
 })
+const editForm = ref(EMPTY_FORM())
+const initialSnapshot = ref('')
+const snapshotOf = () => JSON.stringify({
+  id: editForm.value.id, name: editForm.value.name, mode: editForm.value.mode,
+  factors: editForm.value.factors, aggregator: editForm.value.aggregator,
+  drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
+  subscribes_tick: editForm.value.subscribes_tick, pythonCode: editForm.value.pythonCode,
+  parameterDefs: editForm.value.parameterDefs,
+})
+const markClean = () => { initialSnapshot.value = snapshotOf() }
+const formDirty = computed(() => workspaceOpen.value && snapshotOf() !== initialSnapshot.value)
+
 const addParamDef = () => {
   editForm.value.parameterDefs.push({
     name: '', type: 'number', label: '', default: 0,
@@ -316,12 +327,11 @@ const addParamDef = () => {
 
 const load = async () => { strategies.value = await getStrategies() }
 
-// P2-1：最近回测映射 + 证据链跳转 + 一键回测 + 复制/删除
+// 最近回测等派生数据
 const backtestRuns = ref([])
 const liveTasksAll = ref([])
 const paperTasks = ref([])
 const loadExtra = async () => {
-  // 批9：三源各自独立容错→并发不短路（保部分失败可见语义）
   await Promise.all([
     (async () => { try { backtestRuns.value = await api.get('/backtest') } catch { backtestRuns.value = [] } })(),
     (async () => { try { liveTasksAll.value = await api.get('/live-task') } catch { liveTasksAll.value = [] } })(),
@@ -330,12 +340,29 @@ const loadExtra = async () => {
 }
 const runningTasksFor = (sid) => liveTasksAll.value.filter(x => x.strategy_id === sid && x.status === 'running')
 const runBacktest = (row) => { router.push({ path: '/backtest', query: { strategy: row.id } }) }
-const onCopy = async (row) => {
-  try {
-    const copy = { ...row, id: row.id + '_copy', name: row.name + t('backtest.copySuffix') }
-    delete copy.backtest_verified
-    await createStrategy(copy); ElMessage.success(t('common.success')); load()
-  } catch { ElMessage.error(t('common.failed')) }
+const onCopy = (row) => {
+  const cfg = parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } }))
+  editForm.value = {
+    ...EMPTY_FORM(),
+    id: row.id + '_copy',
+    name: row.name + t('backtest.copySuffix'),
+    type: row.type || 'astock_analysis',
+    adapter: row.adapter || 'xtp',
+    enabled: row.enabled ?? true,
+    mode: row.params?.mode || 'dsl',
+    factors: cfg,
+    aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
+    drive_freq: row.drive_freq || 'bar_minute',
+    freqs: [...(row.freqs || [])],
+    subscribes_tick: !!row.subscribes_tick,
+    pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
+    parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
+    isNew: true,
+  }
+  codeValid.value = null
+  codeError.value = ''
+  workspaceOpen.value = true
+  markClean()
 }
 const onDelete = async (row) => {
   const c = refsCount(row)
@@ -345,53 +372,52 @@ const onDelete = async (row) => {
   }
   try {
     await ElMessageBox.confirm(t('strategy.confirmDeleteName', { name: row.name }), t('common.confirm'), { type: 'warning' })
-    await api.delete(`/strategy/${row.id}`); ElMessage.success(t('common.success')); editVisible.value = false; load()   // 盲审A-P2-1：删完关编辑弹窗（防对已删对象再保存）
+    await api.delete(`/strategy/${row.id}`); ElMessage.success(t('common.success')); load()
   } catch (e) { if (e?.response) ElMessage.error(t('common.failed')) }
 }
-const saveAndBacktest = async () => {
-  await saveEdit()
-  if (editForm.value.id) router.push({ path: '/backtest', query: { strategy: editForm.value.id } })
+const finishWorkspace = () => {
+  workspaceOpen.value = false
+  codeValid.value = null
+  codeError.value = ''
+  editForm.value = EMPTY_FORM()
+}
+const backToList = async () => {
+  if (formDirty.value) {
+    try {
+      await ElMessageBox.confirm(t('strategy.unsavedConfirm'), t('common.confirm'), { type: 'warning' })
+    } catch { return }
+  }
+  finishWorkspace()
 }
 const loadFactors = async () => { const r = await getFactorList(); availableFactors.value = r.items || [] }
 const openCreate = () => {
-  editRow.value = null
-  editForm.value = {
-    id: '', name: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
-    mode: 'dsl',
-    factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 }, needs_daily: true, needs_minute: false,
-  drive_freq: 'bar_minute',
-  freqs: [], subscribes_tick: false,
-    pythonCode: DEFAULT_PYTHON_TEMPLATE,
-      parameterDefs: [],
-    isNew: true,
-  }
+  editForm.value = EMPTY_FORM()
   codeValid.value = null
   codeError.value = ''
-  editVisible.value = true
+  workspaceOpen.value = true
+  markClean()
 }
-
 const openEdit = (row) => {
-  editRow.value = row
   editForm.value = {
     id: row.id,
     name: row.name,
     type: row.type || 'astock_analysis',
     adapter: row.adapter || 'xtp',
-    enabled: row.enabled,
+    enabled: row.enabled ?? true,
     mode: row.params?.mode || 'dsl',
-    factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
-    aggregator: { ...row.aggregator } || { threshold_buy: 0.3, threshold_sell: -0.3 },
+    factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } })),
+    aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
-    parameterDefs: row.params?.parameter_defs || [],
-    needs_daily: row.params?.needs_daily ?? true,
-    needs_minute: row.params?.needs_minute ?? false,
+    parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
     drive_freq: row.drive_freq || 'bar_minute',
-    freqs: row.freqs || [], subscribes_tick: !!row.subscribes_tick,
+    freqs: [...(row.freqs || [])],
+    subscribes_tick: !!row.subscribes_tick,
     isNew: false,
   }
   codeValid.value = null
   codeError.value = ''
-  editVisible.value = true
+  workspaceOpen.value = true
+  markClean()
 }
 
 const addFactor = () => { editForm.value.factors.push({ name: '', weight: 0.5, params: {} }) }
@@ -399,7 +425,6 @@ const onFactorChange = (f) => {
   const fac = availableFactors.value.find(x => x.identifier === f.name)
   if (fac) f.params = { ...fac.params }
 }
-// #9：因子参数 schema（数值型 params 展开为可编辑项）
 const factorSchema = (name) => {
   const fac = availableFactors.value.find(x => x.identifier === name)
   if (!fac || !fac.params) return []
@@ -407,8 +432,10 @@ const factorSchema = (name) => {
     .filter(([, v]) => typeof v === 'number')
     .map(([k, v]) => ({ k, default: v }))
 }
+const removeFactor = (i) => { editForm.value.factors = editForm.value.factors.filter((_, idx) => idx !== i) }
 
 const validateCode = async () => {
+  if (editForm.value.mode !== 'python') return
   validating.value = true
   codeValid.value = null
   codeError.value = ''
@@ -426,44 +453,40 @@ const validateCode = async () => {
     codeValid.value = false
     codeError.value = e?.message || t('strategy.validateReqFailed')
     ElMessage.error(t('strategy.validateReqFailed'))
-  }
-  finally { validating.value = false }
+  } finally { validating.value = false }
 }
 
 const saveEdit = async () => {
-  if (!editForm.value.id || !editForm.value.name) { ElMessage.warning(t('strategy.idNameRequired')); return }
-  // 批36a-4（用户裁定=必填一步到位）：number 型 defs min/max 必填+min<max——前端先拦（后端 400 兜底）
-  for (const pd of editForm.value.parameterDefs) {
-    if (pd.name && pd.type === 'number' && (pd.min == null || pd.max == null)) {
-      ElMessage.warning(t('strategy.defsRangeRequired', { n: pd.name })); return
-    }
-    if (pd.name && pd.type === 'number' && Number(pd.min) >= Number(pd.max)) {
-      ElMessage.warning(t('strategy.defsRangeOrder', { n: pd.name })); return
+  if (!editForm.value.id || !editForm.value.name) { ElMessage.warning(t('strategy.idNameRequired')); return false }
+  if (editForm.value.mode === 'python') {
+    for (const pd of editForm.value.parameterDefs) {
+      if (pd.name && pd.type === 'number' && (pd.min == null || pd.max == null)) {
+        ElMessage.warning(t('strategy.defsRangeRequired', { n: pd.name })); return false
+      }
+      if (pd.name && pd.type === 'number' && Number(pd.min) >= Number(pd.max)) {
+        ElMessage.warning(t('strategy.defsRangeOrder', { n: pd.name })); return false
+      }
     }
   }
   saving.value = true
   try {
-    const params = {
-      mode: editForm.value.mode,
-      parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name),
-      needs_daily: editForm.value.needs_daily,      // wd-16 数据需求声明（后端前瞻消费）
-      needs_minute: editForm.value.needs_minute,
-    }
-    if (editForm.value.mode === 'python') {
-      params.python_code = editForm.value.pythonCode
-    }
+    const isPython = editForm.value.mode === 'python'
+    const params = isPython
+      ? { mode: 'python', python_code: editForm.value.pythonCode, parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name) }
+      : { mode: 'dsl' }
     const payload = {
       id: editForm.value.id,
       name: editForm.value.name,
       type: editForm.value.type || 'astock_analysis',
       adapter: editForm.value.adapter || 'xtp',
       symbol: '',
-      enabled: editForm.value.enabled,
-      factors: editForm.value.mode === 'dsl' ? editForm.value.factors.filter(f => f.name) : [],
-      aggregator: editForm.value.aggregator,
+      enabled: editForm.value.enabled ?? true,
+      factors: isPython ? [] : editForm.value.factors.filter(f => f.name),
+      aggregator: isPython ? {} : editForm.value.aggregator,
       params,
       drive_freq: editForm.value.drive_freq || 'bar_minute',
-      freqs: editForm.value.freqs || [], subscribes_tick: !!editForm.value.subscribes_tick,
+      freqs: editForm.value.freqs || [],
+      subscribes_tick: !!editForm.value.subscribes_tick,
     }
     if (editForm.value.isNew) {
       await createStrategy({ ...payload, risk: {} })
@@ -471,14 +494,99 @@ const saveEdit = async () => {
       await updateStrategy(editForm.value.id, payload)
     }
     ElMessage.success(t('common.saveSuccess'))
-    editVisible.value = false
+    const savedId = editForm.value.id
+    finishWorkspace()
     await load()
-  } catch (e) { ElMessage.error(t('common.saveFailed')) }
+    return savedId
+  } catch (e) { ElMessage.error(t('common.saveFailed')); return false }
   finally { saving.value = false }
 }
+const saveAndBacktest = async () => {
+  const savedId = await saveEdit()
+  if (savedId) router.push({ path: '/backtest', query: { strategy: savedId } })
+}
+const onWorkspaceWheel = (e) => {
+  if (!e.deltaY) return
+  const tgt = e.target
+  const main = document.querySelector('.el-main')
+  if (!main || !tgt?.closest) return
+  if (tgt.closest('.monaco-editor')) {
+    const vsb = tgt.closest('.monaco-editor').querySelector('.scrollbar.vertical')
+    if (vsb && !vsb.classList.contains('invisible')) return
+  }
+  if (tgt.closest('.monaco-editor')) {
+    main.scrollTop += e.deltaY
+    e.preventDefault()
+    e.stopPropagation()
+  }
+}
 
-const removeFactor = (i) => { editForm.value.factors = editForm.value.factors.filter((_, idx) => idx !== i) }
 onMounted(async () => {
   loadExtra()
-  await Promise.all([load(), loadFactors()]) })   // 批9：互不依赖→并发
+  await Promise.all([load(), loadFactors()])
+})
 </script>
+
+<style scoped>
+.strategy-workspace {
+  display: grid;
+  grid-template-columns: 360px minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+.ws-panel {
+  border: 1px solid var(--border-weak);
+  border-radius: 6px;
+  padding: var(--sp-4);
+  min-width: 0;
+}
+.ws-section-title {
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: var(--sp-3);
+}
+.ws-subtitle {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: var(--fs-label);
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: var(--sp-2);
+}
+.ws-empty {
+  color: var(--text-secondary);
+  font-size: var(--fs-foot);
+  padding: var(--sp-2) 0;
+}
+.ws-inline-field {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-foot);
+  color: var(--text-secondary);
+}
+.factor-row {
+  padding: var(--sp-2);
+  border: 1px solid var(--border-weak);
+  border-radius: 4px;
+  margin-bottom: var(--sp-2);
+}
+.factor-params {
+  display: flex;
+  gap: var(--sp-3);
+  margin-top: var(--sp-2);
+  flex-wrap: wrap;
+  padding-left: var(--sp-3);
+}
+.param-def-row {
+  padding: var(--sp-2);
+  border: 1px solid var(--border-weak);
+  border-radius: 4px;
+  margin-bottom: var(--sp-2);
+}
+@media (max-width: 1024px) {
+  .strategy-workspace { grid-template-columns: 1fr; }
+}
+</style>

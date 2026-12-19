@@ -86,7 +86,7 @@
 
     <!-- 新建回测弹窗 -->
     <el-dialog v-model="showForm" :close-on-click-modal="false" :title="t('backtest.create')" width="720px">
-      <el-form :model="form" label-width="100px">
+      <el-form :model="form" label-width="120px">
         <el-form-item :label="t('backtest.strategy')">
           <el-select v-model="form.strategyId" :placeholder="t('backtest.phStrategy')" style="width: 100%" @change="onStrategyChange">
             <el-option v-for="st in strategies" :key="st.id" :value="st.id"
@@ -108,10 +108,6 @@
             <el-button v-for="q in quickRanges" :key="q.label" size="small" text type="primary" @click="form.dateRange = q.range()">{{ q.label }}</el-button>
           </div>
         </el-form-item>
-        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
-        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
-                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
-
         <el-form-item :label="t('backtest.commission')">
           <!-- wd-20 §2.6：万 N select 消灭"默认 5=万5"歧义（万1/万2/万3/万5/自定义） -->
           <el-select v-model="feePreset" style="width: 130px" @change="onFeePreset">
@@ -134,17 +130,21 @@
           <el-input-number v-model="form.capital" v-bind="CAPITAL_INPUT" style="width: 100%" />   <!-- 批36b-β：三胞胎单源 -->
         </el-form-item>
 
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
+                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
+
         <!-- 统一参数 -->
         <el-divider content-position="left">{{ t('backtest.unifiedParams') }}</el-divider>
         <ParameterForm v-if="parameterDefs.length" :defs="parameterDefs" v-model="form.params" />
-        <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding-left: 100px">{{ t('backtest.noParams') }}</div>
+        <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding-left: 120px">{{ t('backtest.noParams') }}</div>
 
         <!-- per-symbol 参数（高级） -->
         <el-divider content-position="left">
           <el-checkbox v-model="form.useSymbolParams">{{ t('backtest.advSymbolParams') }}</el-checkbox>
         </el-divider>
         <template v-if="form.useSymbolParams">
-          <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin-bottom: var(--sp-2); padding-left: 100px">
+          <div style="color: var(--text-secondary); font-size: var(--fs-foot); margin-bottom: var(--sp-2); padding-left: 120px">
             {{ t('backtest.jsonHint') }}
           </div>
           <JsonInput ref="symParamsRef" v-model="form.symbolParamsStr" :rows="4"

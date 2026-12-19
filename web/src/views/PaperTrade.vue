@@ -133,10 +133,6 @@
           </el-select>
         </el-form-item>
 
-        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
-        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
-                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
-
         <el-divider content-position="left">{{ t('liveTask.taskParams') }}</el-divider>
         <ParameterForm v-if="parameterDefs.length" :defs="parameterDefs" v-model="form.params" />
         <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot); padding-left: 120px">
@@ -153,6 +149,10 @@
         <el-form-item :label="t('liveTask.initialCapital')">
           <el-input-number v-model="form.initial_capital" v-bind="CAPITAL_INPUT" />
         </el-form-item>
+
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
+                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
       </el-form>
       <template #footer>
         <el-button type="primary" @click="dialogVisible = false">{{ t('common.cancel') }}</el-button>
@@ -172,15 +172,15 @@
         <el-form-item :label="t('liveTask.initialCapital')">
           <el-input-number v-model="editForm.initial_capital" v-bind="CAPITAL_INPUT" />
         </el-form-item>
-        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
-        <ExecutionRulesForm :model-value="editForm.execution_rules" :market="editMarket"
-                            @update:model-value="v => { editForm.execution_rules = v }" @reset="loadEditDefaultRules" />
-
         <el-divider content-position="left">{{ t('liveTask.taskParams') }}</el-divider>
         <ParameterForm v-if="editDefs.length" :defs="editDefs" v-model="editForm.params" />
         <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot)">
           {{ t('paperTrade.noParamDefs') }}
         </div>
+
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="editForm.execution_rules" :market="editMarket"
+                            @update:model-value="v => { editForm.execution_rules = v }" @reset="loadEditDefaultRules" />
       </el-form>
       <template #footer>
         <el-button type="primary" @click="editVisible = false">{{ t('common.cancel') }}</el-button>
