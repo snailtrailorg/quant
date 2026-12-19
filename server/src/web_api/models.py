@@ -16,6 +16,7 @@ class UserCreate(BaseModel):
 class StrategyConfig(BaseModel):
     id: str
     name: str
+    description: str = ""
     type: str
     symbol: str
     adapter: str

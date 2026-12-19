@@ -23,12 +23,6 @@
         </el-table-column>
         <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
         <el-table-column prop="description" :label="t('common.description')" min-width="260" show-overflow-tooltip />
-        <el-table-column prop="params" :label="t('factors.paramsCol')" min-width="150">
-          <template #default="{ row }">
-            <el-tag v-for="(v, k) in (row.params || {})" :key="k" size="small" style="margin: 2px">{{ k }}={{ v }}</el-tag>
-            <span v-if="!row.params || !Object.keys(row.params).length"></span>
-          </template>
-        </el-table-column>
         <el-table-column prop="type" :label="t('common.type')" min-width="125">
           <template #default="{ row }">
             <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
@@ -48,10 +42,8 @@
           <template #default="{ row }">
             <span style="display: inline-flex; align-items: center; gap: 4px">
               <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" />
-              <span v-if="row.read_only" style="display: inline-flex">
-                <IconBtn size="small" :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(row)" />
-              </span>
-              <template v-else>
+              <IconBtn size="small" :icon="CopyDocument" :title="t('factors.clone')" @click="onClone(row)" />
+              <template v-if="!row.read_only">
                 <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
                   <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
                 </span>

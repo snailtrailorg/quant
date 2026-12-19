@@ -128,7 +128,7 @@ def _valid_freqs(freqs) -> list[str]:
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_names, last_backtest_run_id, last_backtest_return_pct, last_backtest_at FROM strategy_config ORDER BY id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_names, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description FROM strategy_config ORDER BY id")
         rows = cur.fetchall()
     refs_map = strategy_reference_counts()
     out = []
@@ -145,6 +145,7 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
             "factor_names": fnames,
             "last_backtest_run_id": r[19], "last_backtest_return_pct": r[20],
             "last_backtest_at": r[21],
+            "description": r[22] or "",
             "refs": refs_map.get(r[0], {"backtest": 0, "paper": 0, "live": 0, "total": 0}),
         })
     return out
@@ -185,10 +186,10 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
     _params_clean = _clean_strategy_params(req.params)
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO strategy_config (id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
+            "INSERT INTO strategy_config (id, name, description, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
             "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, factor_names) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (req.id, req.name, req.type, req.symbol, req.adapter, req.enabled,
+            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (req.id, req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
              jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
@@ -254,10 +255,10 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         cur = conn.execute("SELECT factors, aggregator FROM strategy_config WHERE id=%s", (sid,))
         old = cur.fetchone()
         conn.execute(
-            "UPDATE strategy_config SET name=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
+            "UPDATE strategy_config SET name=%s, description=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
             "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, signal_freq=%s, exec_freq=%s, "
             "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, factor_names=%s, updated_at=now() WHERE id=%s",
-            (req.name, req.type, req.symbol, req.adapter, req.enabled,
+            (req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
              jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",

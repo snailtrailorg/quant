@@ -20,7 +20,11 @@
     <template v-if="!workspaceOpen">
       <TableShell :data="strategies" storage-key="strategy-main-v2">
         <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="type" :label="t('strategy.type')" width="150" />
+        <el-table-column prop="id" :label="t('strategy.idCol')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
+        <el-table-column prop="type" :label="t('strategy.type')" width="150">
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
+        </el-table-column>
         <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
           <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
         </el-table-column>
@@ -44,20 +48,16 @@
             <span v-else style="color: var(--text-secondary)">—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="actions" :label="t('common.action')" width="320" fixed="right">
+        <el-table-column prop="actions" :label="t('common.action')" width="160" fixed="right">
           <template #default="{ row }">
-            <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
-            <span style="display: inline-flex">
-              <IconBtn size="small" :icon="CopyDocument" :title="t('common.copy')" @click="onCopy(row)" :disabled="navReadonly" />
-            </span>
-            <span style="display: inline-flex">
+            <span style="display: inline-flex; align-items: center; gap: var(--sp-1)">
               <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
-            </span>
-            <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
-              <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
-            </span>
-            <span v-else style="display: inline-flex">
-              <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
+              <IconBtn size="small" :icon="CopyDocument" :title="t('strategy.copyAsNew')" @click="onCopy(row)" :disabled="navReadonly" />
+              <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
+              <span v-if="deleteDisabledReason(row)" style="display: inline-flex" :title="deleteDisabledReason(row)">
+                <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+              </span>
+              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
             </span>
           </template>
         </el-table-column>
@@ -78,6 +78,15 @@
           </el-form-item>
           <el-form-item :label="t('common.name')">
             <el-input v-model="editForm.name" />
+          </el-form-item>
+          <el-form-item :label="t('common.description')">
+            <el-input v-model="editForm.description" />
+          </el-form-item>
+          <el-form-item :label="t('strategy.mode')">
+            <el-radio-group v-model="editForm.mode">
+              <el-radio value="dsl">{{ t('strategy.dslMode') }}</el-radio>
+              <el-radio value="python">{{ t('strategy.pythonMode') }}</el-radio>
+            </el-radio-group>
           </el-form-item>
         </el-form>
 
@@ -101,14 +110,8 @@
         </el-form>
       </div>
 
-      <!-- 右栏：逻辑写法 + 对应配置 -->
+      <!-- 右栏：当前逻辑写法对应配置 -->
       <div class="ws-panel">
-        <div class="ws-section-title">{{ t('strategy.mode') }}</div>
-        <el-radio-group v-model="editForm.mode" style="margin-bottom: var(--sp-4)">
-          <el-radio-button value="dsl">{{ t('strategy.dslMode') }}</el-radio-button>
-          <el-radio-button value="python">{{ t('strategy.pythonMode') }}</el-radio-button>
-        </el-radio-group>
-
         <!-- 因子组合 -->
         <template v-if="editForm.mode === 'dsl'">
           <div class="ws-subtitle">
@@ -260,6 +263,8 @@ const parseStrategyFactors = (raw) => {
 }
 const freqLabel = (v) => v === 'bar_daily' ? t('strategy.freqDaily')
   : v === 'bar_minute' ? t('strategy.freqMinute') : (v || '—')
+const TYPE_KEYS = { astock_analysis: 'typeAstockAnalysis', convertible_t0: 'typeConvertibleT0', crypto_perp: 'typeCryptoPerp' }
+const typeLabel = (v) => TYPE_KEYS[v] ? t('strategy.' + TYPE_KEYS[v]) : (v || '—')
 const deleteDisabledReason = (row) => {
   const c = refsCount(row)
   if (!c.total) return ''
@@ -313,7 +318,7 @@ const DEFAULT_PYTHON_TEMPLATE = `def on_bar(ctx):
 `
 
 const EMPTY_FORM = () => ({
-  id: '', name: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
+  id: '', name: '', description: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
   mode: 'dsl',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
@@ -326,7 +331,7 @@ const EMPTY_FORM = () => ({
 const editForm = ref(EMPTY_FORM())
 const initialSnapshot = ref('')
 const snapshotOf = () => JSON.stringify({
-  id: editForm.value.id, name: editForm.value.name, mode: editForm.value.mode,
+  id: editForm.value.id, name: editForm.value.name, description: editForm.value.description, mode: editForm.value.mode,
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
   drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
   subscribes_tick: editForm.value.subscribes_tick, pythonCode: editForm.value.pythonCode,
@@ -369,6 +374,7 @@ const onCopy = (row) => {
     ...EMPTY_FORM(),
     id: row.id + '_copy',
     name: row.name + t('backtest.copySuffix'),
+    description: row.description || '',
     type: row.type || 'astock_analysis',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
@@ -425,6 +431,7 @@ const openEdit = (row) => {
   editForm.value = {
     id: row.id,
     name: row.name,
+    description: row.description || '',
     type: row.type || 'astock_analysis',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
@@ -513,6 +520,7 @@ const saveEdit = async () => {
     const payload = {
       id: editForm.value.id,
       name: editForm.value.name,
+      description: editForm.value.description || '',
       type: editForm.value.type || 'astock_analysis',
       adapter: editForm.value.adapter || 'xtp',
       symbol: '',
