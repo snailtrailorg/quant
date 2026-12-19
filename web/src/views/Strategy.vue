@@ -159,6 +159,20 @@
           </div>
 
           <div class="ws-subtitle" style="margin-top: var(--sp-4)">
+            <span>{{ t('strategy.needsTitle') }}</span>
+            <el-button size="small" type="primary" plain @click="addNeedRow">{{ t('strategy.needsAdd') }}</el-button>
+          </div>
+          <div class="ws-hint">{{ t('strategy.needsHint') }}</div>
+          <div v-for="(nr, i) in editForm.needsRows" :key="i" class="need-row">
+            <el-select v-model="nr.kind" :placeholder="t('strategy.needsKind')" style="width: 200px">
+              <el-option v-for="k in NEED_KINDS" :key="k" :label="k" :value="k" />
+            </el-select>
+            <el-input-number v-model="nr.window" :min="1" :step="1" :precision="0" style="width: 140px" />
+            <el-button size="small" type="danger" plain @click="editForm.needsRows.splice(i, 1)">{{ t('common.delete') }}</el-button>
+          </div>
+          <div v-if="!editForm.needsRows.length" class="ws-empty">{{ t('strategy.needsEmpty') }}</div>
+
+          <div class="ws-subtitle" style="margin-top: var(--sp-4)">
             <span>{{ t('strategy.paramDef') }}</span>
             <el-button size="small" type="primary" plain @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
           </div>
@@ -304,6 +318,7 @@ const EMPTY_FORM = () => ({
   freqs: [], subscribes_tick: false,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   parameterDefs: [],
+  needsRows: [],
   isNew: true,
 })
 const editForm = ref(EMPTY_FORM())
@@ -313,11 +328,17 @@ const snapshotOf = () => JSON.stringify({
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
   drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
   subscribes_tick: editForm.value.subscribes_tick, pythonCode: editForm.value.pythonCode,
-  parameterDefs: editForm.value.parameterDefs,
+  parameterDefs: editForm.value.parameterDefs, needsRows: editForm.value.needsRows,
 })
 const markClean = () => { initialSnapshot.value = snapshotOf() }
 const formDirty = computed(() => workspaceOpen.value && snapshotOf() !== initialSnapshot.value)
 
+const NEED_KINDS = ['bar_minute', 'bar_daily', 'bar_1min', 'bar_5min', 'bar_15min', 'bar_30min', 'bar_1h', 'bar_4h', 'static_list', 'tick_trade', 'tick_orderbook']
+const addNeedRow = () => {
+  editForm.value.needsRows.push({ kind: 'bar_minute', window: 100 })
+}
+const needsFromParams = (p) => Object.entries(p?.needs && typeof p.needs === 'object' ? p.needs : {})
+  .map(([kind, window]) => ({ kind, window: Number(window) || 0 }))
 const addParamDef = () => {
   editForm.value.parameterDefs.push({
     name: '', type: 'number', label: '', default: 0,
@@ -357,6 +378,7 @@ const onCopy = (row) => {
     subscribes_tick: !!row.subscribes_tick,
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
     parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
+    needsRows: needsFromParams(row.params),
     isNew: true,
   }
   codeValid.value = null
@@ -409,6 +431,7 @@ const openEdit = (row) => {
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
     parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
+    needsRows: needsFromParams(row.params),
     drive_freq: row.drive_freq || 'bar_minute',
     freqs: [...(row.freqs || [])],
     subscribes_tick: !!row.subscribes_tick,
@@ -471,8 +494,19 @@ const saveEdit = async () => {
   saving.value = true
   try {
     const isPython = editForm.value.mode === 'python'
+    const needsObj = {}
+    if (isPython) {
+      for (const nr of editForm.value.needsRows) {
+        if (nr.kind && nr.window != null) needsObj[nr.kind] = Number(nr.window)
+      }
+    }
     const params = isPython
-      ? { mode: 'python', python_code: editForm.value.pythonCode, parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name) }
+      ? {
+          mode: 'python',
+          python_code: editForm.value.pythonCode,
+          parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name),
+          ...(Object.keys(needsObj).length ? { needs: needsObj } : {}),
+        }
       : { mode: 'dsl' }
     const payload = {
       id: editForm.value.id,
@@ -573,6 +607,17 @@ onUnmounted(() => window.removeEventListener('beforeunload', handleBeforeUnload)
   color: var(--text-secondary);
   font-size: var(--fs-foot);
   padding: var(--sp-2) 0;
+}
+.ws-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-foot);
+  margin-bottom: var(--sp-2);
+}
+.need-row {
+  display: flex;
+  gap: var(--sp-2);
+  align-items: center;
+  margin-bottom: var(--sp-2);
 }
 .ws-inline-field {
   display: flex;

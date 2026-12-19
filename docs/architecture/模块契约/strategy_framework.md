@@ -62,6 +62,9 @@ class StrategyContext:                        # Python 模式用户唯一可用 
     get_full_history(n=20) -> list[dict]
     get_param(key, default=None)              # 任务级 + 策略级参数
     get_factor(name, **kwargs) -> float       # 调注册因子（预置/自定义）
+    drive_freq -> str                         # 当前回调触发频率
+    get_full_history(n=20) -> list[dict]
+    series(kind, n, *, field=None, scope="self") -> list[dict]   # 需策略级 needs 声明
     buy(volume=None, price_type=None) -> Signal   # 省略用任务级执行规则，显式传参优先
     sell(volume=None, price_type=None) -> Signal
     hold(reason="") -> Signal
@@ -73,7 +76,7 @@ class Action(Enum): BUY=1 / SELL=2 / HOLD=0
 @dataclass StrategyConfig:
     id / name / type / symbol / adapter / enabled / factors: list[dict]
     aggregator: dict / risk: dict / params: dict
-    # params 含 mode('dsl'=因子组合 / 'python') / python_code / parameter_defs
+    # params 含 mode('dsl'=因子组合 / 'python') / python_code / parameter_defs / needs({kind:window})
     execution_rules: dict | None   # 任务级执行规则；None=回退旧 params（兼容旧配置）
 @dataclass SignalAggregator: weights / threshold_buy=0.3 / threshold_sell=-0.3 / method
 
@@ -315,6 +318,7 @@ set_config_provider(_market_config_provider)   # quant_common.session 的市场�
 ## 增量（2026-08-19 链条打磨）
 - **执行规则（任务级，2026-12-19）**：规则归一/默认/换算单一实现在 `strategy_framework/execution_rules.py`（normalize_execution_rules / default_execution_rules / resolve_volume_from_rules）；归属 backtest_runs/live_task.execution_rules，策略 params 不再承载；`_resolve_volume` 读任务规则，方向感知（SELL 持仓/清仓；BUY 可用资金；A股整百/加密浮点），失败降级 SHARES 100
 - **因子模式 Signal 回填**：聚合后自动填 price=close + volume（按任务规则推导）+ price_type/order_validity（任务规则）；Python `ctx.buy/sell` 显式 volume/price_type 优先，order_validity 用任务规则；回测引擎通过注入的模拟现金/持仓走同一换算
+- **策略级 needs（2026-12-19）**：Python 代码在策略 params.needs 声明 {kind:window}（normalize_strategy_needs 写侧词表+供给校验，路由 400 NEEDS_INVALID）；aggregate_needs 合并策略 needs 与因子 needs（同 kind max）；StrategyContext 暴露 drive_freq/get_full_history/series，python_code 可直接读取预取数据
 - **DSL 窗口函数**：mean/std/max/min/ema/rsi/slope/avevol（AST 预处理：窗口位裸 Name→字符串；嵌套/表达式入参/未知名抛异常）
 - **double_low 真实现**：convertible_terms 转股价+bar_1d 正股昨收 → 转股价值溢价
 - `_warmup_history(symbol, n=100)` 窗口参数化（上限 500）

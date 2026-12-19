@@ -869,10 +869,31 @@ class StrategyContext:
         """取当前 bar 的字段值。字段: close/open/high/low/volume/ts"""
         return self._bar.get(field, default)
 
+    @property
+    def drive_freq(self) -> str:
+        """当前回调触发频率（bar_minute / bar_daily / bar_5min 等）。"""
+        return getattr(self, "_drive_freq", None) or "bar_minute"
+
     def get_history(self, n: int = 20) -> list[float]:
-        """取最近 n 根 bar 的 close 价格列表（不含当前 bar）。"""
+        """取当前回调频率最近 n 根 bar 的 close 价格列表（不含当前 bar）。"""
         closes = [h.get("close", 0) for h in self._history[-n:]] if self._history else []
         return closes
+
+    def get_full_history(self, n: int = 20) -> list[dict]:
+        """取当前回调频率最近 n 根 bar 完整 dict 列表（不含当前 bar）。"""
+        return list(self._history[-n:]) if self._history else []
+
+    def series(self, freq: str, n: int, *, field: str | None = None, scope: str = "self") -> list[dict]:
+        """统一历史序列接口：可取任意已供给频率的历史窗（需在策略 needs 中声明）。
+
+        freq 为驱动频率（如 bar_minute/bar_daily）时返回对应已收盘历史；
+        其它频率/静态/事件数据由运行时按策略级 needs 预取到 ctx.data。
+        """
+        _bc = getattr(self, "_bar_ctx", None)
+        if _bc is None:
+            return []
+        return _bc.series(freq, n, field=field, scope=scope)
+
     def get_param(self, key: str, default=None):
         """取策略参数（由 Web 编辑页配置）。"""
         return self._params.get(key, default)

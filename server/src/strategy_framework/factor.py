@@ -161,6 +161,17 @@ def merge_needs(needs: dict | None) -> dict[str, int]:
     return validate_needs(needs)
 
 
+def normalize_strategy_needs(raw) -> dict[str, int]:
+    """策略级 needs 声明（仅代码直接使用数据时声明）——词表+供给校验，写侧 400 化。"""
+    if raw in (None, ""):
+        return {}
+    if not isinstance(raw, dict):
+        raise NeedsError("needs 必须是 {数据类型: 窗口正整数} 对象")
+    needs = validate_needs(raw)
+    validate_supplied_needs(needs)
+    return needs
+
+
 def register_factor(name: str, *, category: str = "custom",
                     needs: dict[str, int] | None = None,
                     selectable: bool = True, **kwargs):
@@ -259,6 +270,14 @@ def aggregate_needs(strategy) -> dict[str, int]:
     其窗口需求由用户代码 get_history(n) 自理）。
     """
     agg: dict[str, int] = {}
+    # 策略级 needs（Python 代码直接使用数据时声明；与因子 needs 合并，同 kind 取 max）
+    _params = getattr(getattr(strategy, "config", None), "params", None)
+    if isinstance(_params, dict) and isinstance(_params.get("needs"), dict) and _params["needs"]:
+        try:
+            for _k, _v in validate_needs(_params["needs"]).items():
+                agg[_k] = max(agg.get(_k, 0), int(_v))
+        except NeedsError as _e:
+            _logger.warning("策略级 needs 非法（忽略）: %s", _e)
     for fc in getattr(getattr(strategy, "config", None), "factors", None) or []:
         name = fc.get("name", "")
         if name.startswith("dsl:"):

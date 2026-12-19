@@ -100,6 +100,22 @@ def _build_factor_names(factors) -> dict:
     return {lang: ", ".join(vals) for lang, vals in parts.items()}
 
 
+def _clean_strategy_params(params) -> dict:
+    """规整策略 params：needs（策略级数据依赖）走词表+供给校验，非法 400。"""
+    from src.strategy_framework.factor import NeedsError, normalize_strategy_needs
+    out = dict(params or {}) if isinstance(params, dict) else {}
+    if "needs" in out:
+        try:
+            needs = normalize_strategy_needs(out.get("needs"))
+        except (NeedsError, ValueError) as e:
+            raise ApiError(400, "NEEDS_INVALID", str(e))
+        if needs:
+            out["needs"] = needs
+        else:
+            out.pop("needs", None)
+    return out
+
+
 def _valid_freqs(freqs) -> list[str]:
     """批203 §4.4：freq 白名单 + 数上限（事件风暴防护，写侧拒）。"""
     out = [f for f in (freqs or []) if f in ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h", "bar_minute")]
@@ -166,13 +182,14 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
         _forbidden = _check_ast_blacklist((req.params or {}).get("python_code", ""))
         if _forbidden:
             raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
+    _params_clean = _clean_strategy_params(req.params)
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO strategy_config (id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
             "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, factor_names) "
             "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (req.id, req.name, req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
+             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
@@ -232,6 +249,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         _forbidden = _check_ast_blacklist(req.params.get("python_code", ""))
         if _forbidden:
             raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
+    _params_clean = _clean_strategy_params(req.params)
     with get_conn() as conn:
         cur = conn.execute("SELECT factors, aggregator FROM strategy_config WHERE id=%s", (sid,))
         old = cur.fetchone()
@@ -240,7 +258,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
             "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, signal_freq=%s, exec_freq=%s, "
             "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, factor_names=%s, updated_at=now() WHERE id=%s",
             (req.name, req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(req.params),
+             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
