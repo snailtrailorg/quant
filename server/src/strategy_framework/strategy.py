@@ -93,6 +93,8 @@ class StrategyConfig:
     # 批202 旧配置兼容（DB 存量行仍读这两列，构造后映射为 freqs）
     signal_freq: str = ""
     exec_freq: str = ""
+    # 任务级执行规则（数量方式/价格类型/有效期）；缺省时回退旧 params 字段（兼容旧配置/测试）
+    execution_rules: dict | None = None
 
 
 # ——— Strategy 基类 ———
@@ -211,6 +213,11 @@ class Strategy:
         self.id = config.id
         self.symbol = config.symbol
         self.config = config
+        from .execution_rules import legacy_execution_rules, normalize_execution_rules
+        if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
+            self._execution_rules = normalize_execution_rules(config.execution_rules, strict=False)
+        else:
+            self._execution_rules = legacy_execution_rules(getattr(config, "params", None))
         self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
         self.freqs = list(getattr(config, "freqs", None) or [])
         # 批203：兼容已上产批202 的旧配置（signal_freq/exec_freq → freqs 映射）
@@ -319,10 +326,24 @@ class Strategy:
             return
         sig.symbol = getattr(sig, "symbol", "") or self.symbol
         sig.price = sig.price or price
-        sig.volume = self._resolve_volume(sig, price)
-        sig.price_type = self._param("price_type", "LIMIT")
-        sig.order_validity = self._param("order_validity", "DAY")
+        self._apply_execution_rules(sig, price, respect_explicit=False)
         self.place_order(sig)
+
+    def _apply_execution_rules(self, sig, price: float, *, respect_explicit: bool = True):
+        """用任务级执行规则补齐信号（数量/价格类型/有效期）。
+
+        respect_explicit=True（Python 代码路径）：代码显式传入的 volume/price_type 优先，
+        未传用任务规则；order_validity 一律用任务规则（ctx API 无此参数）。
+        """
+        rules = self._execution_rules
+        sig.price = getattr(sig, "price", 0) or price
+        vol = getattr(sig, "volume", None)
+        if not respect_explicit or vol is None:
+            sig.volume = self._resolve_volume(sig, price)
+        if not respect_explicit or not getattr(sig, "price_type", None):
+            sig.price_type = rules["price_type"]
+        if not respect_explicit or not getattr(sig, "order_validity", None):
+            sig.order_validity = rules["order_validity"]
 
     def dispatch_bar(self, bar: dict, freq: str,
                      history: list[dict] | None = None):
@@ -361,39 +382,39 @@ class Strategy:
         持仓来源 position_snapshot（ST2 真相源，direction != 'direction_short'）。查询失败 →
         告警+降级 SHARES 100（不拒单，风险随信号下发）。
         """
-        vt = self._param("volume_type", "SHARES")
+        from .execution_rules import resolve_volume_from_rules
+        rules = self._execution_rules
+        vt = rules["volume_type"]
         is_sell = getattr(getattr(sig, "action", None), "name", "") == "SELL"
+        if vt == "SHARES":
+            return float(rules.get("volume", 100))
+        provider = getattr(self, "_bt_portfolio_provider", None)
+        if provider is not None:
+            try:
+                cash, held = provider()
+                return resolve_volume_from_rules(
+                    rules, "SELL" if is_sell else "BUY", price, cash, held, self._is_crypto())
+            except Exception as e:
+                logger.warning("回测执行规则数量换算失败，降级 SHARES 100: %s", e)
+                return 100.0
         try:
-            if vt in ("PERCENT", "ALL_IN"):
-                if is_sell:
-                    held = self._held_volume()
-                    if held <= 0:
-                        return 0   # 无持仓可卖——SC3 拦截（非静默）
-                    if vt == "ALL_IN":
-                        return held
-                    pct = float(self._param("volume_pct", 10)) / 100.0
-                    if self._is_crypto():
-                        return max(0.0, held * pct)   # crypto float（盲审 A-1：int 截断小持仓恒 0）
-                    return max(0, int(held * pct / 100) * 100)   # A股整百
-                # BUY：可用资金口径——优先快照 available_cash（DB 优化批 2026-08-21，审计 F4.1：
-                # 原总资产-持仓成本近似在多策略共账户时合计超配）；无该列数据退化旧口径
-                avail_cash = self._available_cash()
-                if avail_cash is not None and avail_cash >= 0:
-                    cash = avail_cash
-                else:
-                    total = self._latest_total_value()
-                    held_value = self._held_value()
-                    cash = max(0.0, total - held_value)
-                if vt == "ALL_IN":
-                    base = cash
-                else:
-                    base = cash * (float(self._param("volume_pct", 10)) / 100.0)
-                if self._is_crypto():
-                    return max(0.0, base / price) if price > 0 else 0   # crypto float（盲审 A-1）
-                return max(0, int(base / price / 100) * 100) if price > 0 else 0
+            if is_sell:
+                held = self._held_volume()
+                if held <= 0:
+                    return 0   # 无持仓可卖——SC3 拦截（非静默）
+                return resolve_volume_from_rules(rules, "SELL", price, 0, held, self._is_crypto())
+            # BUY：可用资金口径——优先快照 available_cash；无该列数据退化旧口径
+            avail_cash = self._available_cash()
+            if avail_cash is not None and avail_cash >= 0:
+                cash = avail_cash
+            else:
+                total = self._latest_total_value()
+                held_value = self._held_value()
+                cash = max(0.0, total - held_value)
+            return resolve_volume_from_rules(rules, "BUY", price, cash, 0, self._is_crypto())
         except Exception as e:
             logger.warning("PERCENT/ALL_IN 资产/持仓查询失败，降级 SHARES 100: %s", e)
-        return float(self._param("volume", 100))
+        return float(rules.get("volume", 100))
 
     def _held_volume(self) -> int:
         """本 symbol **可卖**持仓量（ST2 position_snapshot 真相源；SELL 口径）。
@@ -858,21 +879,21 @@ class StrategyContext:
 
     # ——— 下单 ———
 
-    def buy(self, volume: float = 100, price_type: str = "LIMIT") -> Signal:
-        """买入信号。仍走风控 check_order 前置。"""
+    def buy(self, volume: float | None = None, price_type: str | None = None) -> Signal:
+        """买入信号。volume/price_type 省略=用任务级执行规则，显式传入=代码覆盖。"""
         self._signal = Signal(
             action=Action.BUY, symbol=self.symbol, volume=volume,
             price=self._bar.get("close", 0), price_type=price_type,
-            reason="Python 策略买入",
+            order_validity=None, reason="Python 策略买入",
         )
         return self._signal
 
-    def sell(self, volume: float = 100, price_type: str = "LIMIT") -> Signal:
-        """卖出信号。"""
+    def sell(self, volume: float | None = None, price_type: str | None = None) -> Signal:
+        """卖出信号。volume/price_type 省略=用任务级执行规则，显式传入=代码覆盖。"""
         self._signal = Signal(
             action=Action.SELL, symbol=self.symbol, volume=volume,
             price=self._bar.get("close", 0), price_type=price_type,
-            reason="Python 策略卖出",
+            order_validity=None, reason="Python 策略卖出",
         )
         return self._signal
 
@@ -966,6 +987,7 @@ class PythonStrategy(Strategy):
             if sig is None:
                 sig = self._ctx._signal
             if sig and sig.action != Action.HOLD:
+                self._apply_execution_rules(sig, sig.price or bar.get("close", 0), respect_explicit=True)
                 self.place_order(sig)
             return sig
         return None

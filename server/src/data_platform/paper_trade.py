@@ -20,11 +20,11 @@ def list_paper_task_rows(status: str | None = None) -> list[tuple]:
     """列纸上任务原始行（mode='paper'）——`GET /api/paper-trade` 的数据面。
 
     返回列序：id, name, strategy_id, symbol, params, status,
-    account_code, initial_capital, created_at, account_name（JOIN trade_interface 取名）。
+    account_code, initial_capital, created_at, account_name（JOIN trade_interface 取名）, execution_rules。
     """
     from src.data_platform.db import get_conn
     _base = ("SELECT lt.id, lt.name, lt.strategy_id, lt.symbol, lt.params, lt.status, "
-             "lt.account_code, lt.initial_capital, lt.created_at, ti.name "
+             "lt.account_code, lt.initial_capital, lt.created_at, ti.name, lt.execution_rules "
              "FROM live_task lt LEFT JOIN trade_interface ti ON ti.code=lt.account_code "
              "WHERE lt.mode='paper' ")
     with get_conn() as conn:
@@ -69,7 +69,7 @@ def update_task_fields(tid: int, fields: dict) -> bool:
     导致「以为改了其实没改」的静默失败——本仓在录缺陷类）。
     恒刷 updated_at。返回是否有行被更新（False=任务不存在）。
     """
-    allowed = ("name", "initial_capital", "params")
+    allowed = ("name", "initial_capital", "params", "execution_rules")
     unknown = [k for k in fields if k not in allowed]
     if unknown:
         raise ValueError(f"update_task_fields 白名单外字段: {unknown}（调用方组装错误）")

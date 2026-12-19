@@ -11,7 +11,7 @@ b189_counts :: k,val
 b189_ds_map :: old_id,code
 b189_slot_backup :: account_id,provider,terminal_id,holder,boot_epoch,heartbeat
 b189_td_mapping_expect :: td_code
-backtest_runs :: id,strategy_config_id,symbols,params,mode,status,summary_metrics,task_id,created_at,finished_at,symbol_params,source,fetched_at,dataset_version
+backtest_runs :: id,strategy_config_id,symbols,params,mode,status,summary_metrics,task_id,created_at,finished_at,symbol_params,source,fetched_at,dataset_version,execution_rules
 backtest_symbols :: id,run_id,symbol,status,result,created_at
 balancesheet :: ts_code,ann_date,end_date,report_type,total_assets,total_cur_assets,total_nca,total_liab,total_cur_liab,total_ncl,total_hldr_eqy_exc_min_int,money_cap,goodwill,raw_json
 band_rules :: exchange,board,pct_normal,pct_st,has_limit_band,order_range_mode,order_range_lower_pct,order_range_upper_pct
@@ -48,7 +48,7 @@ im_bot_config :: id,provider,name,description,default_role,lang,enabled,priority
 im_bot_users :: id,bot_id,im_user_id,role,created_at,user_id
 income :: ts_code,ann_date,end_date,report_type,total_revenue,revenue,total_profit,n_income,n_income_attr_p,basic_eps,diluted_eps,rd_exp,raw_json
 listed_fund_basic :: ts_code,name,management,fund_type,invest_type,list_date,fund_scale,management_fee,tracking_error
-live_task :: id,name,strategy_id,symbol,params,strategy_snapshot,status,task_id,systemd_unit,initial_capital,created_at,updated_at,owner_username,mode,account_code
+live_task :: id,name,strategy_id,symbol,params,strategy_snapshot,status,task_id,systemd_unit,initial_capital,created_at,updated_at,owner_username,mode,account_code,execution_rules
 live_trading_config :: market,enabled,updated_at
 llm_model_config :: id,name,provider,model,api_key_encrypted,base_url,context_window,supports_tools,max_output_tokens,temperature,enabled,created_at,updated_at,max_input_tokens,position
 llm_usage :: id,ts,provider,model,input_tokens,output_tokens,latency_ms,success,error_type,caller

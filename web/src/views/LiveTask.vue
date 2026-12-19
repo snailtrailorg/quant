@@ -166,10 +166,14 @@
         <el-form-item :label="t('common.symbol')">
           <!-- 链条打磨#20：标的搜索下拉（asset_static_info；此前纯手输无校验） -->
           <el-select v-model="form.symbol" filterable remote :remote-method="searchSymbols"
-                     :loading="symbolSearching" :placeholder="t('liveTask.phSymbol')" style="width: 100%">
+                     :loading="symbolSearching" :placeholder="t('liveTask.phSymbol')" style="width: 100%" @change="loadDefaultRules(false)">
             <el-option v-for="sym in symbolOptions" :key="sym" :label="sym" :value="sym" />
           </el-select>
         </el-form-item>
+
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
+                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
 
         <el-divider content-position="left">{{ t('liveTask.taskParams') }}</el-divider>
         <ParameterForm v-if="parameterDefs.length" :defs="parameterDefs" v-model="form.params" />
@@ -204,6 +208,10 @@
         <el-form-item :label="t('liveTask.initialCapital')">
           <el-input-number v-model="editForm.initial_capital" v-bind="CAPITAL_INPUT" />
         </el-form-item>
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="editForm.execution_rules" :market="editMarket"
+                            @update:model-value="v => { editForm.execution_rules = v }" @reset="loadEditDefaultRules" />
+
         <el-divider content-position="left">{{ t('liveTask.taskParams') }}</el-divider>
         <ParameterForm v-if="editDefs.length" :defs="editDefs" v-model="editForm.params" />
         <div v-else style="color: var(--text-secondary); font-size: var(--fs-foot)">
@@ -223,9 +231,10 @@ import { ref, computed, onMounted, inject, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import api, { getLiveTasks, createLiveTask, updateLiveTask, startLiveTask, stopLiveTask, deleteLiveTask, getFreezeEvents, unfreezeLiveTask, getStrategies, getTdInterfaces, apiErr } from '../api'
+import api, { getLiveTasks, createLiveTask, updateLiveTask, startLiveTask, stopLiveTask, deleteLiveTask, getFreezeEvents, unfreezeLiveTask, getStrategies, getTdInterfaces, getExecutionRuleDefaults, apiErr } from '../api'
 import { CAPITAL_INPUT } from '../utils/inputRanges'
 import ParameterForm from '../components/ParameterForm.vue'
+import ExecutionRulesForm from '../components/ExecutionRulesForm.vue'
 import StatusTag from '../components/StatusTag.vue'
 import TableShell from '../components/TableShell.vue'
 import ColumnSettings from '../components/ColumnSettings.vue'
@@ -271,10 +280,30 @@ const searchSymbols = async (q) => {
 const dialogVisible = ref(false)
 const saving = ref(false)
 const parameterDefs = ref([])
+const DEFAULT_EXEC_RULES = { volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
 const form = ref({
   name: '', strategy_id: '', symbol: '', params: {},
   account_id: '', initial_capital: 1000000,
+  executionRules: { ...DEFAULT_EXEC_RULES }, rulesTouched: false, ruleMarket: '',
 })
+const editMarket = ref('')
+const onRulesUpdate = (v) => { form.value.executionRules = v; form.value.rulesTouched = true }
+const loadDefaultRules = async (force = false) => {
+  if (!force && form.value.rulesTouched) return
+  try {
+    const res = await getExecutionRuleDefaults(form.value.symbol || '')
+    if (res?.rules) form.value.executionRules = res.rules
+    form.value.ruleMarket = res?.market || ''
+    if (force) form.value.rulesTouched = false
+  } catch { /* keep fallback */ }
+}
+const loadEditDefaultRules = async () => {
+  try {
+    const res = await getExecutionRuleDefaults(editRow.value?.symbol || '')
+    if (res?.rules) editForm.value.execution_rules = res.rules
+    editMarket.value = res?.market || ''
+  } catch { /* keep current */ }
+}
 
 // 批17 17B：列显隐（方案圈定——bars/md_mode/账户列低频默认隐；名称/操作/展开锁定不进 defs）
 const taskColDefs = computed(() => [
@@ -316,10 +345,14 @@ const onStrategyChange = (sid) => {
   }
 }
 
-const openCreate = () => {
-  form.value = { name: '', strategy_id: '', symbol: '', params: {}, account_id: '', initial_capital: 1000000 }
+const openCreate = async () => {
+  form.value = {
+    name: '', strategy_id: '', symbol: '', params: {}, account_id: '', initial_capital: 1000000,
+    executionRules: { ...DEFAULT_EXEC_RULES }, rulesTouched: false, ruleMarket: '',
+  }
   parameterDefs.value = []
   dialogVisible.value = true
+  await loadDefaultRules(true)
 }
 
 const save = async () => {
@@ -328,7 +361,11 @@ const save = async () => {
   }
   saving.value = true
   try {
-    await createLiveTask(form.value)
+    await createLiveTask({
+      name: form.value.name, strategy_id: form.value.strategy_id, symbol: form.value.symbol,
+      params: form.value.params, account_id: form.value.account_id,
+      initial_capital: form.value.initial_capital, execution_rules: form.value.executionRules,
+    })
     ElMessage.success(t('common.createSuccess'))
     dialogVisible.value = false
     await load()
@@ -428,16 +465,18 @@ const onDelete = async (row) => {
 const editVisible = ref(false)
 const editRow = ref(null)
 const editDefs = ref([])
-const editForm = ref({ name: '', initial_capital: 0, params: {} })
+const editForm = ref({ name: '', initial_capital: 0, params: {}, execution_rules: { ...DEFAULT_EXEC_RULES } })
 const openEdit = (row) => {
   editRow.value = row
   editForm.value = {
     name: row.name,
     initial_capital: row.initial_capital ?? 0,
     params: { ...(row.params || {}) },   // 现值回填（浅拷贝展开，防表格行被就地改）
+    execution_rules: { ...DEFAULT_EXEC_RULES, ...(row.execution_rules || {}) },
   }
   const s = strategies.value.find(x => x.id === row.strategy_id)
   editDefs.value = s?.params?.parameter_defs || []
+  editMarket.value = ''
   editVisible.value = true
 }
 const saveEdit = async () => {
@@ -448,6 +487,7 @@ const saveEdit = async () => {
       name: editForm.value.name,
       initial_capital: editForm.value.initial_capital,
       params: editForm.value.params,
+      execution_rules: editForm.value.execution_rules,
     })
     ElMessage.success(t('common.save') + ' ✓')
     editVisible.value = false

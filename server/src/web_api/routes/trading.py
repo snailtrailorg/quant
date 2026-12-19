@@ -44,7 +44,7 @@ def list_live_tasks(status: str | None = None,
     """
     with get_conn() as conn:
         _base = ("SELECT lt.id, lt.name, lt.strategy_id, lt.symbol, lt.params, lt.status, "
-                 "lt.account_code, lt.initial_capital, lt.created_at, ti.name "
+                 "lt.account_code, lt.initial_capital, lt.created_at, ti.name, lt.execution_rules "
                  "FROM live_task lt LEFT JOIN trade_interface ti ON ti.code=lt.account_code ")
         _filter = "lt.mode='live'"
         if status:
@@ -72,6 +72,7 @@ def list_live_tasks(status: str | None = None,
                     "status": r[5], "account_id": r[6], "initial_capital": float(r[7]) if r[7] else None,
                     "created_at": str(r[8]) if r[8] else None,
                     "account_name": r[9],
+                    "execution_rules": (json.loads(r[10]) if isinstance(r[10], str) and r[10] else (r[10] if isinstance(r[10], dict) else {})),
                     "md_mode": (h.get("md") if h else None) or (json.loads(r[4]) if isinstance(r[4], str) else (r[4] or {})).get("md_mode") or "hub",
                     "lag": float(h["lag"]) if h.get("lag") not in (None, "", "-1") else (float(h["lag"]) if h.get("lag") == "-1" else None),
                     "bars": int(h["bars"]) if h.get("bars") else 0,
@@ -157,6 +158,17 @@ def create_live_task(body: dict = Body(...),
     if err:
         raise ApiError(400, "PARAM_INVALID", f"参数值错误: {err}")
 
+    # 执行规则（任务级）：未传按标的市场默认；创建时固化，后续改策略/改规则须重建/重启生效
+    from src.strategy_framework.execution_rules import default_execution_rules, normalize_execution_rules
+    _raw_rules = body.get("execution_rules")
+    if _raw_rules is None:
+        execution_rules = default_execution_rules(symbol)
+    else:
+        try:
+            execution_rules = normalize_execution_rules(_raw_rules)
+        except ValueError as _e:
+            raise ApiError(400, "EXECUTION_RULES_INVALID", str(_e))
+
     # 构建策略快照（创建时固化，后续改策略不影响）
     strategy_snapshot = {
         "id": row[0], "name": row[1], "type": row[2],
@@ -190,10 +202,10 @@ def create_live_task(body: dict = Body(...),
                            f"account {account_id} 不允许交易品种 {symbol}（三维 category/exchange/board 权限）")
         cur = conn.execute(
             "INSERT INTO live_task (name, strategy_id, symbol, params, strategy_snapshot, status, "
-            "account_code, initial_capital, owner_username, mode) "
-            "VALUES (%s,%s,%s,%s,%s,'pending',%s,%s,%s,%s) RETURNING id",
+            "account_code, initial_capital, owner_username, mode, execution_rules) "
+            "VALUES (%s,%s,%s,%s,%s,'pending',%s,%s,%s,%s,%s) RETURNING id",
             (name, strategy_id, symbol, json.dumps(merged_params), json.dumps(strategy_snapshot),
-             account_id, initial_capital, payload["username"], mode))
+             account_id, initial_capital, payload["username"], mode, json.dumps(execution_rules)))
         task_id = cur.fetchone()[0]
         conn.commit()
     audit_log(payload["username"], "create_live_task",
@@ -397,13 +409,20 @@ def update_live_task(tid: int, body: dict = Body(...),
         if _err:
             raise ApiError(400, "PARAM_INVALID", f"参数值错误: {_err}")
         _fields["params"] = json.dumps(_merged)
+    if "execution_rules" in body:
+        from src.strategy_framework.execution_rules import normalize_execution_rules
+        try:
+            _er = normalize_execution_rules(body["execution_rules"])
+        except ValueError as _e:
+            raise ApiError(400, "EXECUTION_RULES_INVALID", str(_e))
+        _fields["execution_rules"] = json.dumps(_er, ensure_ascii=False)
     if not _fields:
-        raise ApiError(400, "NOTHING_TO_UPDATE", "无可更新字段（name/params/initial_capital）")
+        raise ApiError(400, "NOTHING_TO_UPDATE", "无可更新字段（name/params/initial_capital/execution_rules）")
     updated = update_task_fields(tid, _fields)
     if not updated:
         raise ApiError(404, "LIVE_TASK_NOT_FOUND", "任务不存在")
     audit_log(payload["username"], "update_live_task",
-              f"task {tid} fields={','.join(k for k in body if k in ('name','params','initial_capital'))}")
+              f"task {tid} fields={','.join(k for k in body if k in ('name','params','initial_capital','execution_rules'))}")
     return {"ok": True, "id": tid}
 
 
@@ -437,6 +456,7 @@ def list_paper_tasks(status: str | None = None,
                     "initial_capital": float(r[7]) if r[7] else None,
                     "created_at": str(r[8]) if r[8] else None,
                     "account_name": r[9], "mode": "paper",
+                    "execution_rules": (json.loads(r[10]) if isinstance(r[10], str) and r[10] else (r[10] if isinstance(r[10], dict) else {})),
                     "bars": int(h["bars"]) if h.get("bars") else 0,
                     "frozen": h.get("frozen") == "1",
                     "hb_age_s": (time.time() - float(h["ts"])) if h.get("ts") else None})

@@ -164,7 +164,18 @@ class BacktestEngine:
         adapter = BacktestAdapter()
         adapter.set_commission(self.commission_rate)
         adapter.set_slippage(self.slippage)   # P0-6：slippage 接线（曾死参）
-        strategy = Strategy.from_config(config, adapter)
+        # 任务级执行规则（回测 run.execution_rules 注入；旧调用无该字段时回退旧 params/每笔股数）
+        from .execution_rules import legacy_execution_rules, normalize_execution_rules
+        if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
+            _rules = normalize_execution_rules(config.execution_rules, strict=False)
+        else:
+            _rules = legacy_execution_rules(getattr(config, "params", None))
+            if shares_per_trade != 100:
+                _rules = {**_rules, "volume_type": "SHARES", "volume": shares_per_trade}
+        import copy as _copy
+        _cfg_eff = _copy.copy(config)
+        _cfg_eff.execution_rules = _rules
+        strategy = Strategy.from_config(_cfg_eff, adapter)
 
         # 批 119：daily_bars 供给契约（声明↔传参一致——双向响亮）
         from .factor import aggregate_needs
@@ -225,14 +236,23 @@ class BacktestEngine:
         if not v["valid"]:
             return BacktestResult(metrics={"error": "防未来函数校验失败", "details": v["warnings"]})
 
-        # 回测模式：跳过风控（monkey-patch，线程安全）
+        # 回测模式：跳过风控（monkey-patch，线程安全）；数量由执行规则在策略层解析（与实盘同口径）
         import src.strategy_framework.strategy as strat_mod
         original_place_order = strat_mod.Strategy.place_order
+        cash = self.initial_capital
+        position = 0
+        strategy._bt_portfolio_provider = lambda: (cash, position)
         def _bt_place_order(self, sig: Signal):
+            vol = getattr(sig, "volume", None)
+            if vol is None:
+                vol = shares_per_trade
+            if not vol or vol <= 0:
+                logger.warning("回测信号数量<=0，丢弃: %s %s (%s)", self.symbol, sig.action.name, sig.reason)
+                return
             order = Order(
                 symbol=self.symbol,
                 action=sig.action.name,
-                volume=shares_per_trade,
+                volume=vol,
                 price=sig.price or adapter._current_bar.get("close", 0),
             )
             adapter.send_order(order)

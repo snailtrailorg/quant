@@ -1746,7 +1746,9 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     pub_key = f"backtest:run:{run_id}:{symbol}"
 
     with get_conn() as conn:
-        cur = conn.execute("SELECT strategy_config_id, params, symbol_params FROM backtest_runs WHERE id=%s", (run_id,))
+        cur = conn.execute(
+            "SELECT strategy_config_id, params, symbol_params, execution_rules FROM backtest_runs WHERE id=%s",
+            (run_id,))
         rr = cur.fetchone()
         if rr:
             cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min FROM strategy_config WHERE id=%s", (rr[0],))
@@ -1830,7 +1832,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         params=merged_params,
         drive_freq=_drive_freq,
         signal_freq=(sc[4] if sc and len(sc) > 4 else "") or "",
-        exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "")
+        exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
+        execution_rules=(json.loads(rr[3]) if rr[3] else None))
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),

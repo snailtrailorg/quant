@@ -13,7 +13,7 @@
           <span style="display: inline-flex; gap: var(--icon-gap); align-items: center">
             <!-- 批23：动作组统一序=筛选→新建→列设置（本页轮询自刷无刷新钮）；状态筛选 RowFilter 多选本地过滤 -->
             <RowFilter v-model="filterStatus" :options="statusOptions" :title="t('common.filter')" />
-            <IconBtn :icon="Plus" :title="t('backtest.create')" @click="showForm = true" :disabled="navReadonly" />
+            <IconBtn :icon="Plus" :title="t('backtest.create')" @click="openCreate" :disabled="navReadonly" />
             <ColumnSettings storage-key="cols.backtest-list" :columns="btColDefs" v-model:visible="btVisible" />
           </span>
         </div>
@@ -95,7 +95,7 @@
         </el-form-item>
         <el-form-item :label="t('common.symbol')">
           <el-input v-model="form.symbolsStr" type="textarea" :rows="2"
-            :placeholder="t('backtest.phSymbols')" />
+            :placeholder="t('backtest.phSymbols')" @blur="loadDefaultRules(false)" />
         </el-form-item>
         <el-form-item :label="t('backtest.pool')">
           <el-select v-model="form.poolId" :placeholder="t('backtest.phPool')" clearable style="width: 100%">
@@ -108,6 +108,10 @@
             <el-button v-for="q in quickRanges" :key="q.label" size="small" text type="primary" @click="form.dateRange = q.range()">{{ q.label }}</el-button>
           </div>
         </el-form-item>
+        <el-divider content-position="left">{{ t('execRules.title') }}</el-divider>
+        <ExecutionRulesForm :model-value="form.executionRules" :market="form.ruleMarket"
+                            @update:model-value="onRulesUpdate" @reset="loadDefaultRules(true)" />
+
         <el-form-item :label="t('backtest.commission')">
           <!-- wd-20 §2.6：万 N select 消灭"默认 5=万5"歧义（万1/万2/万3/万5/自定义） -->
           <el-select v-model="feePreset" style="width: 130px" @change="onFeePreset">
@@ -170,9 +174,10 @@ import ColumnSettings from '../components/ColumnSettings.vue'
 import RowFilter from '../components/RowFilter.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Plus, View, MoreFilled } from '@element-plus/icons-vue'
-import { getBacktests, createBacktest, getStrategies, getPools } from '../api'
+import { getBacktests, createBacktest, getStrategies, getPools, getExecutionRuleDefaults } from '../api'
 import api from '../api'
 import ParameterForm from '../components/ParameterForm.vue'
+import ExecutionRulesForm from '../components/ExecutionRulesForm.vue'
 
 const { t } = useI18n()
 const navReadonly = inject('navReadonly', ref(false))
@@ -187,10 +192,28 @@ const feePreset = ref('5')   // wd-20 §2.6：万 N 预设（'5'=万5 默认档�
 const onFeePreset = (v) => { if (v !== 'custom') form.value.commissionRate = Number(v) }
 const showForm = ref(false)
 const parameterDefs = ref([])
+const DEFAULT_EXEC_RULES = { volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
 const form = ref({
   strategyId: '', poolId: '', symbolsStr: '', dateRange: null, mode: 'parallel', capital: 1000000,
   params: {}, useSymbolParams: false, symbolParamsStr: '', commissionRate: 5,
+  executionRules: { ...DEFAULT_EXEC_RULES }, rulesTouched: false, ruleMarket: '',
 })
+const onRulesUpdate = (v) => { form.value.executionRules = v; form.value.rulesTouched = true }
+const loadDefaultRules = async (force = false) => {
+  if (!force && form.value.rulesTouched) return
+  const syms = (form.value.symbolsStr || '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
+  try {
+    const res = await getExecutionRuleDefaults(syms[0] || '')
+    if (res?.rules) form.value.executionRules = res.rules
+    form.value.ruleMarket = res?.market || ''
+    if (force) form.value.rulesTouched = false
+  } catch { /* 默认保持本地兜底 */ }
+}
+const openCreate = async () => {
+  showForm.value = true
+  form.value.rulesTouched = false
+  await loadDefaultRules(true)
+}
 
 const onStrategyChange = (sid) => {
   const s = strategies.value.find(x => x.id === sid)
@@ -291,6 +314,7 @@ const submitRun = async () => {
         ...form.value.params,
       },
       ...(Object.keys(symbolParams).length ? { symbol_params: symbolParams } : {}),
+      execution_rules: form.value.executionRules,
     }
     await createBacktest(payload)
     ElMessage.success(t('backtest.submitted'))
@@ -305,7 +329,7 @@ onUnmounted(() => clearInterval(pollTimer))
 onMounted(async () => {
   // P2-4：URL 预填（策略页"发起回测"深链 ?strategy=）
   const pre = route.query.strategy   // B-P1-5:history 路由,深链读 query
-  if (pre) { showForm.value = true; form.value.strategyId = String(pre) }
+  if (pre) { showForm.value = true; form.value.strategyId = String(pre); loadDefaultRules(true) }
   pollTimer = setInterval(() => { if (runs.value.some(r => r.status === 'running')) loadRuns() }, 5000)
   // 批9：三源互不依赖→并发（pools 保留独立 catch；轮询 timer 查 runs 空数组安全）
   await Promise.all([

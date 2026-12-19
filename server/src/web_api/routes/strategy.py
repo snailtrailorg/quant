@@ -6,7 +6,7 @@ import json
 import logging
 import subprocess
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from src.data_platform.config_store import (
     create_strategy_schedule, delete_strategy_schedule, get_strategy_schedule,
@@ -321,6 +321,17 @@ def verify_strategy(sid: str, body: dict = Body(default={}), payload: dict = Dep
 
 
 # --- 因子 + 三账对账（#2 + #7） ---
+
+@router.get("/api/execution-rule-defaults")
+def execution_rule_defaults_api(symbol: str = Query(""),
+                                payload: dict = Depends(require_perm("read"))):
+    """按标的/市场返回默认执行规则（任务创建表单预填用）。"""
+    from src.quant_common.markets import market_of_symbol
+    from src.strategy_framework.execution_rules import default_execution_rules
+    sym = symbol or ""
+    return {"rules": default_execution_rules(sym),
+            "market": market_of_symbol(sym) if sym else "astock"}
+
 
 @router.get("/api/factors")
 def list_factors_api(category: str | None = None,

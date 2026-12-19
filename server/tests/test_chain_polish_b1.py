@@ -307,8 +307,9 @@ class TestPriceTypeWiring:
     def test_factor_mode_reads_price_type_param(self):
         """R-S3b：因子模式聚合信号 price_type 读策略 params（此前恒 LIMIT 静默忽略 MARKET）。"""
         src = open("src/strategy_framework/strategy.py").read()
-        assert 'sig.price_type = self._param("price_type", "LIMIT")' in src
-        assert 'sig.order_validity = self._param("order_validity", "DAY")' in src
+        # 执行规则已迁任务级：因子模式从 self._execution_rules 回填 price_type/order_validity
+        assert 'sig.price_type = rules["price_type"]' in src
+        assert 'sig.order_validity = rules["order_validity"]' in src
 
 
 class TestRunStatusGates:

@@ -188,27 +188,6 @@
           <el-input v-model="pd.description" :placeholder="t('strategy.phDesc')" style="margin-top: var(--sp-15)" />
         </div>
         <el-button type="primary" @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
-
-        <el-divider content-position="left">{{ t('strategy.execRule') }}</el-divider>
-        <el-form-item :label="t('strategy.volumeType')">
-          <el-select v-model="editForm.volumeType" style="width: 100%">
-            <el-option :label="t('strategy.optShares')" value="SHARES" />
-            <el-option :label="t('strategy.optPercent')" value="PERCENT" />
-            <el-option :label="t('strategy.optAllIn')" value="ALL_IN" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('strategy.priceType')">
-          <el-select v-model="editForm.priceType" style="width: 100%">
-            <el-option :label="t('strategy.optLimit')" value="LIMIT" />
-            <el-option :label="t('strategy.optMarket')" value="MARKET" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="t('strategy.validity')">
-          <el-select v-model="editForm.orderValidity" style="width: 100%">
-            <el-option :label="t('strategy.optDay')" value="DAY" />
-            <el-option :label="t('strategy.optGtc')" value="GTC" />
-          </el-select>
-        </el-form-item>
       </el-form>
       <template #footer>
         <div v-if="!editForm.isNew" style="display: flex; justify-content: space-between; width: 100%">
@@ -326,7 +305,6 @@ const editForm = ref({
   drive_freq: 'bar_minute',
   freqs: [], subscribes_tick: false,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
-  volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
   parameterDefs: [],
 })
 const addParamDef = () => {
@@ -384,8 +362,7 @@ const openCreate = () => {
   drive_freq: 'bar_minute',
   freqs: [], subscribes_tick: false,
     pythonCode: DEFAULT_PYTHON_TEMPLATE,
-    volumeType: 'SHARES', priceType: 'LIMIT', orderValidity: 'DAY',
-    parameterDefs: [],
+      parameterDefs: [],
     isNew: true,
   }
   codeValid.value = null
@@ -405,9 +382,6 @@ const openEdit = (row) => {
     factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: f.params || {} })),
     aggregator: { ...row.aggregator } || { threshold_buy: 0.3, threshold_sell: -0.3 },
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
-    volumeType: row.params?.volume_type || 'SHARES',
-    priceType: row.params?.price_type || 'LIMIT',
-    orderValidity: row.params?.order_validity || 'DAY',
     parameterDefs: row.params?.parameter_defs || [],
     needs_daily: row.params?.needs_daily ?? true,
     needs_minute: row.params?.needs_minute ?? false,
@@ -471,9 +445,6 @@ const saveEdit = async () => {
   try {
     const params = {
       mode: editForm.value.mode,
-      volume_type: editForm.value.volumeType,
-      price_type: editForm.value.priceType,
-      order_validity: editForm.value.orderValidity,
       parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name),
       needs_daily: editForm.value.needs_daily,      // wd-16 数据需求声明（后端前瞻消费）
       needs_minute: editForm.value.needs_minute,

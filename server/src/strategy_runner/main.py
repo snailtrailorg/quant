@@ -346,7 +346,7 @@ def td_terminal_for_task(tid: int) -> int:
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
                   account_id=None, owner_username=None, is_paper=False, drive_freq=None,
                   signal_freq=None, exec_freq=None, signal_trigger=None, intent_ttl_min=None,
-                  freqs=None, subscribes_tick=None):
+                  freqs=None, subscribes_tick=None, execution_rules=None):
     """ST7 hub 模式 worker（设计 14 v2 §3）：TD-only 接入 + 流消费，SA/SB/SC 机制全复用。
 
     owner_username（批15）：live_task 归属人 → strategy.operator 实例属性 → order["operator"]
@@ -488,7 +488,8 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                          enabled=True, factors=factors or [], aggregator=aggregator or {},
                          params=params or {}, drive_freq=drive_freq,
                          signal_freq=signal_freq or "", exec_freq=exec_freq or "",
-                         freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick))
+                         freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick),
+                         execution_rules=execution_rules)
     strategy = Strategy.from_config(cfg, adapter)
     # 批15：owner 经实例属性注入（不动构造签名——from_config 调用点含 backtest.py，
     # 改签名会炸回测）；place_order 读 getattr(self, "operator", "")
@@ -711,14 +712,15 @@ def main():
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, name, strategy_id, symbol, params, strategy_snapshot, "
-            "status, account_code, initial_capital, owner_username, mode FROM live_task WHERE id=%s",
+            "status, account_code, initial_capital, owner_username, mode, execution_rules "
+            "FROM live_task WHERE id=%s",
             (args.task_id,))
         row = cur.fetchone()
     if not row:
         logger.error("实盘任务 %s 不存在", args.task_id)
         sys.exit(EX_CONFIG)
     (tid, task_name, strategy_id, symbol, task_params_raw, snapshot_raw, status, account_id,
-     initial_capital, owner_username, task_mode) = row
+     initial_capital, owner_username, task_mode, execution_rules_raw) = row
     if status == "stopped":
         logger.info("实盘任务 %s 已停止，退出", tid)
         sys.exit(0)
@@ -758,6 +760,13 @@ def main():
     base_params = snapshot.get("params", {})
     # 任务级参数覆盖策略级（mode/python_code 等保留策略级，数值参数用任务级）
     params = {**base_params, **task_params}
+    # 任务级执行规则（列缺失/旧任务回退旧 params 值）
+    from src.strategy_framework.execution_rules import legacy_execution_rules, normalize_execution_rules
+    try:
+        _er = _json.loads(execution_rules_raw) if isinstance(execution_rules_raw, str) and execution_rules_raw else execution_rules_raw
+    except ValueError:
+        _er = None
+    execution_rules = normalize_execution_rules(_er, strict=False) if isinstance(_er, dict) and _er else legacy_execution_rules(base_params)
     logger.info("实盘任务 %s (策略 %s, 标的 %s) 启动", tid, sid, symbol)
     _log_timeline(tid, "info", f"任务启动：策略 {sid} 标的 {symbol}（hub 模式，systemd 重启亦走此=重启计数源）")
 
@@ -788,7 +797,7 @@ def main():
                   owner_username=owner_username, is_paper=is_paper,
                   drive_freq=drive_freq, signal_freq=signal_freq, exec_freq=exec_freq,
                   signal_trigger=signal_trigger, intent_ttl_min=intent_ttl_min,
-                  freqs=freqs, subscribes_tick=subscribes_tick)
+                  freqs=freqs, subscribes_tick=subscribes_tick, execution_rules=execution_rules)
     return
 
 

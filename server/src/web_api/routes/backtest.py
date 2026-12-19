@@ -201,6 +201,16 @@ def create_backtest_api(body: dict = Body(...),
             symbols = [r[0] for r in cur.fetchall()]
     if not symbols or not strategy_id:
         raise ApiError(400, "MISSING_FIELDS", "需 strategy_config_id + symbols/pool_id")
+    from src.strategy_framework.execution_rules import (
+        default_execution_rules_for_symbols, normalize_execution_rules)
+    _raw_rules = body.get("execution_rules")
+    if _raw_rules is None:
+        execution_rules = default_execution_rules_for_symbols(symbols)
+    else:
+        try:
+            execution_rules = normalize_execution_rules(_raw_rules)
+        except ValueError as e:
+            raise ApiError(400, "EXECUTION_RULES_INVALID", str(e))
     params = body.get("params", {})
     symbol_params = body.get("symbol_params", {})  # per-symbol 参数覆盖
     mode = body.get("mode", "single")
@@ -253,10 +263,10 @@ def create_backtest_api(body: dict = Body(...),
             raise ApiError(400, "BAD_BACKTEST_PARAM", f"[{sym}] {err}")
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO backtest_runs (strategy_config_id, symbols, params, symbol_params, mode, status) "
-            "VALUES (%s,%s,%s,%s,%s,'pending') RETURNING id",
+            "INSERT INTO backtest_runs (strategy_config_id, symbols, params, symbol_params, mode, status, execution_rules) "
+            "VALUES (%s,%s,%s,%s,%s,'pending',%s) RETURNING id",
             (strategy_id, json.dumps(symbols), json.dumps(params),
-             json.dumps(symbol_params), mode))
+             json.dumps(symbol_params), mode, json.dumps(execution_rules)))
         run_id = cur.fetchone()[0]
         conn.commit()
     from src.scheduler.tasks import backtest_run_task
@@ -306,14 +316,15 @@ def list_backtest_api(payload: dict = Depends(require_perm("read"))):
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT b.id, b.strategy_config_id, b.symbols, b.mode, b.status, b.created_at, b.finished_at, b.summary_metrics, "
-            "b.task_id "
+            "b.task_id, b.execution_rules "
             "FROM backtest_runs b ORDER BY b.id DESC LIMIT 100")
         rows = cur.fetchall()
     return [{"id": r[0], "strategy_config_id": r[1], "symbols": _safe_json(r[2], []),
              "task_id": r[8],   # H11 根修(backtest_symbols 无 task_id 列——原子查询 UndefinedColumn=500 真因,改 runs 级)
              "mode": r[3], "status": r[4], "created_at": str(r[5]) if r[5] else None,
              "finished_at": str(r[6]) if r[6] else None,
-             "summary": _safe_json(r[7], {})} for r in rows]
+             "summary": _safe_json(r[7], {}),
+             "execution_rules": _safe_json(r[9], {})} for r in rows]
 
 
 @router.get("/api/backtest/{run_id}")
@@ -326,7 +337,7 @@ def get_backtest_api(run_id: int,
         logger.warning("回测 run 状态对账失败（detail run=%s）", run_id, exc_info=True)
     with get_conn() as conn:
         cur = conn.execute(
-            "SELECT id, strategy_config_id, symbols, params, mode, status, summary_metrics, created_at, finished_at, task_id "
+            "SELECT id, strategy_config_id, symbols, params, mode, status, summary_metrics, created_at, finished_at, task_id, execution_rules "
             "FROM backtest_runs WHERE id=%s", (run_id,))
         r = cur.fetchone()
         if not r:
@@ -388,6 +399,7 @@ def get_backtest_api(run_id: int,
             "symbols_list": _safe_json(r[2], []),
             "params": _safe_json(r[3], {}), "mode": r[4], "status": r[5],
             "summary": _safe_json(r[6], {}) if r[6] else {},
+            "execution_rules": _safe_json(r[10], {}) if r[10] else {},
             "task_id": _run_task,
             "total_return_pct": _agg.get("total_return_pct"),
             "win_rate": _agg.get("win_rate"),
