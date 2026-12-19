@@ -18,18 +18,18 @@
 
     <!-- 列表视图 -->
     <template v-if="!workspaceOpen">
-      <TableShell :data="strategies" storage-key="strategy-main-v2">
+      <TableShell :data="strategies" storage-key="strategy-main-v3">
         <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
         <el-table-column prop="id" :label="t('strategy.idCol')" min-width="150" show-overflow-tooltip />
         <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
         <el-table-column prop="type" :label="t('strategy.type')" width="150">
           <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
-        <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
-          <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
-        </el-table-column>
         <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
           <template #default="{ row }">{{ pickLocalized(row.factor_names, locale, '—') || '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
+          <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
         </el-table-column>
         <el-table-column prop="used_by" :label="t('strategy.usedBy')" width="100">
           <template #default="{ row }">
