@@ -116,6 +116,7 @@ Element Plus 落地要整组做（初版低估，盲审修正）：
 4. **字体栈（自托管后）**：`--font-ui: "MiSans Web", -apple-system, "PingFang SC", …, "Microsoft YaHei"(末位回退)`；`--font-num: "JetBrains Mono Web", "MiSans Web", …, monospace`——**等宽栈必须含 CJK 回退位**（¥/亿/万 不回退系统字体，数字列混排才对齐）
 5. **布局韧性铁律**：KPI 行用 `flex:1 1 0` 等分（禁用 span 拼满 24 栅格，5 卡即 25/24 超栅格事故）；文本表格列 `min-width`+`show-overflow-tooltip`（禁纯固定 width）；KPI 卡/卡片标题/表头/按钮/Tag 强制 `nowrap+ellipsis`；flex 子项记得 `min-width:0`
 6. **新页面验收必含**：1280×800（Windows@150% 等效）视口走查——这是平台的最低支持线
+7. **工作区编辑器字体角色（2026-12-19）**：卡片标题 fs-card/600；区块标题（.ws-section-title）fs-body/600/主文字色；表单标签 fs-label/500/次文字色；输入/下拉/单选值 fs-body；提示/空态/字段小标（.ws-hint/.ws-empty/.ws-field-label）fs-foot/行高 lh-base；小号文字按钮 fs-label/500；代码编辑器统一 --font-code + --fs-code（随 fs-body 视口缩放）。原生 input/button 在 tokens.css 统一 font-family: inherit；EP 局部字号覆盖（form-item--default/small/large、select wrapper、button--small）在 tokens.css 桥接令牌；因子/策略工作区共用 .ws-* 全局类，页面 scoped 仅留布局。
 
 ## 7. 交互组件统一律（2026-10-17 增，批 124~126k 裁定链提炼）
 
