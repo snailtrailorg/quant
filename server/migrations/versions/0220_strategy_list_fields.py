@@ -75,8 +75,8 @@ def upgrade() -> None:
             nm = name_map.get(ident, {})
             for lang in _LANGS:
                 parts[lang].append(_pick(nm, lang, ident))
-        bind.execute(
-            sa.text("UPDATE strategy_config SET factor_names=%s WHERE id=%s"),
+        bind.exec_driver_sql(
+            "UPDATE strategy_config SET factor_names=%s WHERE id=%s",
             (json.dumps({k: ", ".join(v) for k, v in parts.items()}, ensure_ascii=False), sid))
 
     # 回填最近回测缓存（取每策略最新 done run）
@@ -91,10 +91,9 @@ def upgrade() -> None:
         except ValueError:
             sm = {}
         ret = sm.get("total_return_pct") if isinstance(sm, dict) else None
-        bind.execute(
-            sa.text(
-                "UPDATE strategy_config SET last_backtest_run_id=%s, "
-                "last_backtest_return_pct=%s, last_backtest_at=%s WHERE id=%s"),
+        bind.exec_driver_sql(
+            "UPDATE strategy_config SET last_backtest_run_id=%s, "
+            "last_backtest_return_pct=%s, last_backtest_at=%s WHERE id=%s",
             (run_id, ret, finished, sid))
 
 
