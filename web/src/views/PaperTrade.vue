@@ -54,6 +54,9 @@
             <div style="font-size: var(--fs-foot); font-family: var(--font-num)">
               {{ t('liveTask.bars') }}: {{ row.bars ?? '—' }} | {{ t('common.status') }}: {{ row.status }}
             </div>
+            <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-top: var(--sp-1)">
+              {{ t('execRules.title') }}: {{ fmtExecutionRules(row.execution_rules) }}
+            </div>
             <div v-if="row._timeline?.length" style="margin-top: var(--sp-2)">
               <div style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('liveTask.recentLogs') }}:</div>
               <div v-for="(l, i) in row._timeline.slice(0, 8)" :key="i" style="font-size: var(--fs-foot); font-family: var(--font-num); display: flex; gap: 8px">
@@ -217,6 +220,7 @@ import TableShell from '../components/TableShell.vue'
 import ColumnSettings from '../components/ColumnSettings.vue'
 import IconBtn from '../components/IconBtn.vue'
 import EmptyState from '../components/EmptyState.vue'
+import { formatExecutionRules } from '../utils/execRules'
 import { Plus, Unlock, VideoPlay, VideoPause, TrendCharts, Edit, Delete } from '@element-plus/icons-vue'
 import { fmtTime } from '../utils/fmtTime'
 import { use } from 'echarts/core'
@@ -227,6 +231,7 @@ import VChart from 'vue-echarts'
 use([CanvasRenderer, LineChart, GridComponent, TooltipComponent])
 
 const { t } = useI18n()
+const fmtExecutionRules = (r) => formatExecutionRules(r, t)
 const navReadonly = inject('navReadonly', ref(false))
 // 批 86-B：本页动作门=paper_trade（与后端 paper 端点同键）。页面级路由门已挡无权者，
 // canPerm 只做按钮显隐（UI 提示层，不放宽任何东西）。

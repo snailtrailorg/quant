@@ -206,10 +206,10 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, inject } from 'vue'
+import { ref, computed, onMounted, onUnmounted, inject } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { pickLocalized } from '../utils/localized'
-import { useRouter } from 'vue-router'
+import { useRouter, onBeforeRouteLeave } from 'vue-router'
 const router = useRouter()
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { pct } from '../utils/backtestSummary'
@@ -521,10 +521,24 @@ const onWorkspaceWheel = (e) => {
   }
 }
 
+onBeforeRouteLeave(async () => {
+  if (!workspaceOpen.value || !formDirty.value) return true
+  try {
+    await ElMessageBox.confirm(t('strategy.unsavedConfirm'), t('common.confirm'), { type: 'warning' })
+    return true
+  } catch { return false }
+})
+const handleBeforeUnload = (e) => {
+  if (!workspaceOpen.value || !formDirty.value) return
+  e.preventDefault()
+  e.returnValue = ''
+}
 onMounted(async () => {
+  window.addEventListener('beforeunload', handleBeforeUnload)
   loadExtra()
   await Promise.all([load(), loadFactors()])
 })
+onUnmounted(() => window.removeEventListener('beforeunload', handleBeforeUnload))
 </script>
 
 <style scoped>

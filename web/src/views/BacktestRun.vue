@@ -25,9 +25,12 @@
     </el-row>
 
     <!-- P2-5：费用与摩擦面板（引擎侧已参数化：佣金/印花税卖出0.05%/过户费/滑点/涨跌停约束） -->
-    <el-alert type="info" :closable="false" style="margin-bottom: var(--sp-5)">
+    <el-alert type="info" :closable="false" style="margin-bottom: var(--sp-3)">
       {{ t('backtest.feePanel') }}
     </el-alert>
+    <div style="margin-bottom: var(--sp-5); font-size: var(--fs-foot); color: var(--text-secondary)">
+      {{ t('execRules.title') }}: {{ fmtExecutionRules(run.execution_rules) }}
+    </div>
 
     <el-card>
       <template #header>
@@ -104,8 +107,10 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getBacktestRun, verifyStrategy } from '../api'
 import api from '../api'
+import { formatExecutionRules } from '../utils/execRules'
 
 const { t } = useI18n()
+const fmtExecutionRules = (r) => formatExecutionRules(r, t)
 const pct = (v, digits) => (v == null ? '—' : (digits != null ? Number(v).toFixed(digits) : v) + '%')   // 盲审A-P2-4：null 不带 '%' 尾巴
 const route = useRoute()
 const router = useRouter()

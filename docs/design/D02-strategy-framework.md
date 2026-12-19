@@ -5,7 +5,9 @@
 > **平台化集成（2026-08-08）**：Broker 接口（PT5）+ Task 统一任务（PT1）。XTPAdapter/Binance/OKXBroker 实现。详见记忆 `platform-architecture`。
 > **与 D32 关系（2026-11-10 架构定稿）**：Broker / 执行 / 行情接口的目标形态是 `D32-接入插件架构` 的「端口 + provider 插件」——`Broker`/`DataSource` 收敛为 `ExecutionPort`/`MarketDataPort`/`HistoryPort`（见 D32 §六）；现行代码仍以 `platform-architecture` 为准，D32 未实施前不改契约。
 >
-> **因子平台化 + 双模式 + 任务分离（2026-08-11）**：① 因子 DB 化（`factor_def` 表，用户 Web 写 Python 自定义因子）+ 静态/动态区分（`needs_history`）；② 双模式策略执行（DSL + Python 代码框 `PythonStrategy`）；③ 参数定义系统（`parameter_defs`，任务动态表单）；④ 策略与实盘/回测任务分离（`live_task` 表，一标的一进程，策略快照隔离）。
+> **策略编辑器与执行规则归属（2026-12-19 裁定）**：策略编辑器=列表页内全屏工作区；逻辑写法两类「因子组合 / Python 代码」（DSL 只是因子类型，不是策略写法）；enabled/needs 声明/执行规则已从策略编辑器移除；执行规则（数量方式/价格类型/有效期）归**任务级**（backtest_runs/live_task 的 execution_rules，按市场默认初值可覆盖），运行时与回测引擎共用同一换算实现，支持一策略多市场。
+>
+> **因子平台化 + 双模式 + 任务分离（2026-08-11）**：① 因子 DB 化（`factor_def` 表，用户 Web 写 Python 自定义因子）+ 静态/动态区分（`needs_history`）；② 双模式策略执行（因子组合 + Python 代码框 `PythonStrategy`）；③ 参数定义系统（`parameter_defs`，任务动态表单，仅 Python 代码用）；④ 策略与实盘/回测任务分离（`live_task` 表，一标的一进程，策略快照隔离）。
 >
 > **运行时重构（2026-08-25~27，批 1/2/4）**：SDK 生命周期守卫（`md_api_guard.py`）+ 共享引擎骨架（`runtime/`）+ 交易域单源化（`strategy_runner/trading.py` 九单元）——三引擎复制主循环与 XTP SDK 裸调的结构性根治，**见 §11**。设计背景：12 号 §2.9/2.10；落地状态：`flow/待办.md` 重构表。
 
@@ -13,7 +15,7 @@
 
 提供跨三市场统一的策略/模型抽象：**统一的是模型结构，不是执行语义**。可转债 T+0、A 股只读分析、加密永续合约共用一套 `Strategy` 基类 + `Factor` 注册制 + `SignalAggregator` + 执行端口抽象；**差异下沉到 provider 插件 + 声明式规格**（`D32`）——执行语义/品种规则**不**堆在 adapter 里（adapter 只是网关之后的执行端口）。
 
-让策略可**配置驱动**（Web 端选因子、调权重、改参数、写 DSL 表达式 / Python 代码），而不是每个模型改代码硬编码。
+让策略可**配置驱动**（Web 端选因子、调权重、改因子参数 / 写 Python 代码），而不是每个模型改代码硬编码。
 
 ## 2. 职责
 
@@ -31,7 +33,7 @@
 ## 3. 边界与非目标
 
 - **不做：回测引擎已自建 BacktestEngine（纯 Python，不依赖 vnpy CtaBacktestingEngine）、交易网关（用 vnpy 网关）。
-- **非目标**：不做图形化拖拽策略编辑器（Web 表单 + DSL/Python 代码框即可）。
+- **非目标**：不做图形化拖拽策略编辑器（Web 全屏工作区：因子组合配置 + Python 代码框即可）。
 
 ## 4. 依赖
 
@@ -105,7 +107,7 @@ class SignalAggregator:
         action = BUY if score > self.threshold_buy else SELL if score < -self.threshold_sell else HOLD
         return Signal(action=action, score=score)
 ```
-聚合方式可插拔（加权求和 / 投票 / 阈值），但默认加权求和覆盖 80% 场景。`Signal` 含 ActionSignal 扩展（`volume_type`/`price_type`/`order_validity`）。
+聚合方式可插拔（加权求和 / 投票 / 阈值），但默认加权求和覆盖 80% 场景。`Signal` 含 ActionSignal 扩展（`volume_type`/`price_type`/`order_validity`）；其任务级取值来源是 `execution_rules`（策略 params 不再承载）。
 
 ### 5.4 DSL 表达式引擎（受限）+ Python 代码框（双模式）
 ```python

@@ -58,6 +58,9 @@
               {{ t('liveTask.mdMode') }}: {{ row.md_mode || '—' }} | {{ t('liveTask.lag') }}: {{ row.lag_s ?? row.lag ?? '—' }}s | {{ t('liveTask.bars') }}: {{ row.bars ?? '—' }} | {{ t('common.status') }}: {{ row.status }}
               | {{ t('liveTask.nRestarts') }}: {{ restartCount(row) }} | {{ t('liveTask.lastExit') }}: {{ lastExit(row) }}
             </div>
+            <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-top: var(--sp-1)">
+              {{ t('execRules.title') }}: {{ fmtExecutionRules(row.execution_rules) }}
+            </div>
             <div v-if="row._timeline?.length" style="margin-top: var(--sp-2)">
               <div style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('liveTask.recentLogs') }}:</div>
               <div v-for="(l, i) in row._timeline.slice(0, 8)" :key="i" style="font-size: var(--fs-foot); font-family: var(--font-num); display: flex; gap: 8px">
@@ -240,10 +243,12 @@ import ColumnSettings from '../components/ColumnSettings.vue'
 import IconBtn from '../components/IconBtn.vue'
 import { Plus, Unlock, VideoPlay, VideoPause, Edit, Delete } from '@element-plus/icons-vue'
 import { fmtTime } from '../utils/fmtTime'
+import { formatExecutionRules } from '../utils/execRules'
 
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
+const fmtExecutionRules = (r) => formatExecutionRules(r, t)
 const navReadonly = inject('navReadonly', ref(false))
 // 批 77：实盘面动作（建/启/停/删任务、解冻）须 `live_control`——与后端 require_perm 同键。
 // analyst 只持研究面 strategy_control（可读本页、可回测）⇒ 实盘按钮不显示（避免点了 403 的死胡同）。
