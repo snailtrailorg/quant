@@ -82,6 +82,7 @@
         </el-form>
 
         <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('strategy.runFreq') }}</div>
+        <div class="ws-hint">{{ t('strategy.runFreqHint') }}</div>
         <el-form :model="editForm" label-position="top">
           <el-form-item :label="t('strategy.driveFreq')">
             <el-select v-model="editForm.drive_freq" style="width: 100%">
@@ -93,9 +94,6 @@
             <el-select v-model="editForm.freqs" multiple style="width: 100%">
               <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
             </el-select>
-          </el-form-item>
-          <el-form-item :label="t('strategy.subTick')">
-            <el-switch v-model="editForm.subscribes_tick" />
           </el-form-item>
         </el-form>
       </div>
