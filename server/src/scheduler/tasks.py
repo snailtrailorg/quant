@@ -1841,8 +1841,9 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     _needs_cfg = aggregate_needs(SimpleNamespace(config=cfg))
     _daily_need = int(_needs_cfg.get("bar_daily", 0))
     if (_mtf_signal == "bar_daily" or _daily_need > 0) and not mtf_daily_bars:
+        _d_lookback = timedelta(days=_daily_need * 2 + 30) if _daily_need > 0 else timedelta(0)
         dreq = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
-                           freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
+                           freq="1D", range_=(_dt.fromisoformat(start) - _d_lookback, _dt.fromisoformat(end)))
         dframe, _ = DataBus().get_bars(dreq)
         mtf_daily_bars = [dict(zip(BAR_COLUMNS, r)) for r in dframe.rows]
 
