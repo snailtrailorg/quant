@@ -1751,7 +1751,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             (run_id,))
         rr = cur.fetchone()
         if rr:
-            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min FROM strategy_config WHERE id=%s", (rr[0],))
+            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, type, adapter, freqs, subscribes_tick FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
         _msg = "策略/run 不存在"
@@ -1798,14 +1798,9 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
                       freq=_freq, range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
     frame, _wm = DataBus().get_bars(req)
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows]
-    # 批202 MTF：日线决策另取一段（与驱动 bars 分离；pre_open 只用严格昨日）
+    # 批202 MTF / needs bar_daily：日线决策另取一段（与驱动 bars 分离；pre_open 只用严格昨日）
     mtf_daily_bars = []
     _mtf_signal = (sc[4] if sc and len(sc) > 4 else "") if sc else ""
-    if _mtf_signal == "bar_daily":
-        dreq = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
-                           freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
-        dframe, _ = DataBus().get_bars(dreq)
-        mtf_daily_bars = [dict(zip(BAR_COLUMNS, r)) for r in dframe.rows]
     _merge_run_lineage(run_id, frame)   # 批 62a：血缘合并（never-raise）
 
     # 基准数据（ptrade 批 1）：沪深300 指数日线，对齐回测窗口；缺失降级（α/β 返回 0，不崩回测）
@@ -1826,14 +1821,30 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     merged_params.pop("parameter_defs", None)
 
     cfg = StrategyConfig(
-        id=rr[0], name=str(rr[0]), type="astock_analysis", symbol=symbol, adapter="xtp",
+        id=rr[0], name=str(rr[0]),
+        type=(sc[8] if sc and len(sc) > 8 and sc[8] else "astock_analysis"),
+        symbol=symbol,
+        adapter=(sc[9] if sc and len(sc) > 9 and sc[9] else "xtp"),
         factors=json.loads(sc[0]) if sc[0] else [],
         aggregator=json.loads(sc[1]) if sc[1] else {},
         params=merged_params,
         drive_freq=_drive_freq,
         signal_freq=(sc[4] if sc and len(sc) > 4 else "") or "",
         exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
+        freqs=(json.loads(sc[10]) if sc and len(sc) > 10 and sc[10] else []),
+        subscribes_tick=bool(sc[11]) if sc and len(sc) > 11 else False,
         execution_rules=(json.loads(rr[3]) if rr[3] else None))
+
+    # 预置策略回测：按 aggregate_needs（因子 needs + 策略级 needs）预取日线段
+    from types import SimpleNamespace
+    from src.strategy_framework.factor import aggregate_needs
+    _needs_cfg = aggregate_needs(SimpleNamespace(config=cfg))
+    _daily_need = int(_needs_cfg.get("bar_daily", 0))
+    if (_mtf_signal == "bar_daily" or (_daily_need > 0 and _kind != "bar_daily")) and not mtf_daily_bars:
+        dreq = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
+                           freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
+        dframe, _ = DataBus().get_bars(dreq)
+        mtf_daily_bars = [dict(zip(BAR_COLUMNS, r)) for r in dframe.rows]
 
     engine = BacktestEngine(
         initial_capital=params.get("capital", 100000),

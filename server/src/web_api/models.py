@@ -33,6 +33,7 @@ class StrategyConfig(BaseModel):
     # 批203 通用多周期（前端实际写入这两字段）
     freqs: list = []
     subscribes_tick: bool = False
+    derived_from: str = ""
 
 class InviteReq(BaseModel):
     email: str

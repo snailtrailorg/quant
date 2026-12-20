@@ -100,6 +100,52 @@ def _build_factor_names(factors) -> dict:
     return {lang: ", ".join(vals) for lang, vals in parts.items()}
 
 
+def _validate_python_strategy(code: str, clean_params: dict) -> None:
+    """Python 策略代码写侧校验：AST 黑名单 + ctx.series/ctx.calc/ctx.get_factor needs 覆盖。"""
+    from src.strategy_framework.strategy import _check_ast_blacklist
+    _forbidden = _check_ast_blacklist(code or "")
+    if _forbidden:
+        raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
+    from src.strategy_framework.factor import (
+        _enforce_calc_needs, _enforce_series_needs, get_factor, validate_supplied_needs)
+    _needs = (clean_params or {}).get("needs") or {}
+    try:
+        _enforce_series_needs(code or "", _needs)
+        _enforce_calc_needs(code or "", _needs)
+        import ast
+        tree = ast.parse(code or "")
+        factor_names = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "get_factor"
+                    and isinstance(node.func.value, ast.Name) and node.func.value.id == "ctx"):
+                if not (node.args and isinstance(node.args[0], ast.Constant)
+                        and isinstance(node.args[0].value, str)):
+                    raise ValueError("FACTOR_NEEDS_MISMATCH: ctx.get_factor 因子名必须是字符串字面量")
+                factor_names.append(node.args[0].value)
+        req = {}
+        for fn in factor_names:
+            ent = get_factor(fn)
+            if ent is None:
+                raise ValueError(f"FACTOR_NEEDS_MISMATCH: 未知因子 {fn}")
+            validate_supplied_needs(ent.get("needs") or {})
+            for k, v in (ent.get("needs") or {}).items():
+                req[k] = max(req.get(k, 0), int(v))
+        for k, v in req.items():
+            if int(_needs.get(k, 0)) < v:
+                raise ValueError(f"FACTOR_NEEDS_MISMATCH: ctx.get_factor 需 needs.{k}={v}，实际 {_needs.get(k, 0)}")
+    except ValueError as e:
+        raise ApiError(400, "STRATEGY_NEEDS_MISMATCH", str(e))
+
+
+def _readonly_strategy_exists(conn, sid: str):
+    """返回 (exists, read_only)；用于预置只读拦截。"""
+    row = conn.execute("SELECT read_only FROM strategy_config WHERE id=%s", (sid,)).fetchone()
+    if row is None:
+        return False, False
+    return True, bool(row[0])
+
+
 def _clean_strategy_params(params) -> dict:
     """规整策略 params：needs（策略级数据依赖）走词表+供给校验，非法 400。"""
     from src.strategy_framework.factor import NeedsError, normalize_strategy_needs
@@ -128,7 +174,7 @@ def _valid_freqs(freqs) -> list[str]:
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_names, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description FROM strategy_config ORDER BY id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_names, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from FROM strategy_config ORDER BY id")
         rows = cur.fetchall()
     refs_map = strategy_reference_counts()
     out = []
@@ -146,6 +192,9 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
             "last_backtest_run_id": r[19], "last_backtest_return_pct": r[20],
             "last_backtest_at": r[21],
             "description": r[22] or "",
+            "template_key": r[23],
+            "read_only": bool(r[24]),
+            "derived_from": r[25] or "",
             "refs": refs_map.get(r[0], {"backtest": 0, "paper": 0, "live": 0, "total": 0}),
         })
     return out
@@ -153,7 +202,11 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
 
 @router.delete("/api/strategy/{sid}")
 def delete_strategy_api(sid: str, payload: dict = Depends(require_perm("strategy_control"))):
-    """删除策略：被回测/实盘测试/实盘交易任一引用时拒绝（有引用不删，FACTOR_IN_USE 同精神）。"""
+    """删除策略：预置只读不可删；被回测/实盘测试/实盘交易任一引用时拒绝（有引用不删，FACTOR_IN_USE 同精神）。"""
+    with get_conn() as conn:
+        _exists, _ro = _readonly_strategy_exists(conn, sid)
+    if _exists and _ro:
+        raise ApiError(403, "STRATEGY_READONLY", "预置策略不可删除，请复制为新策略后修改")
     refs = strategy_references(sid)
     if refs["total"]:
         raise ApiError(409, "STRATEGY_IN_USE",
@@ -171,35 +224,44 @@ def delete_strategy_api(sid: str, payload: dict = Depends(require_perm("strategy
 @router.post("/api/strategy")
 def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("strategy_control"))):
     """新建策略配置。"""
+    with get_conn() as conn:
+        _exists, _ro = _readonly_strategy_exists(conn, req.id)
+    if _exists:
+        if _ro:
+            raise ApiError(409, "STRATEGY_READONLY", "预置策略 ID 不可覆盖，请换一个策略 ID 或复制为新策略")
+        raise ApiError(409, "STRATEGY_ID_EXISTS", f"策略 {req.id} 已存在")
     # 链条打磨#10：品类校验（create 此前完全无校验；update 用空 symbol 假阴性）
     _v = _validate_strategy_category(req.type, req.symbol, req.factors)
     if not _v["valid"]:
         raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
     _validate_needs_supported(req.factors)
-    # P0-1 修复（双盲审计 F1.2 + 复审修正）：键名实为 python_code、判据用 params.mode
-    # （原 type=="python" 恒假 + 读 "code" 键 → 校验整体 no-op）
-    if (req.params or {}).get("mode") == "python":
-        from src.strategy_framework.strategy import _check_ast_blacklist
-        _forbidden = _check_ast_blacklist((req.params or {}).get("python_code", ""))
-        if _forbidden:
-            raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
     _params_clean = _clean_strategy_params(req.params)
+    # P0-1 修复：key 为 python_code、判据用 params.mode；补 ctx.series/calc needs 校验
+    if (req.params or {}).get("mode") == "python":
+        _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean)
     with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO strategy_config (id, name, description, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
-            "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, factor_names) "
-            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-            (req.id, req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
-             req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
-             req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
-             req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
-             req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
-             int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
-             jsonb(_valid_freqs(req.freqs)),
-             bool(req.subscribes_tick),
-             json.dumps(_build_factor_names(req.factors), ensure_ascii=False)))
-        conn.commit()
+        try:
+            conn.execute(
+                "INSERT INTO strategy_config (id, name, description, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
+                "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, factor_names, derived_from) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (req.id, req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
+                 jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
+                 req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
+                 req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
+                 req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
+                 req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
+                 int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
+                 jsonb(_valid_freqs(req.freqs)),
+                 bool(req.subscribes_tick),
+                 json.dumps(_build_factor_names(req.factors), ensure_ascii=False),
+                 (req.derived_from or "")[:200] or None))
+            conn.commit()
+        except Exception as _e:
+            if _e.__class__.__name__ in ("UniqueViolation", "IntegrityError"):
+                conn.rollback()
+                raise ApiError(409, "STRATEGY_ID_EXISTS", f"策略 {req.id} 已存在")
+            raise
     audit_log(payload["username"], "create_strategy", req.id, json.dumps({"name": req.name}))
     return {"id": req.id, "status": "created"}
 
@@ -233,6 +295,10 @@ def validate_params_api(body: dict = Body(...),
 @router.post("/api/strategy/{sid}")
 def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(require_perm("strategy_control"))):
     """更新策略配置（含因子校验；Python 模式跳过因子校验）。"""
+    with get_conn() as conn:
+        _exists, _ro = _readonly_strategy_exists(conn, sid)
+    if _exists and _ro:
+        raise ApiError(403, "STRATEGY_READONLY", "预置策略不可覆盖，请修改 ID/名称另存为新策略或复制为新策略")
     # Python 模式（#15）跳过因子校验；#10：symbol 空时查旧值（UI 恒空 → 此前 detect 假阴性）
     if req.params.get("mode") != "python":
         _sym = req.symbol
@@ -245,11 +311,8 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
             raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
         _validate_needs_supported(req.factors)
     else:
-        # P0-1 修复（双盲审计 F1.2 + 复审修正）：读 python_code 键（原 "code" 恒空 → no-op）
-        from src.strategy_framework.strategy import _check_ast_blacklist
-        _forbidden = _check_ast_blacklist(req.params.get("python_code", ""))
-        if _forbidden:
-            raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
+        _params_clean = _clean_strategy_params(req.params)
+        _validate_python_strategy(req.params.get("python_code", ""), _params_clean)
     _params_clean = _clean_strategy_params(req.params)
     with get_conn() as conn:
         cur = conn.execute("SELECT factors, aggregator FROM strategy_config WHERE id=%s", (sid,))

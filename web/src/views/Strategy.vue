@@ -19,7 +19,12 @@
     <!-- 列表视图 -->
     <template v-if="!workspaceOpen">
       <TableShell :data="strategies" storage-key="strategy-main-v3">
-        <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <span>{{ row.name }}</span>
+            <el-tag v-if="row.read_only" size="small" type="info" style="margin-left: var(--sp-1)">{{ t('strategy.presetTag') }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="id" :label="t('strategy.idCol')" min-width="150" show-overflow-tooltip />
         <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
         <el-table-column prop="type" :label="t('strategy.type')" width="150">
@@ -53,10 +58,12 @@
             <IconBtn size="small" :icon="Edit" :title="t('common.edit')" @click="openEdit(row)" :disabled="navReadonly" />
             <IconBtn size="small" :icon="CopyDocument" :title="t('strategy.copyAsNew')" @click="onCopy(row)" :disabled="navReadonly" />
             <IconBtn size="small" :icon="VideoPlay" :title="t('strategy.runBacktest')" @click="runBacktest(row)" :disabled="navReadonly" />
-            <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
-              <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
-            </el-tooltip>
-            <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
+            <template v-if="!row.read_only">
+              <el-tooltip v-if="deleteDisabledReason(row)" :content="deleteDisabledReason(row)" placement="top">
+                <IconBtn size="small" :icon="Delete" type="danger" :aria-label="deleteDisabledReason(row)" :disabled="true" />
+              </el-tooltip>
+              <IconBtn v-else size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="onDelete(row)" :disabled="navReadonly" />
+            </template>
           </template>
         </el-table-column>
       </TableShell>
@@ -66,13 +73,16 @@
     <div v-else class="strategy-workspace" @wheel.capture="onWorkspaceWheel">
       <!-- 左栏：基础配置 + 运行频率 -->
       <div class="ws-panel">
+        <el-alert v-if="presetEditing" type="info" :closable="false" style="margin-bottom: var(--sp-3)">
+          {{ t('strategy.presetEditHint') }}
+        </el-alert>
         <el-alert v-if="runningTasksFor(editForm.id).length" type="warning" :closable="false" style="margin-bottom: var(--sp-3)">
           {{ t('strategy.snapshotIsolation', { n: runningTasksFor(editForm.id).length }) }}
         </el-alert>
         <div class="ws-section-title">{{ t('strategy.baseConfig') }}</div>
         <el-form :model="editForm" label-position="top">
           <el-form-item label="ID">
-            <el-input v-model="editForm.id" :placeholder="t('strategy.idHint')" :disabled="!editForm.isNew" />
+            <el-input v-model="editForm.id" :placeholder="t('strategy.idHint')" :disabled="!editForm.isNew && !presetEditing" />
           </el-form-item>
           <el-form-item :label="t('common.name')">
             <el-input v-model="editForm.name" />
@@ -230,7 +240,7 @@ import { useRouter, onBeforeRouteLeave } from 'vue-router'
 const router = useRouter()
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { pct } from '../utils/backtestSummary'
-import { getStrategies, updateStrategy, createStrategy, getFactorList, validatePythonCode } from '../api'
+import { getStrategies, updateStrategy, createStrategy, getFactorList, validatePythonCode, apiErr } from '../api'
 import api from '../api'
 import PythonEditor from '../components/PythonEditor.vue'
 import TableShell from '../components/TableShell.vue'
@@ -245,6 +255,8 @@ const navReadonly = inject('navReadonly', ref(false))
 const strategies = ref([])
 const availableFactors = ref([])
 const workspaceOpen = ref(false)
+const presetEditing = ref(false)
+const presetOriginal = ref({ id: '', name: '', templateKey: '' })
 const refsRow = ref(null)
 const refsVisible = computed({ get: () => !!refsRow.value, set: v => { if (!v) refsRow.value = null } })
 
@@ -316,7 +328,7 @@ const DEFAULT_PYTHON_TEMPLATE = `def on_bar(ctx):
 `
 
 const EMPTY_FORM = () => ({
-  id: '', name: '', description: '', type: 'astock_analysis', adapter: 'xtp', enabled: true,
+  id: '', name: '', description: '', type: 'astock_analysis', adapter: 'xtp', enabled: true, derived_from: '',
   mode: 'dsl',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
@@ -330,6 +342,8 @@ const editForm = ref(EMPTY_FORM())
 const initialSnapshot = ref('')
 const snapshotOf = () => JSON.stringify({
   id: editForm.value.id, name: editForm.value.name, description: editForm.value.description, mode: editForm.value.mode,
+  type: editForm.value.type, adapter: editForm.value.adapter, enabled: editForm.value.enabled,
+  derived_from: editForm.value.derived_from,
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
   drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
   subscribes_tick: editForm.value.subscribes_tick, pythonCode: editForm.value.pythonCode,
@@ -376,6 +390,7 @@ const onCopy = (row) => {
     type: row.type || 'astock_analysis',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
+    derived_from: row.read_only ? (row.template_key || row.id) : (row.derived_from || ''),
     mode: row.params?.mode || 'dsl',
     factors: cfg,
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
@@ -387,6 +402,8 @@ const onCopy = (row) => {
     needsRows: needsFromParams(row.params),
     isNew: true,
   }
+  presetEditing.value = false
+  presetOriginal.value = { id: '', name: '', templateKey: '' }
   codeValid.value = null
   codeError.value = ''
   workspaceOpen.value = true
@@ -401,10 +418,12 @@ const onDelete = async (row) => {
   try {
     await ElMessageBox.confirm(t('strategy.confirmDeleteName', { name: row.name }), t('common.confirm'), { type: 'warning' })
     await api.delete(`/strategy/${row.id}`); ElMessage.success(t('common.success')); load()
-  } catch (e) { if (e?.response) ElMessage.error(t('common.failed')) }
+  } catch (e) { if (e?.response) ElMessage.error(t('common.failed') + ': ' + apiErr(e)) }
 }
 const finishWorkspace = () => {
   workspaceOpen.value = false
+  presetEditing.value = false
+  presetOriginal.value = { id: '', name: '', templateKey: '' }
   codeValid.value = null
   codeError.value = ''
   editForm.value = EMPTY_FORM()
@@ -419,6 +438,8 @@ const backToList = async () => {
 }
 const loadFactors = async () => { const r = await getFactorList(); availableFactors.value = r.items || [] }
 const openCreate = () => {
+  presetEditing.value = false
+  presetOriginal.value = { id: '', name: '', templateKey: '' }
   editForm.value = EMPTY_FORM()
   codeValid.value = null
   codeError.value = ''
@@ -426,6 +447,11 @@ const openCreate = () => {
   markClean()
 }
 const openEdit = (row) => {
+  presetEditing.value = !!row.read_only
+  presetOriginal.value = {
+    id: row.id, name: row.name,
+    templateKey: row.template_key || row.id,
+  }
   editForm.value = {
     id: row.id,
     name: row.name,
@@ -433,6 +459,7 @@ const openEdit = (row) => {
     type: row.type || 'astock_analysis',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
+    derived_from: row.read_only ? (row.template_key || row.id) : (row.derived_from || ''),
     mode: row.params?.mode || 'dsl',
     factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } })),
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
@@ -487,7 +514,34 @@ const validateCode = async () => {
 }
 
 const saveEdit = async () => {
-  if (!editForm.value.id || !editForm.value.name) { ElMessage.warning(t('strategy.idNameRequired')); return false }
+  let targetId = (editForm.value.id || '').trim()
+  const targetName = (editForm.value.name || '').trim()
+  let createNew = !!editForm.value.isNew
+  let derivedFrom = editForm.value.derived_from || ''
+  if (presetEditing.value) {
+    const orig = presetOriginal.value
+    const idChanged = targetId !== orig.id
+    const nameChanged = targetName !== orig.name
+    if (!idChanged && !nameChanged) {
+      ElMessage.error(t('strategy.presetNoOverride'))
+      return false
+    }
+    if (!idChanged && nameChanged) {
+      const existing = new Set((strategies.value || []).map(s => s.id))
+      let base = orig.id + '_copy'
+      let cand = base
+      let n = 2
+      while (existing.has(cand) || cand === orig.id) {
+        cand = base + String(n)
+        n += 1
+      }
+      targetId = cand
+      editForm.value.id = targetId
+    }
+    createNew = true
+    derivedFrom = orig.templateKey || orig.id
+  }
+  if (!targetId || !targetName) { ElMessage.warning(t('strategy.idNameRequired')); return false }
   if (editForm.value.mode === 'python') {
     for (const pd of editForm.value.parameterDefs) {
       if (pd.name && pd.type === 'number' && (pd.min == null || pd.max == null)) {
@@ -516,9 +570,10 @@ const saveEdit = async () => {
         }
       : { mode: 'dsl' }
     const payload = {
-      id: editForm.value.id,
-      name: editForm.value.name,
+      id: targetId,
+      name: targetName,
       description: editForm.value.description || '',
+      derived_from: derivedFrom,
       type: editForm.value.type || 'astock_analysis',
       adapter: editForm.value.adapter || 'xtp',
       symbol: '',
@@ -530,17 +585,17 @@ const saveEdit = async () => {
       freqs: editForm.value.freqs || [],
       subscribes_tick: !!editForm.value.subscribes_tick,
     }
-    if (editForm.value.isNew) {
+    if (createNew) {
       await createStrategy({ ...payload, risk: {} })
     } else {
-      await updateStrategy(editForm.value.id, payload)
+      await updateStrategy(targetId, payload)
     }
     ElMessage.success(t('common.saveSuccess'))
-    const savedId = editForm.value.id
+    const savedId = targetId
     finishWorkspace()
     await load()
     return savedId
-  } catch (e) { ElMessage.error(t('common.saveFailed')); return false }
+  } catch (e) { ElMessage.error(t('common.saveFailed') + ': ' + apiErr(e)); return false }
   finally { saving.value = false }
 }
 const saveAndBacktest = async () => {
