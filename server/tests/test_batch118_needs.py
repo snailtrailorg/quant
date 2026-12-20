@@ -421,7 +421,7 @@ class TestPersistenceRoundtrip:
     def test_roundtrip_multikind_needs(self):
         """needs dict 经 DB 往返不丢（防 117 式静默降级单频）。"""
         result = factor_mod.register_custom_factor(
-            name=self.NAME, category="custom",
+            name=self.NAME,
             code="def compute(ctx, n=20):\n    return ctx.close\n",
             needs={"bar_minute": 250, "bar_daily": 30})
         assert result["needs"] == {"bar_minute": 250, "bar_daily": 30}
@@ -436,7 +436,7 @@ class TestPersistenceRoundtrip:
         """NULL 列（存量行/空声明）≡ 旧 int 糖——直接 UPDATE 置 NULL 模拟存量行。"""
         from src.data_platform.db import get_conn
         factor_mod.register_custom_factor(
-            name=self.NAME, category="custom",
+            name=self.NAME,
             code="def compute(ctx, n=20):\n    return ctx.close\n")
         with get_conn() as conn:
             conn.execute("UPDATE factor_def SET needs=NULL WHERE identifier=%s", (self.NAME,))
@@ -451,7 +451,7 @@ class TestPersistenceRoundtrip:
         from src.data_platform.db import get_conn
         with pytest.raises(NeedsError):
             factor_mod.register_custom_factor(
-                name=self.NAME, category="custom", code=_TEST_PY_CODE,
+                name=self.NAME, code=_TEST_PY_CODE,
                 needs={"bar_1d": 5})
         with get_conn() as conn:
             n = conn.execute("SELECT COUNT(*) FROM factor_def WHERE identifier=%s", (self.NAME,)).fetchone()[0]

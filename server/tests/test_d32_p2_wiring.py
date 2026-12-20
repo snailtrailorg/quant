@@ -24,7 +24,7 @@ class _Adapter:
 
 
 def _strategy():
-    cfg = StrategyConfig(id="s-wire", name="w", type="astock_analysis",
+    cfg = StrategyConfig(id="s-wire", name="w", type="combo",
                          symbol="600000.XSHG", adapter="xtp")
     st = Strategy(cfg, _Adapter())
     st.account_id = None

@@ -7,7 +7,7 @@ import pytest
 def _cfg(code, subscribes_tick=True, execution_rules=None):
     from src.strategy_framework.strategy import StrategyConfig
     return StrategyConfig(
-        id="py-tick", name="py-tick", type="astock_analysis", symbol="600000.XSHG",
+        id="py-tick", name="py-tick", type="python", symbol="600000.XSHG",
         adapter="xtp", subscribes_tick=subscribes_tick,
         params={"mode": "python", "python_code": code},
         execution_rules=execution_rules or {

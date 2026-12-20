@@ -162,7 +162,7 @@ class TestOperatorInjection:
         """place_order 构造的 order['operator']=实例属性（runner 注入位）。"""
         from src.strategy_framework.strategy import Strategy, StrategyConfig, Signal, Action
 
-        cfg = StrategyConfig(id="t15", name="t", type="astock_analysis",
+        cfg = StrategyConfig(id="t15", name="t", type="combo",
                              symbol="600000.XSHG", adapter="xtp")
         s = Strategy(cfg, None)
         s.operator = "bernard"
@@ -188,7 +188,7 @@ class TestOperatorInjection:
         """Signal 自带 operator 键进不了 order（服务端钉死——构造点只读实例属性）。"""
         from src.strategy_framework.strategy import Strategy, StrategyConfig, Signal, Action
 
-        cfg = StrategyConfig(id="t15b", name="t", type="astock_analysis",
+        cfg = StrategyConfig(id="t15b", name="t", type="combo",
                              symbol="600000.XSHG", adapter="xtp")
         s = Strategy(cfg, None)   # 不设 operator → ""
         s.paper_mode = True       # 批188：走 paper 本地路径以捕获 order

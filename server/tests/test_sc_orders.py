@@ -32,7 +32,7 @@ class FakeAdapter:
 
 @pytest.fixture
 def strat():
-    cfg = StrategyConfig(id="t-sc", name="t", type="astock_analysis",
+    cfg = StrategyConfig(id="t-sc", name="t", type="combo",
                          symbol="600000.XSHG", adapter="xtp")
     s = Strategy(cfg, None)
     s.operator = "tester"   # 批15：runner 注入位（place_order 读 getattr）

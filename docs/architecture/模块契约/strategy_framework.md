@@ -107,7 +107,7 @@ get_factor(name: str) -> dict | None                           # 返回 {cls, na
 # 自定义因子（DB 化）
 _make_factor_class(name, code, default_params) -> type        # 编译用户 Python 代码为 Factor 子类
 load_factors_from_db() -> list[str]                           # 启动从 factor_def 表加载
-register_custom_factor(name, category, code, description, params, needs_history=0) -> dict  # CRUD
+register_custom_factor(name, code, description, params, needs_history=0) -> dict  # CRUD
 delete_custom_factor(name) -> bool
 
 class DSLFactor(Factor):
@@ -116,10 +116,8 @@ class DSLFactor(Factor):
 
 # AST 安全校验（Python 代码框 + 自定义因子共用）
 _check_ast_blacklist(code: str) -> str | None                  # 禁 import/exec/eval/open/__import__ 等
-validate_strategy_factors(vt_symbol, factor_configs) -> dict   # 品类兼容校验
-detect_category(vt_symbol) -> str                              # astock/convertible/etf/crypto/unknown
 ```
-- **预置因子**：`preset_ma_dev`(trend,needs_history=20) / `preset_rsi`(trend,14) / `preset_volume_ratio`(trend,5) / `preset_double_low`(convertible,0) / `dsl`(custom,0)
+- **预置因子**：`preset_ma_dev`(needs_history=20) / `preset_rsi`(14) / `preset_volume_ratio`(20) / `preset_double_low`(0) / `dsl`
 - **自定义因子**：用户 Web 写 `compute(ctx, **params)` 函数，存 `factor_def` 表，受限 namespace 编译
 
 ### adapters.py / backtest.py / broker.py
@@ -225,7 +223,6 @@ set_config_provider(_market_config_provider)   # quant_common.session 的市场�
 - `strategy._init_factors(factor_configs)` - 从配置初始化因子（DSL 或注册表）
 - `factor._FACTOR_REGISTRY` / `_safe_eval` / `_DT_OPS` / `_DT_FUNCS` / `_FACTOR_SAFE_BUILTINS`
 - `factor._AstBlacklistChecker` / `_make_factor_class`
-- `factor.CATEGORY_COMPAT` / `FACTOR_EXCLUSIVE` / `filter_factors_by_category`
 - `adapters._vnpy_exchange` / `XTPAdapter._on_*`（事件回调）/ `_wait_update(cache, before, timeout=2.0) -> bool`（False=超时且已告警，P2-1 超时可观测）/ `POSITION_STABLE_WINDOW_S`（持仓稳定窗常量，测试可 patch）/ `parse_vt_symbol`
 - `backtest.BacktestAdapter.set_bar/set_commission` / `BacktestEngine._calculate`
 
@@ -277,7 +274,6 @@ set_config_provider(_market_config_provider)   # quant_common.session 的市场�
 - **on_bar 签名**：`on_bar(bar: dict, history: list[dict] | None)` --回测/实盘一致
 - **DSL 白名单**：`_DT_OPS`/`_DT_FUNCS`（算术 + abs/max/min/sum/round/float/int），禁 import/任意调用；表达式 ≤500 字符
 - **Python 代码框安全**：`_check_ast_blacklist` 禁 import/exec/eval/open/__import__；运行期受限 `__builtins__` namespace
-- **品类兼容**：crypto 因子不能跑 A 股（`validate_strategy_factors`，`FACTOR_EXCLUSIVE`）
 - **因子静态/动态**：`needs_history=0` 静态可选股+策略，`>0` 动态只能策略；选股引擎 `static_only=True`
 - **策略快照隔离**：`live_task.strategy_snapshot` 创建时固化，改 `strategy_config` 不影响已跑任务
 - **回测跳风控**：`BacktestEngine.run` monkey-patch `Strategy.place_order`
@@ -291,7 +287,7 @@ set_config_provider(_market_config_provider)   # quant_common.session 的市场�
 ### 加新预置因子
 1. `@register_factor("name", category="trend", params={"n":20}, needs_history=20)` 装饰 `Factor` 子类
 2. 实现 `compute(ctx) -> float`
-3. 自动进 `list_factors`；品类兼容 + 静态/动态自动
+3. 自动进 `list_factors`；静态/动态自动
 
 ### 加自定义因子（Web，无需改代码）
 1. Web 因子库页 → 新建 → 写 `compute(ctx, **params)` Python 代码 + 声明 needs_history

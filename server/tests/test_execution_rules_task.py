@@ -62,7 +62,7 @@ class TestResolveVolume:
 class TestStrategyRulesSource:
     def _cfg(self, **kw):
         from src.strategy_framework.strategy import StrategyConfig
-        base = dict(id="t", name="t", type="astock_analysis", symbol="600000.XSHG",
+        base = dict(id="t", name="t", type="python", symbol="600000.XSHG",
                     adapter="xtp", factors=[], aggregator={"threshold_buy": 0.5, "threshold_sell": -0.5},
                     params={"mode": "python", "python_code": "def on_bar(ctx):\n    return ctx.hold()"})
         base.update(kw)
@@ -119,7 +119,7 @@ class TestBacktestEngineExecutionRules:
                 '        return ctx.sell()\n'
                 '    return ctx.hold()')
         cfg = StrategyConfig(
-            id="bt", name="bt", type="astock_analysis", symbol="600000.XSHG", adapter="xtp",
+            id="bt", name="bt", type="python", symbol="600000.XSHG", adapter="xtp",
             params={"mode": "python", "python_code": code},
             execution_rules=rules,
         )

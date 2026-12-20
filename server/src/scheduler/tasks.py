@@ -1822,7 +1822,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
 
     cfg = StrategyConfig(
         id=rr[0], name=str(rr[0]),
-        type=(sc[8] if sc and len(sc) > 8 and sc[8] else "astock_analysis"),
+        type=(sc[8] if sc and len(sc) > 8 and sc[8] else "combo"),
         symbol=symbol,
         adapter=(sc[9] if sc and len(sc) > 9 and sc[9] else "xtp"),
         factors=json.loads(sc[0]) if sc[0] else [],

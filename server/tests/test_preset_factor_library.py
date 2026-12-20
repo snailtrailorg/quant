@@ -6,31 +6,38 @@ import pytest
 from src.data_platform.factor_data import FactorDataStore
 from src.strategy_framework.factor import (
     DSLFactor, _make_factor_class, _series_needs, build_bar_ctx,
-    get_factor, load_factors_from_db,
+    get_factor, list_factors, load_factors_from_db,
 )
 
-# identifier → (type, domain)
+# identifier → type
 EXPECTED = {
-    "preset_ma_dev": ("dsl", "trend"),
-    "preset_rsi": ("dsl", "meanrev"),
-    "preset_volume_ratio": ("dsl", "volume"),
-    "preset_range_position": ("dsl", "meanrev"),
-    "preset_normalized_volatility": ("dsl", "volatility"),
-    "preset_zscore_ma_dev": ("bar_factor", "trend"),
-    "preset_dynamic_rsi": ("bar_factor", "meanrev"),
-    "preset_price_volume_corr": ("bar_factor", "volume"),
-    "preset_cross_daily_ma_dev": ("bar_factor", "trend"),
-    "preset_order_book_imbalance": ("tick_factor", "microstructure"),
-    "preset_mean_obi": ("tick_factor", "microstructure"),
-    "preset_obi_volatility": ("tick_factor", "microstructure"),
-    "preset_order_flow_imbalance": ("tick_factor", "microstructure"),
-    "preset_tick_price_momentum": ("tick_factor", "microstructure"),
+    "preset_ma_dev": "dsl",
+    "preset_rsi": "dsl",
+    "preset_volume_ratio": "dsl",
+    "preset_range_position": "dsl",
+    "preset_normalized_volatility": "dsl",
+    "preset_zscore_ma_dev": "bar_factor",
+    "preset_dynamic_rsi": "bar_factor",
+    "preset_price_volume_corr": "bar_factor",
+    "preset_cross_daily_ma_dev": "bar_factor",
+    "preset_order_book_imbalance": "tick_factor",
+    "preset_mean_obi": "tick_factor",
+    "preset_obi_volatility": "tick_factor",
+    "preset_order_flow_imbalance": "tick_factor",
+    "preset_tick_price_momentum": "tick_factor",
 }
 
 
 @pytest.fixture(scope="module", autouse=True)
 def _load():
     load_factors_from_db()
+
+
+def test_list_factors_presets_first():
+    items = list_factors()
+    flags = [bool(x.get("read_only")) for x in items]
+    assert flags == sorted(flags, reverse=True)
+    assert items and items[0]["read_only"] is True
 
 
 def _fake_ctx():
@@ -53,9 +60,9 @@ def _fake_ctx():
 def test_preset_factor_shape(ident):
     entry = get_factor(ident)
     assert entry is not None, f"预置因子 {ident} 未注册"
-    ftype, domain = EXPECTED[ident]
+    ftype = EXPECTED[ident]
     assert entry["type"] == ftype
-    assert entry["domain"] == domain
+    assert "domain" not in entry
     assert entry["read_only"] is True
     assert entry["template_key"] == f"builtin.{ident}"
     assert isinstance(entry["name"], dict) and entry["name"].get("zh")

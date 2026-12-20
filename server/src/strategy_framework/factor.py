@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ast
 import operator as op
+import re
 from dataclasses import field
 from typing import Literal
 
@@ -172,7 +173,7 @@ def normalize_strategy_needs(raw) -> dict[str, int]:
     return needs
 
 
-def register_factor(name: str, *, category: str = "custom",
+def register_factor(name: str, *,
                     needs: dict[str, int] | None = None,
                     selectable: bool = True, **kwargs):
     """装饰器：将因子类注册到全局注册表。
@@ -182,7 +183,7 @@ def register_factor(name: str, *, category: str = "custom",
 
     Usage:
         注册 DSL 引擎（业务因子写在因子页，存 factor_def）：
-        @register_factor("dsl", category="custom", description="...", selectable=False)
+        @register_factor("dsl", description="...", selectable=False)
         class DSLFactor(Factor):
             ...
     """
@@ -193,7 +194,6 @@ def register_factor(name: str, *, category: str = "custom",
         _FACTOR_REGISTRY[name] = {
             "cls": cls,
             "identifier": name,
-            "domain": category,
             "params": kwargs.get("params", {}),
             "description": kwargs.get("description", cls.__doc__ or ""),
             "is_custom": False,
@@ -239,20 +239,19 @@ def verify_factor_templates(*, strict: bool = True) -> list[str]:
 
 
 _LIST_DATA_KEYS = frozenset({
-    "identifier", "domain", "params", "code", "description", "is_custom",
+    "identifier", "params", "code", "description", "is_custom",
     "needs", "type", "read_only", "template_key",
     "derived_from", "name", "selectable",
 })
 
 
-def list_factors(category: str | None = None) -> list[dict]:
+def list_factors() -> list[dict]:
     """列出已注册的因子（只返数据字段——cls 是 Python 类对象，不得下发）。
 
-    category: 按 category 过滤
+    排序：预置因子（read_only）置顶，同组按 identifier 升序。
     """
     items = [e for e in _FACTOR_REGISTRY.values() if e.get("selectable", True)]
-    if category:
-        items = [i for i in items if i["domain"] == category]
+    items.sort(key=lambda e: (not bool(e.get("read_only")), e.get("identifier", "")))
     return [{k: v for k, v in i.items() if k in _LIST_DATA_KEYS} for i in items]
 
 
@@ -388,12 +387,12 @@ def load_factors_from_db() -> list[str]:
             # 批212 P1：列存在性探测——未迁移库/降级 schema 下 SELECT 12 列会整表加载失败
             # （外层 except 吞掉→所有因子静默消失）。缺列时走 11 列兼容分支并显式告警。
             rows = conn.execute(
-                "SELECT identifier, domain, description, code, params, type, "
+                "SELECT identifier, description, code, params, type, "
                 "needs, template_key, read_only, derived_from, name FROM factor_def"
             ).fetchall()
         import functools
         import json as _json
-        for identifier, domain, description, code, params, ftype, needs_raw, \
+        for identifier, description, code, params, ftype, needs_raw, \
                 template_key, read_only, derived_from, name in rows:
             import json
             # 批213：读取层归一——未迁移/回滚环境残留 python 一律当 bar_factor
@@ -427,7 +426,6 @@ def load_factors_from_db() -> list[str]:
                     _FACTOR_REGISTRY[identifier] = {
                         "cls": functools.partial(DSLFactor, identifier, code),
                         "identifier": identifier,
-                        "domain": domain or "custom",
                         "params": {"expr": code},
                         "code": code,   # 行内试算读取原始 code
                         "description": description or "",
@@ -446,7 +444,6 @@ def load_factors_from_db() -> list[str]:
                     _FACTOR_REGISTRY[identifier] = {
                         "cls": factor_cls,
                         "identifier": identifier,
-                        "domain": domain or "custom",
                         "params": params_dict,
                         "code": code,   # 行内试算读取原始 code
                         "description": description or "",
@@ -644,7 +641,10 @@ def _enforce_series_needs(code: str, needs: dict) -> None:
                 f"SERIES_NEEDS_MISMATCH: ctx.series 需 needs.{kind}={n}，实际 {needs.get(kind, 0)}")
 
 
-def register_custom_factor(name: str, category: str, code: str,
+FACTOR_ID_RE = re.compile(r"^[a-z_][a-z0-9_]{1,63}$")
+
+
+def register_custom_factor(name: str, code: str,
                             description: str = "", params: dict | None = None,
                             ftype: str = "bar_factor",
                             needs: dict | None = None, *,
@@ -663,6 +663,8 @@ def register_custom_factor(name: str, category: str, code: str,
     """
     if name.startswith("dsl:") or name == "dsl":
         raise ValueError("因子名禁用 dsl: 前缀与 dsl 本名（内联 DSL 路径保留字/内置注册键）")
+    if not isinstance(name, str) or not FACTOR_ID_RE.fullmatch(name):
+        raise ValueError("FACTOR_ID_INVALID：因子标识仅允许小写 ASCII 字母/下划线开头，且只含小写字母/数字/下划线，长度 2-64")
     if name_val is not _DN_UNSET and name_val is not None \
             and not isinstance(name_val, dict):
         raise ValueError("name_val 须为对象（per-locale 显示名）")
@@ -716,9 +718,9 @@ def register_custom_factor(name: str, category: str, code: str,
         if existing and not upsert:
             raise ValueError("FACTOR_NAME_EXISTS：因子名已存在")
         if existing:
-            sets = ["identifier=%s", "domain=%s", "description=%s", "code=%s",
+            sets = ["identifier=%s", "description=%s", "code=%s",
                     "params=%s", "type=%s", "needs=%s", "updated_at=now()"]
-            vals = [name, category, description, code, params_json, ftype, needs_json]
+            vals = [name, description, code, params_json, ftype, needs_json]
             if name_val is not _DN_UNSET:
                 sets += ["name=%s::jsonb"]
                 vals += [dn_json]
@@ -726,10 +728,10 @@ def register_custom_factor(name: str, category: str, code: str,
             conn.execute(f"UPDATE factor_def SET {', '.join(sets)} WHERE identifier=%s", vals)
             fid = existing[0]
         else:
-            cols_sql = ["identifier", "domain", "description", "code", "params",
+            cols_sql = ["identifier", "description", "code", "params",
                         "type", "needs", "template_key", "derived_from",
                         "owner_user_id", "name"]
-            vals = [name, category, description, code, params_json, ftype,
+            vals = [name, description, code, params_json, ftype,
                     needs_json, template_key, derived_from, owner_user_id, dn_json]
             ph = ",".join(["%s::jsonb" if c == "name" else "%s" for c in cols_sql])
             cur = conn.execute(
@@ -754,7 +756,7 @@ def register_custom_factor(name: str, category: str, code: str,
         import functools
         _FACTOR_REGISTRY[name] = {
             "cls": functools.partial(DSLFactor, name, code),
-            "identifier": name, "domain": category, "params": {"expr": code},
+            "identifier": name, "params": {"expr": code},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
             "type": "dsl",
@@ -765,7 +767,7 @@ def register_custom_factor(name: str, category: str, code: str,
     else:
         _FACTOR_REGISTRY[name] = {
             "cls": factor_cls,
-            "identifier": name, "domain": category, "params": params or {},
+            "identifier": name, "params": params or {},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
             "type": ftype,   # 批209 修：与 DB/重载同源
@@ -773,7 +775,7 @@ def register_custom_factor(name: str, category: str, code: str,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "name": name_val or {}, "selectable": True,
         }
-    return {"id": fid, "name": name, "category": category, "is_custom": True,
+    return {"id": fid, "name": name, "is_custom": True,
             "needs": final_needs,
             "read_only": False, "derived_from": derived_from}
 
@@ -1230,7 +1232,7 @@ def validate_dsl_expr(expr: str) -> int:
     return _preprocess_dsl_tree(tree)
 
 
-@register_factor("dsl", category="custom", description="受限 DSL 表达式因子（引擎，不作为可选因子）",
+@register_factor("dsl", description="受限 DSL 表达式因子（引擎，不作为可选因子）",
                  selectable=False)
 class DSLFactor(Factor):
     """DSL 表达式因子：Web 端写受限表达式，如 'mean(close,20) / close - 1'。"""
@@ -1350,102 +1352,3 @@ class DoubleLowFactor(Factor):
 class FundingRateFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return 0.0
-
-# --- 因子跨品类兼容性校验 ---
-
-# 市场品类 -> 可用因子 category 映射
-CATEGORY_COMPAT = {
-    "astock":     ["trend", "fundamental", "meanrev", "custom"],
-    "convertible": ["trend", "convertible", "meanrev", "custom"],
-    "etf":        ["trend", "meanrev", "custom"],
-    "crypto":     ["trend", "crypto", "meanrev", "custom"],
-    "unknown":    ["trend", "meanrev", "custom"],
-}
-# custom = 通用自定义因子（Web 新建默认品类）——全市场可用；不在此表=保存策略 400。
-
-# 因子 -> 品类专用（只限该品类可用）
-FACTOR_EXCLUSIVE = {
-    "preset_double_low": "convertible",
-    "funding_rate": "crypto",
-}
-
-
-# 品类 → 因子兼容类（真源：security_master.category）
-CATEGORY_TO_FACTOR_CLASS = {
-    "stock": "astock",
-    "listed_fund": "etf", "fund": "etf", "reits": "etf",   # 正名键：etf 是内部因子类标识
-    "convertible": "convertible",
-    "perp": "crypto",
-}
-
-
-def _factor_class_of(vt_symbol: str) -> str:
-    """标的品类 → 因子兼容类（读 security_master.category 真源，非前缀判断）。
-
-    无档/读库失败 → 前缀后缀兜底（沿用原 detect_category 逻辑，防未入库标的——尤其加密
-    未同步——因子校验误锁死）；再兜 "unknown"。
-    """
-    try:
-        from src.data_platform.security_master import SMClient
-        attr = SMClient().get(vt_symbol)
-        if attr:
-            return CATEGORY_TO_FACTOR_CLASS.get(attr.category, "unknown")
-    except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
-        pass
-    sym = vt_symbol.upper()
-    if any(x in sym for x in (".XBIN", ".XOKX", ".BINANCE", ".OKX", "PERP")):
-        return "crypto"
-    code = sym.split(".")[0]
-    if code.startswith(("11", "12")):
-        return "convertible"
-    if code.startswith(("15", "16", "51", "52")):
-        return "etf"
-    if any(x in sym for x in (".XSHG", ".XSHE", ".BJSE", ".SHSE", ".SZSE", ".BSE")):
-        return "astock"
-    return "unknown"
-
-
-def filter_factors_by_category(factors: list[dict], category: str) -> tuple[list[dict], list[dict]]:
-    """按品类过滤因子。
-
-    Returns: (compatible, incompatible)
-    """
-    allowed_cats = CATEGORY_COMPAT.get(category, ["trend", "meanrev"])
-    compatible = []
-    incompatible = []
-    for f in factors:
-        name = f.get("name", "").replace("dsl:", "")
-        # 专用因子检查
-        if name in FACTOR_EXCLUSIVE:
-            if FACTOR_EXCLUSIVE[name] == category:
-                compatible.append(f)
-            else:
-                incompatible.append(f)
-            continue
-        # 按 category 检查
-        entry = get_factor(name)
-        if entry:
-            if entry["domain"] in allowed_cats:
-                compatible.append(f)
-            else:
-                incompatible.append(f)
-        else:
-            # DSL 或未知因子，默认兼容
-            compatible.append(f)
-    return compatible, incompatible
-
-
-def validate_strategy_factors(vt_symbol: str, factor_configs: list[dict]) -> dict:
-    """校验策略配置的因子是否与标的品类兼容。
-
-    Returns: {"valid": bool, "category": str, "compatible": [...], "incompatible": [...]}
-    """
-    category = _factor_class_of(vt_symbol)
-    compatible, incompatible = filter_factors_by_category(factor_configs, category)
-    return {
-        "valid": len(incompatible) == 0,
-        "category": category,
-        "compatible": compatible,
-        "incompatible": incompatible,
-        "message": f"标的品类={category}，不兼容因子: {[f['name'] for f in incompatible]}" if incompatible else "全部兼容",
-    }

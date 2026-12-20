@@ -18,7 +18,7 @@ def test_tick_factor_end_to_end():
     snapshot = dict(fmod._FACTOR_REGISTRY)   # 重载会灌入全部因子，测试后恢复
     try:
         # 1) 创建（type=tick_factor 写 DB）
-        out = register_custom_factor(NAME, "custom", CODE, ftype="tick_factor",
+        out = register_custom_factor(NAME, CODE, ftype="tick_factor",
                                      needs={"tick_orderbook": 10})
         assert out["id"]
 
@@ -49,7 +49,7 @@ def test_tick_factor_end_to_end():
         assert f.compute(ctx) == pytest.approx(0.5)
 
         # 6) 缺 type 更新走存量读取，类型不漂移（API update 传 ftype=None 的同源逻辑）
-        register_custom_factor(NAME, "custom", CODE, ftype=None,
+        register_custom_factor(NAME, CODE, ftype=None,
                                needs={"tick_orderbook": 10})
         assert get_factor(NAME)["type"] == "tick_factor"
     finally:
@@ -64,7 +64,7 @@ def test_series_unavailable_skips_aggregation():
     """无供给抛 SeriesUnavailable 的因子不填 0.0 进聚合（批209 A-P1-2）。"""
     from src.strategy_framework.strategy import Strategy, StrategyConfig
 
-    st = Strategy(StrategyConfig(id="t", name="t", type="astock_analysis",
+    st = Strategy(StrategyConfig(id="t", name="t", type="combo",
                                  symbol="S", adapter="xtp"), __import__(
         "unittest.mock", fromlist=["MagicMock"]).MagicMock())
 

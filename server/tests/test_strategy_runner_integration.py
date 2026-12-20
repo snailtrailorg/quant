@@ -164,7 +164,7 @@ def test_tick_to_bar_to_strategy():
     # 1. 建策略实例（mock adapter）
     mock_adapter = MagicMock(spec=XTPAdapter)
     cfg = StrategyConfig(
-        id="test", name="测试策略", type="astock_analysis", symbol="600000.XSHG",
+        id="test", name="测试策略", type="combo", symbol="600000.XSHG",
         adapter="xtp", enabled=True, factors=[], aggregator={}, params={},
     )
     strategy = Strategy.from_config(cfg, mock_adapter)
@@ -228,7 +228,7 @@ def test_tick_to_bar_with_history():
 
     mock_adapter = MagicMock(spec=XTPAdapter)
     cfg = StrategyConfig(
-        id="test2", name="历史暖机策略", type="astock_analysis", symbol="600000.XSHG",
+        id="test2", name="历史暖机策略", type="combo", symbol="600000.XSHG",
         adapter="xtp", enabled=True, factors=[], aggregator={}, params={},
     )
     strategy = Strategy.from_config(cfg, mock_adapter)

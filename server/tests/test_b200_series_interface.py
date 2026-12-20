@@ -91,13 +91,13 @@ class TestSeriesNeeds:
 
     def test_register_rejects_over_window(self):
         with pytest.raises(ValueError, match="SERIES_NEEDS_MISMATCH"):
-            register_custom_factor("__b200_bad", "trend",
+            register_custom_factor("__b200_bad",
                 "def compute(ctx):\n    return ctx.series(freq='bar_daily', n=100)[-1].get('close',0)\n",
                 needs={"bar_daily": 20})
 
     def test_alias_rejected(self):
         with pytest.raises(ValueError, match="SERIES_NEEDS_MISMATCH"):
-            register_custom_factor("__b200_alias", "trend",
+            register_custom_factor("__b200_alias",
                 "def compute(ctx):\n    s = ctx.series\n    return s('bar_daily', 100)[-1].get('close',0)\n",
                 needs={"bar_daily": 20})
 
@@ -125,7 +125,7 @@ class TestInternalConsumers:
 class TestPerSymbolDriveFreq:
     def test_config_drive_freq_default(self):
         from src.strategy_framework.strategy import StrategyConfig
-        cfg = StrategyConfig(id="x", name="x", type="astock_analysis", symbol="S",
+        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="S",
                              adapter="xtp", drive_freq="bar_daily")
         assert cfg.drive_freq == "bar_daily"
 
@@ -133,7 +133,7 @@ class TestPerSymbolDriveFreq:
         from unittest.mock import MagicMock
         from src.strategy_framework.strategy import Strategy, StrategyConfig
         from src.strategy_framework.adapters import XTPAdapter
-        cfg = StrategyConfig(id="x", name="x", type="astock_analysis", symbol="S",
+        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="S",
                              adapter="xtp", drive_freq="bar_daily")
         st = Strategy.from_config(cfg, MagicMock(spec=XTPAdapter))
         # 无 symbol 覆盖时回退策略配置（bar_daily），非硬编码 bar_minute

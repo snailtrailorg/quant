@@ -29,9 +29,6 @@
             <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
           </template>
         </el-table-column>
-        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="140">
-          <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
-        </el-table-column>
         <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="95">
           <template #default="{ row }">
             <el-link v-if="usedByCount(row.identifier)" type="primary" @click="showRefs(row.identifier)">{{ usedByCount(row.identifier) }} ↗</el-link>
@@ -70,15 +67,6 @@
           <el-form-item :label="t('factors.displayName')">
             <el-input v-model="form.displayName" :placeholder="t('factors.displayNamePh')" />
             <span class="ws-field-label">{{ t('factors.displayNameHint') }}</span>
-          </el-form-item>
-          <el-form-item :label="t('factors.adaptCategory')">
-            <el-select v-model="form.category" style="width: 100%">
-              <el-option :label="t('factors.catTrend')" value="trend" />
-              <el-option :label="t('factors.catMeanrev')" value="meanrev" />
-              <el-option :label="t('factors.catConvertible')" value="convertible" />
-              <el-option :label="t('factors.catCrypto')" value="crypto" />
-              <el-option :label="t('factors.catCustom')" value="custom" />
-            </el-select>
           </el-form-item>
           <el-form-item :label="t('common.description')">
             <el-input v-model="form.description" />
@@ -167,12 +155,7 @@ import IconBtn from '../components/IconBtn.vue'
 
 const { t, locale } = useI18n()
 
-const DOMAIN_LABEL_KEY = {
-  trend: 'catTrend', meanrev: 'catMeanrev', volatility: 'catVolatility',
-  volume: 'catVolume', microstructure: 'catMicrostructure',
-  fundamental: 'domainFundamental', other: 'catOther',
-}
-const domainLabel = v => DOMAIN_LABEL_KEY[v] ? t('factors.' + DOMAIN_LABEL_KEY[v]) : v
+const FACTOR_ID_RE = /^[a-z_][a-z0-9_]{1,63}$/
 const TYPE_LABEL_KEY = { bar_factor: 'typeBarFactor', tick_factor: 'typeTickFactor', dsl: 'typeDsl' }
 const typeLabel = v => TYPE_LABEL_KEY[v] ? t('factors.' + TYPE_LABEL_KEY[v]) : v
 const factors = ref([])
@@ -198,12 +181,12 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
 `
 
 const form = ref({
-  name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}',
+  name: '', description: '', code: DEFAULT_CODE, paramsStr: '{}',
   displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
 })
 
 const snapshotOf = () => JSON.stringify({
-  name: form.value.name, category: form.value.category, description: form.value.description,
+  name: form.value.name, description: form.value.description,
   code: form.value.code, paramsStr: form.value.paramsStr, ftype: form.value.ftype,
   displayName: form.value.displayName,
 })
@@ -238,7 +221,7 @@ const openCreate = () => {
   isEditing.value = false
   editingRow.value = null
   form.value = {
-    name: '', category: 'custom', description: '', code: DEFAULT_CODE, paramsStr: '{}',
+    name: '', description: '', code: DEFAULT_CODE, paramsStr: '{}',
     displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
   }
   codeValid.value = null
@@ -253,7 +236,6 @@ const openEdit = (row) => {
   editingRow.value = row
   form.value = {
     name: row.identifier,
-    category: row.domain || 'custom',
     description: row.description || '',
     code: row.code || '',
     paramsStr: JSON.stringify(row.params || {}, null, 2),
@@ -392,6 +374,7 @@ const validateCode = async () => {
 
 const save = async () => {
   if (!form.value.name) { ElMessage.warning(t('factors.nameRequired')); return }
+  if (!FACTOR_ID_RE.test(form.value.name)) { ElMessage.error(t('factors.idInvalid')); return }
   saving.value = true
   try {
     let params = {}
@@ -404,7 +387,6 @@ const save = async () => {
     const data = {
       identifier: form.value.name,
       name: Object.keys(dn).length ? dn : null,
-      domain: form.value.category,
       description: form.value.description,
       code: form.value.code,
       params,

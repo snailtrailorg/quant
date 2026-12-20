@@ -723,14 +723,6 @@ def precheck_backtest_data(config: StrategyConfig, bars: list[dict]) -> dict:
     else:
         checks.append("✓ 无价/量为 0 数据")
 
-    # 4. 品类兼容性
-    from .factor import validate_strategy_factors
-    v = validate_strategy_factors(config.symbol, config.factors)
-    if not v["valid"]:
-        issues.append(f"因子品类不兼容: {v['message']}")
-    else:
-        checks.append(f"✓ 因子品类兼容 ({v['category']})")
-
     return {
         "valid": len(issues) == 0,
         "issues": issues,

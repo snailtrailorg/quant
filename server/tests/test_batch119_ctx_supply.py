@@ -270,11 +270,7 @@ class TestProdNoop:
         assert {"preset_ma_dev", "preset_rsi", "preset_volume_ratio"} <= {
             e["identifier"] for e in entries if e.get("template_key")}
         for e in entries:
-            if e.get("template_key"):
-                # 批198：模板 needs 必须落在供给词表内（不再因 template_key 跳过）
-                assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["identifier"]
+            if not e.get("template_key"):
                 continue
-            # 0210：domain 词表统一为信号风格，旧兜底 custom 改为 other——两者都是"无特定适配风格"
-            if e.get("domain") in ("custom", "other"):
-                continue
-            assert not (set(e.get("needs") or {}) & banned), e["identifier"]
+            # 批198：模板 needs 必须落在供给词表内（不再因 template_key 跳过）
+            assert set(e.get("needs") or {}) <= SUPPLIED_NEEDS, e["identifier"]

@@ -744,7 +744,7 @@ def main():
     # 从快照构建 StrategyConfig 参数
     sid = snapshot.get("id", strategy_id)
     name = snapshot.get("name", task_name)
-    s_type = snapshot.get("type", "astock_analysis")
+    s_type = snapshot.get("type", "combo")
     drive_freq = snapshot.get("drive_freq", "bar_minute")   # 批200
     if drive_freq not in ("bar_minute", "bar_daily"):
         drive_freq = "bar_minute"
@@ -756,9 +756,9 @@ def main():
     subscribes_tick = bool(snapshot.get("subscribes_tick", False))
     factors = snapshot.get("factors", [])
     aggregator = snapshot.get("aggregator", {})
-    # params：策略快照的 params（含 mode/python_code）+ 任务级参数覆盖
+    # params：策略快照的 params（含 python_code 等）+ 任务级参数覆盖
     base_params = snapshot.get("params", {})
-    # 任务级参数覆盖策略级（mode/python_code 等保留策略级，数值参数用任务级）
+    # 任务级参数覆盖策略级（python_code 等保留策略级，数值参数用任务级）
     params = {**base_params, **task_params}
     # 任务级执行规则（列缺失/旧任务回退旧 params 值）
     from src.strategy_framework.execution_rules import legacy_execution_rules, normalize_execution_rules

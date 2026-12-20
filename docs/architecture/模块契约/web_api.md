@@ -160,7 +160,7 @@ from src.quant_common.crypto import encrypt, decrypt, mask
 | `src.data_platform.data_source._REGISTRY` | 数据源端点枚举 provider |
 | `src.web_api.auth` / `errors` + `src.quant_common.crypto` + `src.email_service` | 认证 + 错误码 + 凭证加解 + 邮件（P3 回写 2026-08-20：crypto/email 已迁出本目录） |
 | `src.feishu_bot.router` / `.tasks` | 飞书 router 内嵌 + register 任务 |
-| `src.strategy_framework.factor`（validate_strategy_factors / list_factors） | 策略校验 + 因子端点 |
+| `src.strategy_framework.factor`（list_factors / get_factor） | 因子端点 |
 | `src.strategy_framework.broker._REGISTRY` | 交易通道端点枚举 provider |
 | `src.astock_analysis.DailySelectionEngine` | A股选股端点 |
 | `src.risk_control.RiskControl` / `risk_rule._REGISTRY` | 风控端点 + 规则端点 |

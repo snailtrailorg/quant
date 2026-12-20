@@ -49,7 +49,7 @@ def test_aggregate_needs_python_without_factors():
     from src.strategy_framework.factor import aggregate_needs
     from src.strategy_framework.strategy import Strategy, StrategyConfig
     cfg = StrategyConfig(
-        id="py", name="py", type="astock_analysis", symbol="600000.XSHG", adapter="xtp",
+        id="py", name="py", type="python", symbol="600000.XSHG", adapter="xtp",
         params={"mode": "python", "python_code": "def on_bar(ctx):\n    return ctx.hold()",
                 "needs": {"bar_daily": 20}},
     )
@@ -77,7 +77,7 @@ def test_python_strategy_ctx_series_public():
             '        return ctx.buy(100)\n'
             '    return ctx.hold()')
     cfg = StrategyConfig(
-        id="py2", name="py2", type="astock_analysis", symbol="600000.XSHG", adapter="xtp",
+        id="py2", name="py2", type="python", symbol="600000.XSHG", adapter="xtp",
         params={"mode": "python", "python_code": code},
     )
     st = Strategy.from_config(cfg, MagicMock())

@@ -143,21 +143,21 @@ class TestNeedsBinding:
     def test_write_side_rejects_bigger_window(self):
         with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
             register_custom_factor(
-                "__b199_bad", "trend",
+                "__b199_bad",
                 "def compute(ctx):\n    return ctx.calc.zscore('close', 100)\n",
                 needs={"bar_minute": 20})
 
     def test_write_side_rejects_dynamic_window(self):
         with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
             register_custom_factor(
-                "__b199_dyn", "trend",
+                "__b199_dyn",
                 "def compute(ctx, n=20):\n    return ctx.calc.zscore('close', n)\n",
                 needs={"bar_daily": 50})
 
     def test_write_side_rejects_underlying_without_static(self):
         with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
             register_custom_factor(
-                "__b199_und", "trend",
+                "__b199_und",
                 "def compute(ctx):\n    return ctx.calc.zscore('close', 20, scope='underlying')\n",
                 needs={"bar_daily": 20})
 
@@ -176,7 +176,7 @@ class TestNeedsBinding:
             "def compute(ctx):\n    f = ctx.calc.zscore\n    return f('close', 100)\n",
         ):
             with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
-                register_custom_factor("__b199_alias", "trend", code, needs={"bar_daily": 20})
+                register_custom_factor("__b199_alias", code, needs={"bar_daily": 20})
 
     def test_non_degraded_calc_unavailable_never_fills_zero(self):
         dummy = Strategy.__new__(Strategy)
@@ -195,7 +195,7 @@ class TestNeedsBinding:
         from src.strategy_framework.adapters import XTPAdapter
         from src.strategy_framework.strategy import StrategyConfig
         adapter = MagicMock(spec=XTPAdapter)
-        cfg = StrategyConfig(id="b199", name="calc smoke", type="astock_analysis",
+        cfg = StrategyConfig(id="b199", name="calc smoke", type="combo",
                              symbol="600000.XSHG", adapter="xtp", enabled=True,
                              factors=[], aggregator={}, params={})
         strategy = Strategy.from_config(cfg, adapter)

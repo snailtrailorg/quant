@@ -78,7 +78,7 @@ class SignalAggregator:
 class StrategyConfig:
     id: str
     name: str
-    type: str  # "astock_analysis" / "convertible_t0" / "crypto_perp"
+    type: str  # "combo"（因子组合） / "python"（Python 代码）
     symbol: str
     adapter: str  # "xtp"（可转债/场内基金/A股股票，中泰XTP）/ "binance_perp" / "okx_perp"
     enabled: bool = True
@@ -780,12 +780,15 @@ class Strategy:
 
     @classmethod
     def from_config(cls, config: StrategyConfig, adapter) -> "Strategy":
-        """P1-1 策略类型注册制：按 config.type 分发到注册的子类，默认基类。
+        """按策略类型（combo=因子组合 / python=Python 代码）分发。
 
-        Python 代码模式（#15）优先：params.mode == "python" 时返回 PythonStrategy。
+        type == "python" 返回 PythonStrategy；combo 走基类 Strategy；
+        其他自定义 type 仍支持源码注册表（编程接口，不用于 Web 策略配置）。
         """
-        if config.params.get("mode") == "python":
+        if config.type == "python":
             return PythonStrategy(config, adapter)
+        if config.type == "combo":
+            return cls(config, adapter)
         _ensure_builtin_strategies()
         strategy_cls = _STRATEGY_REGISTRY.get(config.type, cls)
         return strategy_cls(config, adapter)

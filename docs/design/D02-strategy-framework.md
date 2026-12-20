@@ -165,7 +165,7 @@ class CryptoPerpAdapter(ExecutionAdapter): ...     # 币安/OKX 永续（薄）
 {
   "id": "ma_trend",
   "name": "均线趋势策略",
-  "type": "astock_analysis",
+  "type": "combo",
   "adapter": "xtp",
   "factors": [{"name": "preset_ma_dev", "weight": 1.0, "params": {"n": 20}}],
   "aggregator": {"method": "weighted_sum", "threshold_buy": 0.3, "threshold_sell": -0.3},

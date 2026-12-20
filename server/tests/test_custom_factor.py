@@ -138,17 +138,23 @@ class TestDslFactorRegister:
             with pytest.raises(ValueError):
                 validate_dsl_expr(bad)
 
+    def test_register_rejects_invalid_ascii_id(self):
+        from src.strategy_framework.factor import register_custom_factor
+        for bad in ("Bad名", "bad-name", "a b", "x", "1bad"):
+            with pytest.raises(ValueError, match="FACTOR_ID_INVALID"):
+                register_custom_factor(bad, "close")
+
     def test_register_rejects_dsl_prefix_name(self):
         """dsl: 前缀名拒绝（strategy.py:175 内联路径劫持，盲审 B-P2）。"""
         from src.strategy_framework.factor import register_custom_factor
         with pytest.raises(ValueError, match="dsl:"):
-            register_custom_factor("dsl:evil", "custom", "close")
+            register_custom_factor("dsl:evil", "close")
 
     def test_register_dsl_validates_before_db(self):
         """ftype=dsl 坏表达式在 DB 写入前 ValueError（不入库）。"""
         from src.strategy_framework.factor import register_custom_factor
         with pytest.raises(ValueError, match="DSL"):
-            register_custom_factor("bad_dsl", "custom", "not an expression!", ftype="dsl")
+            register_custom_factor("bad_dsl", "not an expression!", ftype="dsl")
 
     def test_load_dsl_registers_partial(self):
         """load_factors_from_db 的 dsl 分流：partial 注册零参可调 + needs.bar_minute=窗口 n。"""
@@ -157,9 +163,9 @@ class TestDslFactorRegister:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
-            ("dslma", "custom", "d", "mean(close,20) / close - 1", "{}", "dsl", None, None, False, None, None),
-            ("pyma", "custom", "d", "def compute(ctx):\n    return ctx.close", "{}", "bar_factor", {"bar_minute": 5}, None, False, None, None),
-            ("baddsl", "custom", "d", "oops(", "{}", "dsl", None, None, False, None, None),
+            ("dslma", "d", "mean(close,20) / close - 1", "{}", "dsl", None, None, False, None, None),
+            ("pyma", "d", "def compute(ctx):\n    return ctx.close", "{}", "bar_factor", {"bar_minute": 5}, None, False, None, None),
+            ("baddsl", "d", "oops(", "{}", "dsl", None, None, False, None, None),
         ]
         with patch("src.data_platform.db.get_conn", return_value=conn):
             loaded = load_factors_from_db()
@@ -266,20 +272,6 @@ class TestCustomFactorParamsAndCategory:
         f = cls()
         assert f.compute(self._ctx()) == 1.0
 
-    def test_custom_category_compatible_all_markets(self):
-        """Web 新建默认品类 custom——全市场可用（此前被判不兼容，策略保存 400）。"""
-        from src.strategy_framework.factor import filter_factors_by_category
-        _FACTOR_REGISTRY['zz_custom_cat'] = {
-            'cls': None, 'identifier': 'zz_custom_cat', 'domain': 'custom', 'params': {},
-            'description': '', 'is_custom': True, 'needs': {},
-        }
-        try:
-            for mkt in ('astock', 'convertible', 'etf', 'crypto'):
-                ok, bad = filter_factors_by_category([{'name': 'zz_custom_cat'}], mkt)
-                assert [f['name'] for f in ok] == ['zz_custom_cat'], mkt
-                assert not bad, mkt
-        finally:
-            _FACTOR_REGISTRY.pop('zz_custom_cat', None)
 
 
 class TestBuiltinStrategyDispatch:
@@ -322,7 +314,7 @@ class TestNeedsSupplyValidation:
     def test_register_custom_factor_rejects_unsupplied_kind(self):
         from src.strategy_framework.factor import register_custom_factor
         with pytest.raises(ValueError, match="暂不供给"):
-            register_custom_factor('n_bad', 'custom',
+            register_custom_factor('n_bad',
                                    'def compute(ctx):\n    return ctx.close',
                                    needs={'fundamental_daily': 5})
 

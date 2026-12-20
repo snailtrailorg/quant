@@ -63,7 +63,7 @@ class TestTemplateGuards:
         conn.execute.return_value.fetchone.return_value = (1, True)
         with patch("src.data_platform.db.get_conn", return_value=conn):
             with pytest.raises(ValueError, match="FACTOR_READONLY"):
-                register_custom_factor("preset_double_low", "convertible", "def compute(ctx):\n return 0")
+                register_custom_factor("preset_double_low", "def compute(ctx):\n return 0")
 
     def test_delete_template_rejected(self):
         from src.strategy_framework.factor import delete_custom_factor

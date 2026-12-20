@@ -116,7 +116,7 @@ class TestPythonStrategy:
     def test_dsl_mode_non_regression(self):
         """DSL 模式不回归。"""
         cfg = StrategyConfig(
-            id='dsl-test', name='dsl-test', type='astock_analysis',
+            id='dsl-test', name='dsl-test', type='combo',
             symbol='000001.XSHG', adapter='xtp', params={},
             factors=[{'name': 'preset_rsi', 'weight': 1.0, 'params': {'n': 14}}],
         )

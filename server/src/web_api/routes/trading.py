@@ -175,7 +175,7 @@ def create_live_task(body: dict = Body(...),
         "adapter": row[4], "factors": row[6] if isinstance(row[6], list) else json.loads(row[6] or "[]"),
         "aggregator": row[7] if isinstance(row[7], dict) else json.loads(row[7] or "{}"),
         "risk": row[8] if isinstance(row[8], dict) else json.loads(row[8] or "{}"),
-        "params": sc_params,  # 含 mode/python_code/parameter_defs
+        "params": sc_params,  # 含 python_code/parameter_defs
         "drive_freq": row[10] or "bar_minute",   # 批200：快照固化驱动频率
         "signal_freq": row[11] or "", "exec_freq": row[12] or "",
         "signal_trigger": row[13] or "pre_open", "intent_ttl_min": row[14] or 240,

@@ -523,7 +523,7 @@ def test_td_exec_down_silent_when_all_alive():
 
 def test_strategy_live_dispatches_cmd():
     from src.strategy_framework.strategy import Strategy, StrategyConfig, Signal, Action
-    cfg = StrategyConfig(id="t188", name="t", type="astock_analysis", symbol="600000.XSHG", adapter="xtp")
+    cfg = StrategyConfig(id="t188", name="t", type="combo", symbol="600000.XSHG", adapter="xtp")
     s = Strategy(cfg, None)
     s.account_id = 1
     s.operator = "u"

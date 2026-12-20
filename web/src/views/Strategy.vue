@@ -8,7 +8,7 @@
       <div v-else style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
         <span>{{ t('strategy.editorTitle') }}</span>
         <div style="display: flex; align-items: center; gap: 8px">
-          <IconBtn :icon="Finished" :title="t('strategy.codeValidate')" @click="validateCode" :loading="validating" :disabled="editForm.mode !== 'python'" />
+          <IconBtn :icon="Finished" :title="t('strategy.codeValidate')" @click="validateCode" :loading="validating" :disabled="editForm.type !== 'python'" />
           <IconBtn :icon="Download" :title="t('common.save')" @click="saveEdit" :loading="saving" :disabled="navReadonly" />
           <IconBtn :icon="VideoPlay" :title="t('strategy.saveAndBacktest')" @click="saveAndBacktest" :loading="saving" :disabled="navReadonly" />
           <IconBtn :icon="Back" :title="t('strategy.backToList')" @click="backToList" />
@@ -31,7 +31,7 @@
           <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
         <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="280" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.factor_ids || '—' }}</template>
+          <template #default="{ row }">{{ row.factor_ids || '' }}</template>
         </el-table-column>
         <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
           <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
@@ -50,7 +50,7 @@
               </span>
               <span style="color: var(--text-secondary); font-size: var(--fs-foot)"> #{{ row.last_backtest_run_id }}</span>
             </span>
-            <span v-else style="color: var(--text-secondary)">—</span>
+            <span v-else></span>
           </template>
         </el-table-column>
         <el-table-column prop="actions" :label="t('common.action')" width="160" fixed="right">
@@ -81,7 +81,13 @@
         </el-alert>
         <div class="ws-section-title">{{ t('strategy.baseConfig') }}</div>
         <el-form :model="editForm" label-position="top">
-          <el-form-item label="ID">
+          <el-form-item :label="t('strategy.strategyType')">
+            <el-radio-group v-model="editForm.type">
+              <el-radio value="combo">{{ t('strategy.dslMode') }}</el-radio>
+              <el-radio value="python">{{ t('strategy.pythonMode') }}</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item :label="t('strategy.idCol')">
             <el-input v-model="editForm.id" :placeholder="t('strategy.idHint')" :disabled="!editForm.isNew && !presetEditing" />
           </el-form-item>
           <el-form-item :label="t('common.name')">
@@ -89,12 +95,6 @@
           </el-form-item>
           <el-form-item :label="t('common.description')">
             <el-input v-model="editForm.description" />
-          </el-form-item>
-          <el-form-item :label="t('strategy.mode')">
-            <el-radio-group v-model="editForm.mode">
-              <el-radio value="dsl">{{ t('strategy.dslMode') }}</el-radio>
-              <el-radio value="python">{{ t('strategy.pythonMode') }}</el-radio>
-            </el-radio-group>
           </el-form-item>
         </el-form>
 
@@ -112,7 +112,7 @@
               <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="editForm.mode === 'python'" :label="t('strategy.subTick')">
+          <el-form-item v-if="editForm.type === 'python'" :label="t('strategy.subTick')">
             <el-switch v-model="editForm.subscribes_tick" />
           </el-form-item>
         </el-form>
@@ -121,17 +121,17 @@
       <!-- 右栏：当前逻辑写法对应配置 -->
       <div class="ws-panel">
         <!-- 因子组合 -->
-        <template v-if="editForm.mode === 'dsl'">
+        <template v-if="editForm.type === 'combo'">
           <div class="ws-section-title">
             <span>{{ t('strategy.factorConfig') }}</span>
-            <el-button size="small" type="primary" plain @click="addFactor">{{ t('strategy.addFactor') }}</el-button>
+            <IconBtn :icon="Plus" :title="t('strategy.addFactor')" @click="addFactor" />
           </div>
           <div v-if="!editForm.factors.length" class="ws-empty">{{ t('strategy.factorModeHint') }}</div>
           <div v-for="(f, i) in editForm.factors" :key="i" class="factor-row">
             <div style="display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap">
               <el-select v-model="f.name" :placeholder="t('strategy.phFactor')" style="width: 220px" @change="onFactorChange(f)">
                 <el-option v-for="fac in availableFactors" :key="fac.identifier"
-                           :label="`${pickLocalized(fac.name, locale, fac.identifier)} (${fac.domain})`" :value="fac.identifier" />
+                           :label="pickLocalized(fac.name, locale, fac.identifier)" :value="fac.identifier" />
               </el-select>
               <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 130px" />
               <el-button size="small" type="danger" plain @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
@@ -272,9 +272,10 @@ const parseStrategyFactors = (raw) => {
   try { return typeof raw === 'string' ? JSON.parse(raw || '[]') : (raw || []) } catch { return [] }
 }
 const freqLabel = (v) => v === 'bar_daily' ? t('strategy.freqDaily')
-  : v === 'bar_minute' ? t('strategy.freqMinute') : (v || '—')
-const TYPE_KEYS = { astock_analysis: 'typeAstockAnalysis', convertible_t0: 'typeConvertibleT0', crypto_perp: 'typeCryptoPerp' }
-const typeLabel = (v) => TYPE_KEYS[v] ? t('strategy.' + TYPE_KEYS[v]) : (v || '—')
+  : v === 'bar_minute' ? t('strategy.freqMinute') : (v || '')
+const TYPE_KEYS = { combo: 'dslMode', python: 'pythonMode' }
+const typeLabel = (v) => TYPE_KEYS[v] ? t('strategy.' + TYPE_KEYS[v]) : (v || '')
+const STRATEGY_ID_RE = /^[a-z0-9_][a-z0-9_-]{1,63}$/
 const deleteDisabledReason = (row) => {
   const c = refsCount(row)
   if (!c.total) return ''
@@ -328,8 +329,7 @@ const DEFAULT_PYTHON_TEMPLATE = `def on_bar(ctx):
 `
 
 const EMPTY_FORM = () => ({
-  id: '', name: '', description: '', type: 'astock_analysis', adapter: 'xtp', enabled: true, derived_from: '',
-  mode: 'dsl',
+  id: '', name: '', description: '', type: 'combo', adapter: 'xtp', enabled: true, derived_from: '',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
   freqs: [], subscribes_tick: false,
@@ -341,7 +341,7 @@ const EMPTY_FORM = () => ({
 const editForm = ref(EMPTY_FORM())
 const initialSnapshot = ref('')
 const snapshotOf = () => JSON.stringify({
-  id: editForm.value.id, name: editForm.value.name, description: editForm.value.description, mode: editForm.value.mode,
+  id: editForm.value.id, name: editForm.value.name, description: editForm.value.description,
   type: editForm.value.type, adapter: editForm.value.adapter, enabled: editForm.value.enabled,
   derived_from: editForm.value.derived_from,
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
@@ -387,11 +387,10 @@ const onCopy = (row) => {
     id: row.id + '_copy',
     name: row.name + t('backtest.copySuffix'),
     description: row.description || '',
-    type: row.type || 'astock_analysis',
+    type: row.type || 'combo',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
     derived_from: row.read_only ? (row.template_key || row.id) : (row.derived_from || ''),
-    mode: row.params?.mode || 'dsl',
     factors: cfg,
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
     drive_freq: row.drive_freq || 'bar_minute',
@@ -456,11 +455,10 @@ const openEdit = (row) => {
     id: row.id,
     name: row.name,
     description: row.description || '',
-    type: row.type || 'astock_analysis',
+    type: row.type || 'combo',
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
     derived_from: row.read_only ? (row.template_key || row.id) : (row.derived_from || ''),
-    mode: row.params?.mode || 'dsl',
     factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } })),
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
@@ -492,7 +490,7 @@ const factorSchema = (name) => {
 const removeFactor = (i) => { editForm.value.factors = editForm.value.factors.filter((_, idx) => idx !== i) }
 
 const validateCode = async () => {
-  if (editForm.value.mode !== 'python') return
+  if (editForm.value.type !== 'python') return
   validating.value = true
   codeValid.value = null
   codeError.value = ''
@@ -542,7 +540,8 @@ const saveEdit = async () => {
     derivedFrom = orig.templateKey || orig.id
   }
   if (!targetId || !targetName) { ElMessage.warning(t('strategy.idNameRequired')); return false }
-  if (editForm.value.mode === 'python') {
+  if (!STRATEGY_ID_RE.test(targetId)) { ElMessage.error(t('strategy.idInvalid')); return false }
+  if (editForm.value.type === 'python') {
     for (const pd of editForm.value.parameterDefs) {
       if (pd.name && pd.type === 'number' && (pd.min == null || pd.max == null)) {
         ElMessage.warning(t('strategy.defsRangeRequired', { n: pd.name })); return false
@@ -554,7 +553,7 @@ const saveEdit = async () => {
   }
   saving.value = true
   try {
-    const isPython = editForm.value.mode === 'python'
+    const isPython = editForm.value.type === 'python'
     const needsObj = {}
     if (isPython) {
       for (const nr of editForm.value.needsRows) {
@@ -563,18 +562,17 @@ const saveEdit = async () => {
     }
     const params = isPython
       ? {
-          mode: 'python',
           python_code: editForm.value.pythonCode,
           parameter_defs: editForm.value.parameterDefs.filter(pd => pd.name),
           ...(Object.keys(needsObj).length ? { needs: needsObj } : {}),
         }
-      : { mode: 'dsl' }
+      : {}
     const payload = {
       id: targetId,
       name: targetName,
       description: editForm.value.description || '',
       derived_from: derivedFrom,
-      type: editForm.value.type || 'astock_analysis',
+      type: editForm.value.type || 'combo',
       adapter: editForm.value.adapter || 'xtp',
       symbol: '',
       enabled: editForm.value.enabled ?? true,

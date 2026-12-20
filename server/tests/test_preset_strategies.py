@@ -7,7 +7,7 @@ import pytest
 from src.data_platform.db import get_conn
 from src.strategy_framework.factor import (
     _enforce_calc_needs, _enforce_series_needs, get_factor, load_factors_from_db,
-    validate_strategy_factors, validate_supplied_needs,
+    validate_supplied_needs,
 )
 from src.strategy_framework.strategy import (
     _check_ast_blacklist, validate_parameter_defs,
@@ -59,8 +59,9 @@ def test_preset_rows_shape():
         assert name and desc, sid
         assert derived is None, sid
         p = _decode(params, {})
-        assert p.get("mode") in ("dsl", "python"), sid
-        if p.get("mode") == "python":
+        assert typ in ("combo", "python"), (sid, typ)
+        assert "mode" not in p, (sid, set(p))
+        if typ == "python":
             code = p.get("python_code", "")
             assert _check_ast_blacklist(code) is None, sid
             compile(code, "<preset>", "exec")
@@ -69,8 +70,8 @@ def test_preset_rows_shape():
             validate_supplied_needs(needs)
             _enforce_series_needs(code, needs)
             _enforce_calc_needs(code, needs)
-            # 预置 params 只放固定四键，不放运行参数值（参数值由 parameter_defs 默认值驱动）
-            assert set(p) <= {"mode", "python_code", "parameter_defs", "needs"}, (sid, set(p))
+            # 预置 params 只放固定键，不放运行参数值与写法模式（参数值由 parameter_defs 默认值驱动）
+            assert set(p) <= {"python_code", "parameter_defs", "needs"}, (sid, set(p))
             assert _decode(factors, []) == []
             called = [nm for nm in ("preset_zscore_ma_dev", "preset_double_low")
                       if f"ctx.get_factor(\"{nm}\")" in code]
@@ -88,7 +89,8 @@ def test_preset_rows_shape():
     assert by_id["preset_py_tick_obi"][10] is True
     assert "tick_orderbook" in _decode(by_id["preset_py_tick_obi"][7], {}).get("needs", {})
     assert _decode(by_id["preset_py_mtf_resonance"][9], []) == ["bar_5min", "bar_15min"]
-    assert by_id["preset_py_cb_double_low"][3] == "convertible_t0"
+    assert by_id["preset_py_cb_double_low"][3] == "python"
+    assert by_id["preset_combo_ma_dev"][3] == "combo"
     assert by_id["preset_py_crypto_dual_ma"][4] == "binance_perp"
 
 
@@ -131,14 +133,14 @@ def test_list_and_readonly_api():
 
     def _req(sid, derived=""):
         return StrategyConfig(
-            id=sid, name="t", description="", type="astock_analysis", symbol="", adapter="xtp",
+            id=sid, name="t", description="", type="python", symbol="", adapter="xtp",
             enabled=True, factors=[], aggregator={}, risk={},
-            params={"mode": "python", "python_code": "def on_bar(ctx):\n    return ctx.hold()",
+            params={"python_code": "def on_bar(ctx):\n    return ctx.hold()",
                     "parameter_defs": []},
             drive_freq="bar_minute", freqs=[], subscribes_tick=False, derived_from=derived)
 
     bad = _req("preset_combo_ma_dev")
-    bad.params = {"mode": "python", "python_code": "import os\ndef on_bar(ctx):\n    return ctx.hold()",
+    bad.params = {"python_code": "import os\ndef on_bar(ctx):\n    return ctx.hold()",
                   "parameter_defs": []}
     with patch.object(S, "audit_log"):
         with pytest.raises(ApiError) as ei:
@@ -154,7 +156,7 @@ def test_list_and_readonly_api():
         assert ei3.value.status_code == 403 and ei3.value.code == "STRATEGY_READONLY"
 
     # 复制为普通策略（derived_from 记录来源），再清理
-    tid = "_test_preset_copy_tmp"
+    tid = "test_preset_copy_tmp"
     with get_conn() as conn:
         conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
         conn.commit()
@@ -173,6 +175,24 @@ def test_list_and_readonly_api():
         with get_conn() as conn:
             conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
             conn.commit()
+
+
+def test_list_presets_first_and_strategy_id_type_validation():
+    from src.web_api.errors import ApiError
+    from src.web_api.models import StrategyConfig
+    from src.web_api.routes import strategy as S
+
+    arr = S.list_strategies({"username": "test"})
+    flags = [bool(x["read_only"]) for x in arr]
+    assert flags == sorted(flags, reverse=True)
+
+    base = dict(name="t", description="", symbol="", adapter="xtp", factors=[], aggregator={}, params={})
+    with pytest.raises(ApiError) as e1:
+        S.create_strategy(StrategyConfig(id="in valid!", type="combo", **base), {"username": "test"})
+    assert e1.value.code == "STRATEGY_ID_INVALID"
+    with pytest.raises(ApiError) as e2:
+        S.create_strategy(StrategyConfig(id="valid_id_1", type="astock_analysis", **base), {"username": "test"})
+    assert e2.value.code == "STRATEGY_TYPE_INVALID"
 
 
 def test_python_series_needs_validation():
@@ -203,15 +223,15 @@ def test_python_factor_ids_auto_generated_on_save():
     assert _extract_python_factor_ids(code) == ["preset_double_low", "preset_ma_dev"]
     assert _build_factor_ids([], code) == "preset_double_low, preset_ma_dev"
 
-    tid = "_test_py_factor_names_tmp"
+    tid = "test_py_factor_names_tmp"
     with get_conn() as conn:
         conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
         conn.commit()
     try:
         req = StrategyConfig(
-            id=tid, name="py factor names", type="astock_analysis", symbol="",
+            id=tid, name="py factor names", type="python", symbol="",
             adapter="xtp", factors=[], aggregator={},
-            params={"mode": "python", "python_code": code,
+            params={"python_code": code,
                     "needs": {"bar_daily": 20, "static_list": 1, "bar_minute": 20}},
         )
         with patch.object(S, "audit_log"):

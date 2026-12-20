@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import subprocess
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -27,15 +28,26 @@ logger = logging.getLogger("web_api")
 router = APIRouter(tags=["strategy"])
 
 
-def _validate_strategy_category(stype: str, symbol: str, factors: list) -> dict:
-    """#10 品类校验：symbol 空时按 type 推断（convertible→cb / etf→etf / 其余→astock）。"""
-    from src.strategy_framework.factor import validate_strategy_factors
-    sym = symbol or ""
-    if not sym:
-        t = (stype or "").lower()
-        cat = "cb" if "convertible" in t or "cb" in t else ("etf" if ("etf" in t or "listed_fund" in t or "fund" in t) else "astock")   # 批 127：补正名词形（etf 容错留）
-        sym = {"cb": "113000.XSHG", "etf": "510300.XSHG", "astock": "600000.XSHG"}[cat]  # 探测代号
-    return validate_strategy_factors(sym, factors)
+STRATEGY_ID_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]{1,63}$")
+STRATEGY_TYPES = ("combo", "python")
+
+
+def _validate_strategy_id(sid: str) -> None:
+    if not isinstance(sid, str) or not STRATEGY_ID_RE.fullmatch(sid):
+        raise ApiError(400, "STRATEGY_ID_INVALID",
+                       "策略标识仅允许 ASCII：小写字母/数字/下划线开头，且只含小写字母/数字/下划线/连字符，长度 2-64")
+
+
+def _validate_strategy_type(stype: str) -> None:
+    if stype not in STRATEGY_TYPES:
+        raise ApiError(400, "STRATEGY_TYPE_INVALID", "策略类型仅支持 combo（因子组合）/ python（Python 代码）")
+
+
+def _validate_factor_id(name: str) -> None:
+    from src.strategy_framework.factor import FACTOR_ID_RE
+    if not isinstance(name, str) or not FACTOR_ID_RE.fullmatch(name):
+        raise ApiError(400, "FACTOR_ID_INVALID",
+                       "因子标识仅允许 ASCII：小写字母/下划线开头，且只含小写字母/数字/下划线，长度 2-64")
 
 
 def _validate_needs_supported(factors: list) -> None:
@@ -162,6 +174,7 @@ def _clean_strategy_params(params) -> dict:
     """规整策略 params：needs（策略级数据依赖）走词表+供给校验，非法 400。"""
     from src.strategy_framework.factor import NeedsError, normalize_strategy_needs
     out = dict(params or {}) if isinstance(params, dict) else {}
+    out.pop("mode", None)   # 写法模式唯一真源=strategy_config.type（combo/python）
     if "needs" in out:
         try:
             needs = normalize_strategy_needs(out.get("needs"))
@@ -186,7 +199,7 @@ def _valid_freqs(freqs) -> list[str]:
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from FROM strategy_config ORDER BY id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from FROM strategy_config ORDER BY read_only DESC, id")
         rows = cur.fetchall()
     refs_map = strategy_reference_counts()
     out = []
@@ -233,20 +246,17 @@ def delete_strategy_api(sid: str, payload: dict = Depends(require_perm("strategy
 @router.post("/api/strategy")
 def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("strategy_control"))):
     """新建策略配置。"""
+    _validate_strategy_id(req.id)
+    _validate_strategy_type(req.type)
     with get_conn() as conn:
         _exists, _ro = _readonly_strategy_exists(conn, req.id)
     if _exists:
         if _ro:
             raise ApiError(409, "STRATEGY_READONLY", "预置策略 ID 不可覆盖，请换一个策略 ID 或复制为新策略")
         raise ApiError(409, "STRATEGY_ID_EXISTS", f"策略 {req.id} 已存在")
-    # 链条打磨#10：品类校验（create 此前完全无校验；update 用空 symbol 假阴性）
-    _v = _validate_strategy_category(req.type, req.symbol, req.factors)
-    if not _v["valid"]:
-        raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
     _validate_needs_supported(req.factors)
     _params_clean = _clean_strategy_params(req.params)
-    # P0-1 修复：key 为 python_code、判据用 params.mode；补 ctx.series/calc needs 校验
-    if (req.params or {}).get("mode") == "python":
+    if req.type == "python":
         _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean)
     with get_conn() as conn:
         try:
@@ -266,7 +276,7 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
                  _build_factor_ids(
                      req.factors,
                      (req.params or {}).get("python_code", "")
-                     if (req.params or {}).get("mode") == "python" else None,
+                     if req.type == "python" else None,
                  ),
                  (req.derived_from or "")[:200] or None))
             conn.commit()
@@ -307,26 +317,16 @@ def validate_params_api(body: dict = Body(...),
 
 @router.post("/api/strategy/{sid}")
 def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(require_perm("strategy_control"))):
-    """更新策略配置（含因子校验；Python 模式跳过因子校验）。"""
+    """更新策略配置。"""
+    _validate_strategy_type(req.type)
     with get_conn() as conn:
         _exists, _ro = _readonly_strategy_exists(conn, sid)
     if _exists and _ro:
         raise ApiError(403, "STRATEGY_READONLY", "预置策略不可覆盖，请修改 ID/名称另存为新策略或复制为新策略")
-    # Python 模式（#15）跳过因子校验；#10：symbol 空时查旧值（UI 恒空 → 此前 detect 假阴性）
-    if req.params.get("mode") != "python":
-        _sym = req.symbol
-        if not _sym:
-            with get_conn() as conn:
-                _r = conn.execute("SELECT symbol FROM strategy_config WHERE id=%s", (sid,)).fetchone()
-                _sym = _r[0] if _r else ""
-        _v = _validate_strategy_category(req.type, _sym, req.factors)
-        if not _v["valid"]:
-            raise ApiError(400, "FACTOR_INCOMPATIBLE", _v["message"])
-        _validate_needs_supported(req.factors)
-    else:
-        _params_clean = _clean_strategy_params(req.params)
-        _validate_python_strategy(req.params.get("python_code", ""), _params_clean)
+    _validate_needs_supported(req.factors)
     _params_clean = _clean_strategy_params(req.params)
+    if req.type == "python":
+        _validate_python_strategy(req.params.get("python_code", ""), _params_clean)
     with get_conn() as conn:
         cur = conn.execute("SELECT factors, aggregator FROM strategy_config WHERE id=%s", (sid,))
         old = cur.fetchone()
@@ -345,7 +345,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              bool(req.subscribes_tick),
              _build_factor_ids(
                  req.factors,
-                 req.params.get("python_code", "") if req.params.get("mode") == "python" else None,
+                 req.params.get("python_code", "") if req.type == "python" else None,
              ), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
@@ -432,10 +432,9 @@ def execution_rule_defaults_api(symbol: str = Query(""),
 
 
 @router.get("/api/factors")
-def list_factors_api(category: str | None = None,
-                     payload: dict = Depends(require_perm("read"))):
+def list_factors_api(payload: dict = Depends(require_perm("read"))):
     from src.strategy_framework.factor import list_factors
-    return {"items": list_factors(category)}
+    return {"items": list_factors()}
 
 
 @router.post("/api/factors")
@@ -444,6 +443,7 @@ def create_factor_api(req: dict = Body(...),
     """创建自定义因子（因子平台化）。预装模板不可同名覆盖。"""
     from src.strategy_framework.factor import _DN_UNSET, register_custom_factor
     new_name = req.get("identifier", "")
+    _validate_factor_id(new_name)
     _ro = factor_read_only(new_name)
     if _ro:
         raise ApiError(403, "FACTOR_READONLY", "预置因子名称已占用，请换一个因子名称")
@@ -452,7 +452,6 @@ def create_factor_api(req: dict = Body(...),
     try:
         result = register_custom_factor(
             name=req.get("identifier") or new_name,
-            category=req.get("domain") or req.get("category", "custom"),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
@@ -605,7 +604,6 @@ def update_factor_api(name: str, req: dict = Body(...),
     try:
         result = register_custom_factor(
             name=name,
-            category=req.get("domain") or req.get("category", "custom"),
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
@@ -627,6 +625,7 @@ def clone_factor_api(name: str, body: dict = Body(...),
     new_name = body.get("identifier", "")
     if not new_name or new_name.startswith("dsl:") or new_name == "dsl":
         raise ApiError(400, "MISSING_FIELDS", "新因子名缺失或使用保留名")
+    _validate_factor_id(new_name)
     src = factor_clone_source(name)
     exists = factor_exists(new_name)
     if not src:
@@ -636,14 +635,14 @@ def clone_factor_api(name: str, body: dict = Body(...),
     import json as _json
     try:
         result = register_custom_factor(
-            name=new_name, category=src[0], description=src[1], code=src[2],
-            params=_json.loads(src[3]) if isinstance(src[3], str) else (src[3] or {}),
-            ftype=src[4],
-            needs=_json.loads(src[5]) if isinstance(src[5], str) else (src[5] or None),
-            name_val=(src[7] if isinstance(src[7], dict) else (
-                _json.loads(src[7]) if isinstance(src[7], str) and src[7] else None))
+            name=new_name, description=src[0], code=src[1],
+            params=_json.loads(src[2]) if isinstance(src[2], str) else (src[2] or {}),
+            ftype=src[3],
+            needs=_json.loads(src[4]) if isinstance(src[4], str) else (src[4] or None),
+            name_val=(src[6] if isinstance(src[6], dict) else (
+                _json.loads(src[6]) if isinstance(src[6], str) and src[6] else None))
                 or FACTOR_LABEL_BASE.get(name, {}),   # 预装因子 DB 列为 NULL，clone 带回底座
-            derived_from=src[6] or name, owner_user_id=payload["username"], upsert=False)
+            derived_from=src[5] or name, owner_user_id=payload["username"], upsert=False)
     except ValueError as e:
         raise HTTPException(400, str(e))
     audit_log(payload["username"], "clone_factor", f"{name}->{new_name}")

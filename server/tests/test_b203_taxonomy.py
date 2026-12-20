@@ -89,7 +89,7 @@ class TestTickFactor:
 class TestOnBarFreq:
     def test_dispatch_bar_keeps_positional_history(self):
         from src.strategy_framework.strategy import Strategy, StrategyConfig
-        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S",
+        cfg = StrategyConfig(id="t", name="t", type="combo", symbol="S",
                              adapter="xtp")
         st = Strategy(cfg, MagicMock())
         with MagicMock() as m:
@@ -122,7 +122,7 @@ class TestReviewFixes:
 
     def test_legacy_config_mapped(self):
         from src.strategy_framework.strategy import Strategy, StrategyConfig
-        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S",
+        cfg = StrategyConfig(id="t", name="t", type="combo", symbol="S",
                              adapter="xtp", signal_freq="bar_daily", exec_freq="bar_minute")
         st = Strategy(cfg, MagicMock())
         assert set(st.freqs) == {"bar_minute", "bar_daily"}
@@ -292,7 +292,7 @@ class TestRiskMatrix44:
         with pytest.raises(ApiError) as exc:
             _valid_freqs(["bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_minute", "bar_4h"])
         assert exc.value.code == "TOO_MANY_FREQS"
-        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S",
+        cfg = StrategyConfig(id="t", name="t", type="combo", symbol="S",
                              adapter="xtp", freqs=["bar_1min", "bar_5min", "bar_15min",
                                                    "bar_1h", "bar_minute", "bar_4h"])
         with pytest.raises(ValueError, match="freqs 最多"):
@@ -302,7 +302,7 @@ class TestRiskMatrix44:
     def test_5_degraded_skips_none_not_zero(self):
         """数据缺口降级：degraded 时 None 跳过（不填 0 下单）。"""
         from src.strategy_framework.strategy import Strategy, StrategyConfig
-        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S", adapter="xtp")
+        cfg = StrategyConfig(id="t", name="t", type="combo", symbol="S", adapter="xtp")
         st = Strategy(cfg, MagicMock())
 
         class _NoneFactor:
@@ -335,7 +335,7 @@ class TestRiskMatrix44:
     def test_7_cron_ts_alignment(self):
         """cron 与 ts 偏移：bar ts=周期结束；回测/实盘 dispatch 不改写 ts。"""
         from src.strategy_framework.strategy import Strategy, StrategyConfig
-        cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="S", adapter="xtp")
+        cfg = StrategyConfig(id="t", name="t", type="combo", symbol="S", adapter="xtp")
         st = Strategy(cfg, MagicMock())
         bar = self._bar("2024-01-02 09:35:00")
         st.dispatch_bar(bar, "bar_5min", [])

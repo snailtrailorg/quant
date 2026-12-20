@@ -62,7 +62,7 @@ class TestParameterDefs:
 class TestStrategyConfig:
     def test_strategy_config_has_params_field(self):
         cfg = StrategyConfig(
-            id="t", name="t", type="astock", symbol="600000.XSHG", adapter="xtp",
+            id="t", name="t", type="python", symbol="600000.XSHG", adapter="xtp",
             params={"mode": "python", "python_code": "def on_bar(ctx):\n    return ctx.hold()",
                     "parameter_defs": [{"name": "x", "type": "number", "default": 1}]}
         )
