@@ -36,7 +36,7 @@ def _preset_rows():
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT id, name, description, type, adapter, factors, aggregator, params, "
-            "drive_freq, freqs, subscribes_tick, factor_names, template_key, read_only, derived_from "
+            "drive_freq, freqs, subscribes_tick, factor_ids, template_key, read_only, derived_from "
             "FROM strategy_config WHERE template_key LIKE 'builtin.strategy.%' ORDER BY id"
         ).fetchall()
     return rows
@@ -72,15 +72,9 @@ def test_preset_rows_shape():
             # 预置 params 只放固定四键，不放运行参数值（参数值由 parameter_defs 默认值驱动）
             assert set(p) <= {"mode", "python_code", "parameter_defs", "needs"}, (sid, set(p))
             assert _decode(factors, []) == []
-            fn = _decode(fnames, {})
             called = [nm for nm in ("zscore_ma_dev", "double_low")
                       if f"ctx.get_factor(\"{nm}\")" in code]
-            if called:
-                assert fn.get("zh") == ", ".join(
-                    (get_factor(nm) or {}).get("name", {}).get("zh", nm) for nm in called
-                ), (sid, fn)
-            else:
-                assert not (fn.get("zh") or ""), (sid, fn)
+            assert (fnames or "") == ", ".join(called), (sid, fnames)
         else:
             fl = _decode(factors, [])
             assert fl, sid
@@ -88,8 +82,8 @@ def test_preset_rows_shape():
                 ent = get_factor(fc["name"])
                 assert ent is not None and ent.get("read_only") is True, (sid, fc)
                 validate_supplied_needs(ent.get("needs") or {})
-            fn = _decode(fnames, {})
-            assert fn.get("zh"), sid
+            expected = ", ".join(fc["name"] for fc in fl)
+            assert fnames == expected, (sid, fnames, expected)
     by_id = {r[0]: r for r in rows}
     assert by_id["preset_py_tick_obi"][10] is True
     assert "tick_orderbook" in _decode(by_id["preset_py_tick_obi"][7], {}).get("needs", {})
@@ -198,18 +192,16 @@ def test_python_series_needs_validation():
     _validate_python_strategy(fcode, {"needs": {"bar_daily": 20, "static_list": 1}})
 
 
-def test_python_factor_names_auto_generated_on_save():
+def test_python_factor_ids_auto_generated_on_save():
     from src.web_api.models import StrategyConfig
     from src.web_api.routes import strategy as S
-    from src.web_api.routes.strategy import _build_factor_names, _extract_python_factor_names
+    from src.web_api.routes.strategy import _build_factor_ids, _extract_python_factor_ids
     code = ("def on_bar(ctx):\n"
             "    a = ctx.get_factor('double_low')\n"
             "    b = ctx.get_factor('ma_dev', n=20)\n"
             "    return ctx.hold()\n")
-    assert _extract_python_factor_names(code) == ["double_low", "ma_dev"]
-    fn = _build_factor_names([], code)
-    assert get_factor("double_low")["name"]["zh"] in fn["zh"]
-    assert get_factor("ma_dev")["name"]["zh"] in fn["zh"]
+    assert _extract_python_factor_ids(code) == ["double_low", "ma_dev"]
+    assert _build_factor_ids([], code) == "double_low, ma_dev"
 
     tid = "_test_py_factor_names_tmp"
     with get_conn() as conn:
@@ -225,9 +217,8 @@ def test_python_factor_names_auto_generated_on_save():
         with patch.object(S, "audit_log"):
             S.create_strategy(req, {"username": "test"})
         with get_conn() as conn:
-            raw = conn.execute("SELECT factor_names FROM strategy_config WHERE id=%s", (tid,)).fetchone()[0]
-        fn_db = json.loads(raw) if isinstance(raw, str) else raw
-        assert fn_db.get("zh") == fn.get("zh")
+            raw = conn.execute("SELECT factor_ids FROM strategy_config WHERE id=%s", (tid,)).fetchone()[0]
+        assert raw == "double_low, ma_dev"
     finally:
         with get_conn() as conn:
             conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))

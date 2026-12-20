@@ -31,7 +31,7 @@
           <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
         <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
-          <template #default="{ row }">{{ pickLocalized(row.factor_names, locale, '—') || '—' }}</template>
+          <template #default="{ row }">{{ row.factor_ids || '—' }}</template>
         </el-table-column>
         <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
           <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
