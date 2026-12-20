@@ -1840,7 +1840,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     from src.strategy_framework.factor import aggregate_needs
     _needs_cfg = aggregate_needs(SimpleNamespace(config=cfg))
     _daily_need = int(_needs_cfg.get("bar_daily", 0))
-    if (_mtf_signal == "bar_daily" or (_daily_need > 0 and _kind != "bar_daily")) and not mtf_daily_bars:
+    if (_mtf_signal == "bar_daily" or _daily_need > 0) and not mtf_daily_bars:
         dreq = DataRequest(kind="bar_daily", symbols=(symbol,), temporality="historical",
                            freq="1D", range_=(_dt.fromisoformat(start), _dt.fromisoformat(end)))
         dframe, _ = DataBus().get_bars(dreq)
