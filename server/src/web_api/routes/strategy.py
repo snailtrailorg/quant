@@ -83,16 +83,47 @@ def _pick_factor_label(name_obj, lang: str, fallback: str) -> str:
     return fallback
 
 
-def _build_factor_names(factors) -> dict:
-    """保存策略时解析因子显示名（三语快照）→ 列表直接读取，不在展示时查注册表/解析。"""
+def _extract_python_factor_names(code: str) -> list[str]:
+    """从 Python 策略代码提取 ctx.get_factor("字面量") 因子名（保序去重）。"""
+    import ast
+    names: list[str] = []
+    try:
+        tree = ast.parse(code or "")
+    except SyntaxError:
+        return names
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get_factor"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "ctx"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            fn = node.args[0].value
+            if fn and fn not in names:
+                names.append(fn)
+    return names
+
+
+def _build_factor_names(factors, python_code: str | None = None) -> dict:
+    """保存策略时解析因子显示名（三语快照）→ 列表直接读取，不在展示时查注册表/解析。
+
+    因子组合模式的因子来自 factors；Python 模式的因子来自代码 ctx.get_factor 调用。
+    """
     from src.strategy_framework.factor import get_factor
-    parts = {lang: [] for lang in _FACTOR_NAME_LANGS}
+    idents: list[str] = []
     for f in factors or []:
-        if not isinstance(f, dict):
+        if isinstance(f, dict):
+            ident = f.get("name") or f.get("identifier") or ""
+        elif isinstance(f, str):
+            ident = f
+        else:
             continue
-        ident = f.get("name") or f.get("identifier") or ""
-        if not ident:
-            continue
+        if ident and ident not in idents:
+            idents.append(ident)
+    for ident in _extract_python_factor_names(python_code or ""):
+        if ident not in idents:
+            idents.append(ident)
+    parts = {lang: [] for lang in _FACTOR_NAME_LANGS}
+    for ident in idents:
         ent = get_factor(ident) or {}
         nm = ent.get("name") or {}
         for lang in _FACTOR_NAME_LANGS:
@@ -254,7 +285,11 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
                  int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
                  jsonb(_valid_freqs(req.freqs)),
                  bool(req.subscribes_tick),
-                 json.dumps(_build_factor_names(req.factors), ensure_ascii=False),
+                 json.dumps(_build_factor_names(
+                     req.factors,
+                     (req.params or {}).get("python_code", "")
+                     if (req.params or {}).get("mode") == "python" else None,
+                 ), ensure_ascii=False),
                  (req.derived_from or "")[:200] or None))
             conn.commit()
         except Exception as _e:
@@ -330,7 +365,10 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
              jsonb(_valid_freqs(req.freqs)),
              bool(req.subscribes_tick),
-             json.dumps(_build_factor_names(req.factors), ensure_ascii=False), sid))
+             json.dumps(_build_factor_names(
+                 req.factors,
+                 req.params.get("python_code", "") if req.params.get("mode") == "python" else None,
+             ), ensure_ascii=False), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
               old_value=json.dumps({"factors": old[0], "aggregator": old[1]}) if old else "",

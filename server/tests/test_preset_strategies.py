@@ -72,6 +72,15 @@ def test_preset_rows_shape():
             # 预置 params 只放固定四键，不放运行参数值（参数值由 parameter_defs 默认值驱动）
             assert set(p) <= {"mode", "python_code", "parameter_defs", "needs"}, (sid, set(p))
             assert _decode(factors, []) == []
+            fn = _decode(fnames, {})
+            called = [nm for nm in ("zscore_ma_dev", "double_low")
+                      if f"ctx.get_factor(\"{nm}\")" in code]
+            if called:
+                assert fn.get("zh") == ", ".join(
+                    (get_factor(nm) or {}).get("name", {}).get("zh", nm) for nm in called
+                ), (sid, fn)
+            else:
+                assert not (fn.get("zh") or ""), (sid, fn)
         else:
             fl = _decode(factors, [])
             assert fl, sid
@@ -187,6 +196,42 @@ def test_python_series_needs_validation():
     assert eif.value.status_code == 400 and eif.value.code == "STRATEGY_NEEDS_MISMATCH"
     assert "FACTOR_NEEDS_MISMATCH" in str(eif.value.detail)
     _validate_python_strategy(fcode, {"needs": {"bar_daily": 20, "static_list": 1}})
+
+
+def test_python_factor_names_auto_generated_on_save():
+    from src.web_api.models import StrategyConfig
+    from src.web_api.routes import strategy as S
+    from src.web_api.routes.strategy import _build_factor_names, _extract_python_factor_names
+    code = ("def on_bar(ctx):\n"
+            "    a = ctx.get_factor('double_low')\n"
+            "    b = ctx.get_factor('ma_dev', n=20)\n"
+            "    return ctx.hold()\n")
+    assert _extract_python_factor_names(code) == ["double_low", "ma_dev"]
+    fn = _build_factor_names([], code)
+    assert get_factor("double_low")["name"]["zh"] in fn["zh"]
+    assert get_factor("ma_dev")["name"]["zh"] in fn["zh"]
+
+    tid = "_test_py_factor_names_tmp"
+    with get_conn() as conn:
+        conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
+        conn.commit()
+    try:
+        req = StrategyConfig(
+            id=tid, name="py factor names", type="astock_analysis", symbol="",
+            adapter="xtp", factors=[], aggregator={},
+            params={"mode": "python", "python_code": code,
+                    "needs": {"bar_daily": 20, "static_list": 1, "bar_minute": 20}},
+        )
+        with patch.object(S, "audit_log"):
+            S.create_strategy(req, {"username": "test"})
+        with get_conn() as conn:
+            raw = conn.execute("SELECT factor_names FROM strategy_config WHERE id=%s", (tid,)).fetchone()[0]
+        fn_db = json.loads(raw) if isinstance(raw, str) else raw
+        assert fn_db.get("zh") == fn.get("zh")
+    finally:
+        with get_conn() as conn:
+            conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
+            conn.commit()
 
 
 def test_migration_seed_never_overwrites_user_rows():
