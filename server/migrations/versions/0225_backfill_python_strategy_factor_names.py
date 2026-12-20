@@ -95,7 +95,7 @@ def upgrade() -> None:
     names = _name_map(conn)
     conn.execute(sa.text("SET LOCAL quant.allow_template_write='on'"))
     rows = conn.execute(
-        sa.text("SELECT id, params FROM strategy_config WHERE coalesce(params->>'mode', '') = 'python'")
+        sa.text("SELECT id, params FROM strategy_config WHERE coalesce(params::jsonb->>'mode', '') = 'python'")
     ).fetchall()
     for sid, raw in rows:
         params = raw
@@ -117,7 +117,7 @@ def downgrade() -> None:
     names = _name_map(conn)
     conn.execute(sa.text("SET LOCAL quant.allow_template_write='on'"))
     rows = conn.execute(
-        sa.text("SELECT id, factors FROM strategy_config WHERE coalesce(params->>'mode', '') = 'python'")
+        sa.text("SELECT id, factors FROM strategy_config WHERE coalesce(params::jsonb->>'mode', '') = 'python'")
     ).fetchall()
     for sid, raw in rows:
         factors = raw
