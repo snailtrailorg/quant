@@ -82,7 +82,7 @@ class StrategyConfig:
     symbol: str
     adapter: str  # "xtp"（可转债/场内基金/A股股票，中泰XTP）/ "binance_perp" / "okx_perp"
     enabled: bool = True
-    factors: list[dict] = field(default_factory=list)  # [{"name":"ma_dev","weight":0.6,"params":{}}, ...]
+    factors: list[dict] = field(default_factory=list)  # [{"name":"preset_ma_dev","weight":0.6,"params":{}}, ...]
     aggregator: dict = field(default_factory=lambda: {"method":"weighted_sum","threshold_buy":0.3,"threshold_sell":-0.3})
     risk: dict = field(default_factory=dict)
     params: dict = field(default_factory=dict)
@@ -977,7 +977,7 @@ class StrategyContext:
         """调用注册因子，返回因子值。
 
         用于 Python 模式策略中调用预置或自定义因子：
-            ma_dev = ctx.get_factor("ma_dev", n=20)
+            ma_dev = ctx.get_factor("preset_ma_dev", n=20)
         """
         entry = get_factor(name)
         if entry is None:

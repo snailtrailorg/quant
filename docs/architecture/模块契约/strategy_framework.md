@@ -119,7 +119,7 @@ _check_ast_blacklist(code: str) -> str | None                  # 禁 import/exec
 validate_strategy_factors(vt_symbol, factor_configs) -> dict   # 品类兼容校验
 detect_category(vt_symbol) -> str                              # astock/convertible/etf/crypto/unknown
 ```
-- **预置因子**：`ma_dev`(trend,needs_history=20) / `rsi`(trend,14) / `volume_ratio`(trend,5) / `double_low`(convertible,0) / `funding_rate`(crypto,0) / `dsl`(custom,0)
+- **预置因子**：`preset_ma_dev`(trend,needs_history=20) / `preset_rsi`(trend,14) / `preset_volume_ratio`(trend,5) / `preset_double_low`(convertible,0) / `dsl`(custom,0)
 - **自定义因子**：用户 Web 写 `compute(ctx, **params)` 函数，存 `factor_def` 表，受限 namespace 编译
 
 ### adapters.py / backtest.py / broker.py
@@ -321,5 +321,5 @@ set_config_provider(_market_config_provider)   # quant_common.session 的市场�
 - **因子模式 Signal 回填**：聚合后自动填 price=close + volume（按任务规则推导）+ price_type/order_validity（任务规则）；Python `ctx.buy/sell` 显式 volume/price_type 优先，order_validity 用任务规则；回测引擎通过注入的模拟现金/持仓走同一换算
 - **策略级 needs（2026-12-19）**：Python 代码在策略 params.needs 声明 {kind:window}（normalize_strategy_needs 写侧词表+供给校验，路由 400 NEEDS_INVALID）；aggregate_needs 合并策略 needs 与因子 needs（同 kind max）；StrategyContext 暴露 drive_freq/get_full_history/series，python_code 可直接读取预取数据
 - **DSL 窗口函数**：mean/std/max/min/ema/rsi/slope/avevol（AST 预处理：窗口位裸 Name→字符串；嵌套/表达式入参/未知名抛异常）
-- **double_low 真实现**：convertible_terms 转股价+bar_1d 正股昨收 → 转股价值溢价
+- **preset_double_low 真实现**：convertible_terms 转股价+bar_1d 正股昨收 → 转股价值溢价
 - `_warmup_history(symbol, n=100)` 窗口参数化（上限 500）

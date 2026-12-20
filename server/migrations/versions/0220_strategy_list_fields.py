@@ -1,3 +1,4 @@
+# EXPAND-CONTRACT: phase=expand pair=0226
 """策略列表派生字段落库：因子显示名静态快照 + 最近回测动态缓存。
 
 - factor_names：保存策略时由因子注册表解析出的三语显示名（JSON map），列表直接读取；

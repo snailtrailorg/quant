@@ -118,7 +118,7 @@ class TestPythonStrategy:
         cfg = StrategyConfig(
             id='dsl-test', name='dsl-test', type='astock_analysis',
             symbol='000001.XSHG', adapter='xtp', params={},
-            factors=[{'name': 'rsi', 'weight': 1.0, 'params': {'n': 14}}],
+            factors=[{'name': 'preset_rsi', 'weight': 1.0, 'params': {'n': 14}}],
         )
         strat = Strategy.from_config(cfg, None)
         assert not isinstance(strat, PythonStrategy)

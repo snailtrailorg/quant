@@ -208,7 +208,7 @@ class TestAggregatorSemantics:
         import pytest
         from src.strategy_framework.strategy import Strategy, StrategyConfig
         cfg = StrategyConfig(id="t", name="t", type="astock_analysis", symbol="x.XSHG",
-                             adapter="xtp", factors=[{"name": "ma_dev"}])  # 缺 weight
+                             adapter="xtp", factors=[{"name": "preset_ma_dev"}])  # 缺 weight
         with pytest.raises(ValueError):
             Strategy.from_config(cfg, MagicMock())
 

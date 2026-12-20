@@ -56,10 +56,10 @@ class TestCustomFactor:
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
         names = [f['identifier'] for f in list_factors()]
-        assert 'ma_dev' in names
-        assert 'rsi' in names
-        assert 'volume_ratio' in names
-        assert 'double_low' in names
+        assert 'preset_ma_dev' in names
+        assert 'preset_rsi' in names
+        assert 'preset_volume_ratio' in names
+        assert 'preset_double_low' in names
         assert 'dsl' not in names          # 批197：dsl 是引擎，不作为可选因子
         assert get_factor('dsl') is not None
 
@@ -70,7 +70,7 @@ class TestCustomFactor:
         for f in list_factors():
             if f['identifier'] == 'dsl':
                 assert f['is_custom'] is False
-            elif f['identifier'] in ('ma_dev', 'rsi', 'volume_ratio', 'double_low'):
+            elif f['identifier'] in ('preset_ma_dev', 'preset_rsi', 'preset_volume_ratio', 'preset_double_low'):
                 assert f['is_custom'] is True and f['read_only'] is True
                 assert f['template_key'] == "builtin." + f['identifier']
 
@@ -81,7 +81,7 @@ class TestPythonModeGetFactor:
     def test_python_strategy_calls_preset_factor(self):
         """Python 模式策略调预置因子。"""
         code = '''def on_bar(ctx):
-    ma_dev = ctx.get_factor("ma_dev", n=20)
+    ma_dev = ctx.get_factor("preset_ma_dev", n=20)
     if ma_dev > 0.02:
         return ctx.buy(100)
     return ctx.hold()

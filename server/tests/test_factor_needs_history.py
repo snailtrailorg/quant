@@ -22,10 +22,10 @@ class TestNeedsHistory:
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
         expected = {
-            "ma_dev": 20,
-            "rsi": 14,
-            "volume_ratio": 20,
-            "double_low": 0,
+            "preset_ma_dev": 20,
+            "preset_rsi": 14,
+            "preset_volume_ratio": 20,
+            "preset_double_low": 0,
             "dsl": 0,
         }
         for name, n in expected.items():
@@ -38,9 +38,9 @@ class TestNeedsHistory:
         """动态因子 needs.bar_minute > 0（模板必须在册，防空跑）。"""
         dynamic = {
             f["identifier"]: (f.get("needs") or {}).get("bar_minute", 0)
-            for f in list_factors() if f["identifier"] in ("ma_dev", "rsi", "volume_ratio")
+            for f in list_factors() if f["identifier"] in ("preset_ma_dev", "preset_rsi", "preset_volume_ratio")
         }
-        assert {"ma_dev", "rsi", "volume_ratio"} <= set(dynamic)
+        assert {"preset_ma_dev", "preset_rsi", "preset_volume_ratio"} <= set(dynamic)
         for name, n in dynamic.items():
             assert n > 0, f"{name} 应有分钟历史窗"
 

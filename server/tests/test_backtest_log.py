@@ -17,7 +17,7 @@ def test_strategy_log_uses_injected_log_fn():
     from src.strategy_framework.strategy import Strategy, StrategyConfig
     cfg = StrategyConfig(id="t", name="t", type="astock_analysis",
                          symbol="600000.XSHG", adapter="xtp",
-                         factors=[{"name": "ma_dev", "weight": 1, "params": {"n": 5}}],
+                         factors=[{"name": "preset_ma_dev", "weight": 1, "params": {"n": 5}}],
                          aggregator={"threshold_buy": 0.0, "threshold_sell": 0.0})
     s = Strategy(cfg, None)
     collected = []
@@ -33,7 +33,7 @@ def test_run_result_has_logs_field():
     engine = BacktestEngine(initial_capital=100000)
     cfg = StrategyConfig(
         id="t", name="t", type="astock_analysis", symbol="600000.XSHG",
-        adapter="xtp", factors=[{"name": "ma_dev", "weight": 1, "params": {"n": 5}}],
+        adapter="xtp", factors=[{"name": "preset_ma_dev", "weight": 1, "params": {"n": 5}}],
         aggregator={"threshold_buy": 0.0, "threshold_sell": 0.0},
     )
     bars = [
@@ -56,7 +56,7 @@ def test_engine_insufficient_funds_logged():
     engine = BacktestEngine(initial_capital=100)   # 现金极低，必资金不足
     cfg = StrategyConfig(
         id="t", name="t", type="astock_analysis", symbol="600000.XSHG",
-        adapter="xtp", factors=[{"name": "ma_dev", "weight": 1, "params": {"n": 5}}],
+        adapter="xtp", factors=[{"name": "preset_ma_dev", "weight": 1, "params": {"n": 5}}],
         aggregator={"threshold_buy": 0.0, "threshold_sell": 0.0},
     )
     bars = [

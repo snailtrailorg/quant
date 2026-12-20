@@ -146,13 +146,13 @@ class TestAggregateNeeds:
         """多因子同 kind ⇒ 逐 kind max（250 > 20 > 14）。"""
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()          # 批198：四因子已迁 DB 模板，显式加载防顺序依赖
-        s = self._strategy([{"name": "ma_dev", "weight": 1},
-                            {"name": "rsi", "weight": 1}])
+        s = self._strategy([{"name": "preset_ma_dev", "weight": 1},
+                            {"name": "preset_rsi", "weight": 1}])
         # ma_dev/rsi 的 bar_minute 窗口（预置注册表）
         agg = aggregate_needs(s)
         assert agg["bar_minute"] == max(
-            get_factor("ma_dev")["needs"].get("bar_minute", 0),
-            get_factor("rsi")["needs"].get("bar_minute", 0))
+            get_factor("preset_ma_dev")["needs"].get("bar_minute", 0),
+            get_factor("preset_rsi")["needs"].get("bar_minute", 0))
 
     def test_registered_custom_factor_aggregated(self):
         factor_mod._FACTOR_REGISTRY["__t118_agg"] = {
@@ -161,7 +161,7 @@ class TestAggregateNeeds:
             "needs": {"bar_daily": 30},
         }
         try:
-            s = self._strategy([{"name": "ma_dev", "weight": 1},
+            s = self._strategy([{"name": "preset_ma_dev", "weight": 1},
                                 {"name": "__t118_agg", "weight": 1}])
             agg = aggregate_needs(s)
             assert agg.get("bar_daily") == 30

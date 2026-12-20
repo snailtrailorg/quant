@@ -19,18 +19,18 @@
     <!-- 列表视图 -->
     <template v-if="!workspaceOpen">
       <TableShell :data="strategies" storage-key="strategy-main-v3">
-        <el-table-column prop="name" :label="t('strategy.name')" min-width="180" show-overflow-tooltip>
+        <el-table-column prop="name" :label="t('strategy.name')" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">
             <span>{{ row.name }}</span>
             <el-tag v-if="row.read_only" size="small" type="info" style="margin-left: var(--sp-1)">{{ t('strategy.presetTag') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="id" :label="t('strategy.idCol')" min-width="150" show-overflow-tooltip />
+        <el-table-column prop="id" :label="t('strategy.idCol')" min-width="220" show-overflow-tooltip />
         <el-table-column prop="description" :label="t('common.description')" min-width="220" show-overflow-tooltip />
-        <el-table-column prop="type" :label="t('strategy.type')" width="150">
+        <el-table-column prop="type" :label="t('strategy.type')" width="140">
           <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
-        <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="200" show-overflow-tooltip>
+        <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="280" show-overflow-tooltip>
           <template #default="{ row }">{{ row.factor_ids || '—' }}</template>
         </el-table-column>
         <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
@@ -42,7 +42,7 @@
             <span v-else>0</span>
           </template>
         </el-table-column>
-        <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="200">
+        <el-table-column prop="last_backtest" :label="t('strategy.lastBtCol')" width="160">
           <template #default="{ row }">
             <span v-if="row.last_backtest_run_id != null" style="cursor:pointer" @click="$router.push(`/backtest/${row.last_backtest_run_id}`)">
               <span :class="(row.last_backtest_return_pct ?? 0) >= 0 ? 'up' : 'down'">

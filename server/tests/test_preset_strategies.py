@@ -72,7 +72,7 @@ def test_preset_rows_shape():
             # 预置 params 只放固定四键，不放运行参数值（参数值由 parameter_defs 默认值驱动）
             assert set(p) <= {"mode", "python_code", "parameter_defs", "needs"}, (sid, set(p))
             assert _decode(factors, []) == []
-            called = [nm for nm in ("zscore_ma_dev", "double_low")
+            called = [nm for nm in ("preset_zscore_ma_dev", "preset_double_low")
                       if f"ctx.get_factor(\"{nm}\")" in code]
             assert (fnames or "") == ", ".join(called), (sid, fnames)
         else:
@@ -184,7 +184,7 @@ def test_python_series_needs_validation():
     assert ei.value.status_code == 400 and ei.value.code == "STRATEGY_NEEDS_MISMATCH"
     _validate_python_strategy(code, {"needs": {"bar_daily": 20}})
 
-    fcode = "def on_bar(ctx):\n    v = ctx.get_factor('double_low')\n    return ctx.hold()\n"
+    fcode = "def on_bar(ctx):\n    v = ctx.get_factor('preset_double_low')\n    return ctx.hold()\n"
     with pytest.raises(ApiError) as eif:
         _validate_python_strategy(fcode, {"needs": {}})
     assert eif.value.status_code == 400 and eif.value.code == "STRATEGY_NEEDS_MISMATCH"
@@ -197,11 +197,11 @@ def test_python_factor_ids_auto_generated_on_save():
     from src.web_api.routes import strategy as S
     from src.web_api.routes.strategy import _build_factor_ids, _extract_python_factor_ids
     code = ("def on_bar(ctx):\n"
-            "    a = ctx.get_factor('double_low')\n"
-            "    b = ctx.get_factor('ma_dev', n=20)\n"
+            "    a = ctx.get_factor('preset_double_low')\n"
+            "    b = ctx.get_factor('preset_ma_dev', n=20)\n"
             "    return ctx.hold()\n")
-    assert _extract_python_factor_ids(code) == ["double_low", "ma_dev"]
-    assert _build_factor_ids([], code) == "double_low, ma_dev"
+    assert _extract_python_factor_ids(code) == ["preset_double_low", "preset_ma_dev"]
+    assert _build_factor_ids([], code) == "preset_double_low, preset_ma_dev"
 
     tid = "_test_py_factor_names_tmp"
     with get_conn() as conn:
@@ -218,7 +218,7 @@ def test_python_factor_ids_auto_generated_on_save():
             S.create_strategy(req, {"username": "test"})
         with get_conn() as conn:
             raw = conn.execute("SELECT factor_ids FROM strategy_config WHERE id=%s", (tid,)).fetchone()[0]
-        assert raw == "double_low, ma_dev"
+        assert raw == "preset_double_low, preset_ma_dev"
     finally:
         with get_conn() as conn:
             conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))

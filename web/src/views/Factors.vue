@@ -18,18 +18,18 @@
 
     <template v-if="!workspaceOpen">
       <TableShell :data="factors" storage-key="factors-main-v3">
-        <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="180" show-overflow-tooltip>
+        <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
         </el-table-column>
-        <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="150" show-overflow-tooltip />
-        <el-table-column prop="description" :label="t('common.description')" min-width="260" show-overflow-tooltip />
-        <el-table-column prop="type" :label="t('common.type')" min-width="125">
+        <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="250" show-overflow-tooltip />
+        <el-table-column prop="description" :label="t('common.description')" min-width="280" show-overflow-tooltip />
+        <el-table-column prop="type" :label="t('common.type')" min-width="160">
           <template #default="{ row }">
             <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
             <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
           </template>
         </el-table-column>
-        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="110">
+        <el-table-column prop="domain" :label="t('factors.adaptDomain')" min-width="140">
           <template #default="{ row }"><el-tag>{{ domainLabel(row.domain) }}</el-tag></template>
         </el-table-column>
         <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="95">

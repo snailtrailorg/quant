@@ -129,10 +129,10 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
 # 当前引擎侧真正有供给管道的数据类型（runner main._warmup_* / static 注入）。
 # 批212：预装因子可读显示名（代码单源，read_only 无 DB 写入路径；加语言只加一行）
 FACTOR_LABEL_BASE = {
-    "double_low":   {"zh": "可转债双低", "en": "Convertible Double-Low", "zh-tw": "可轉債雙低"},
-    "ma_dev":       {"zh": "均线偏离",   "en": "MA Deviation",           "zh-tw": "均線偏離"},
-    "rsi":          {"zh": "RSI强弱",    "en": "RSI Strength",           "zh-tw": "RSI強弱"},
-    "volume_ratio": {"zh": "量比",       "en": "Volume Ratio",           "zh-tw": "量比"},
+    "preset_double_low":   {"zh": "可转债双低", "en": "Convertible Double-Low", "zh-tw": "可轉債雙低"},
+    "preset_ma_dev":       {"zh": "均线偏离",   "en": "MA Deviation",           "zh-tw": "均線偏離"},
+    "preset_rsi":          {"zh": "RSI强弱",    "en": "RSI Strength",           "zh-tw": "RSI強弱"},
+    "preset_volume_ratio": {"zh": "量比",       "en": "Volume Ratio",           "zh-tw": "量比"},
     "funding_rate": {"zh": "资金费率",   "en": "Funding Rate",           "zh-tw": "資金費率"},
 }
 
@@ -205,7 +205,7 @@ def register_factor(name: str, *, category: str = "custom",
 
 
 REQUIRED_TEMPLATES: frozenset[str] = frozenset({
-    "double_low", "ma_dev", "rsi", "volume_ratio",
+    "preset_double_low", "preset_ma_dev", "preset_rsi", "preset_volume_ratio",
 })
 
 
@@ -1365,7 +1365,7 @@ CATEGORY_COMPAT = {
 
 # 因子 -> 品类专用（只限该品类可用）
 FACTOR_EXCLUSIVE = {
-    "double_low": "convertible",
+    "preset_double_low": "convertible",
     "funding_rate": "crypto",
 }
 

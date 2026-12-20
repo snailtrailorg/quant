@@ -1,6 +1,6 @@
 """批197 因子能力化与预装模板。
 
-覆盖：ctx.data 点时间门面、模板只读/clone 守卫、启动守门、double_low 源码/模板 parity。
+覆盖：ctx.data 点时间门面、模板只读/clone 守卫、启动守门、preset_double_low 源码/模板 parity。
 """
 from datetime import datetime
 
@@ -63,13 +63,13 @@ class TestTemplateGuards:
         conn.execute.return_value.fetchone.return_value = (1, True)
         with patch("src.data_platform.db.get_conn", return_value=conn):
             with pytest.raises(ValueError, match="FACTOR_READONLY"):
-                register_custom_factor("double_low", "convertible", "def compute(ctx):\n return 0")
+                register_custom_factor("preset_double_low", "convertible", "def compute(ctx):\n return 0")
 
     def test_delete_template_rejected(self):
         from src.strategy_framework.factor import delete_custom_factor
         load_factors_from_db()
         with pytest.raises(ValueError, match="FACTOR_READONLY"):
-            delete_custom_factor("double_low")
+            delete_custom_factor("preset_double_low")
 
     def test_gate_detects_missing_template(self, monkeypatch):
         import src.strategy_framework.factor as f
@@ -98,7 +98,7 @@ class TestDoubleLowParity:
         ]
         with patch("src.data_platform.db.get_conn", return_value=c1):
             legacy = DoubleLowFactor().compute(ctx)
-        entry = get_factor("double_low")
+        entry = get_factor("preset_double_low")
         f = entry["cls"]()
         f.params = entry["params"]
         templated = f.compute(ctx)
@@ -107,7 +107,7 @@ class TestDoubleLowParity:
 
     def test_template_falls_back_without_supply(self):
         load_factors_from_db()
-        entry = get_factor("double_low")
+        entry = get_factor("preset_double_low")
         f = entry["cls"]()
         f.params = entry["params"]
         ctx = _ctx(FactorDataStore(bar_ts=datetime(2024, 1, 2)))
@@ -120,6 +120,6 @@ class TestDoubleLowParity:
         assert any("非时点数据" in r.message for r in caplog.records)
 
     def test_template_code_is_sandbox_safe(self):
-        code = get_factor("double_low")["code"]
+        code = get_factor("preset_double_low")["code"]
         from src.strategy_framework.factor import _check_ast_blacklist
         assert _check_ast_blacklist(code) is None

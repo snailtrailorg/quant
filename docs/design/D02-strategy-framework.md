@@ -83,12 +83,12 @@ class PythonStrategy(Strategy):
 
 ### 5.2 Factor 接口 + 注册制（预置 + 自定义 DB 因子）
 ```python
-@register_factor("ma_dev", category="trend", params={"n": 20}, needs_history=20)  # 动态因子
+@register_factor("preset_ma_dev", category="trend", params={"n": 20}, needs_history=20)  # 动态因子
 class MADevFactor(Factor):
     def compute(self, ctx: BarContext) -> float:
         return ctx.close / ctx.sma(self.params["n"]) - 1
 
-@register_factor("double_low", category="convertible", needs_history=0)  # 静态因子
+@register_factor("preset_double_low", category="convertible", needs_history=0)  # 静态因子
 class DoubleLowFactor(Factor): ...
 ```
 - **预置因子**：`@register_factor` 装饰器注册到 `_FACTOR_REGISTRY`
@@ -112,7 +112,7 @@ class SignalAggregator:
 ### 5.4 DSL 表达式引擎（受限）+ Python 代码框（双模式）
 ```python
 # 模式一：DSL 表达式（受限 eval，AST 白名单）
-expr = "ma_dev * 0.6 + rsi * 0.4"      # 策略级 DSL
+expr = "preset_ma_dev * 0.6 + preset_rsi * 0.4"      # 策略级 DSL
 factor = DSLFactor("my_dev", expr=expr) # 安全 eval，白名单函数
 
 # 模式二：Python 代码框（PythonStrategy，受限 namespace exec）
@@ -167,7 +167,7 @@ class CryptoPerpAdapter(ExecutionAdapter): ...     # 币安/OKX 永续（薄）
   "name": "均线趋势策略",
   "type": "astock_analysis",
   "adapter": "xtp",
-  "factors": [{"name": "ma_dev", "weight": 1.0, "params": {"n": 20}}],
+  "factors": [{"name": "preset_ma_dev", "weight": 1.0, "params": {"n": 20}}],
   "aggregator": {"method": "weighted_sum", "threshold_buy": 0.3, "threshold_sell": -0.3},
   "risk": {"stop_loss_pct": 0.03},
   "params": {

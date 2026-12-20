@@ -124,8 +124,8 @@ def test_clone_preset_falls_back_to_label_base(monkeypatch):
     monkeypatch.setattr(sr, 'audit_log', lambda *a, **kw: None)
     monkeypatch.setattr(sr, 'factor_exists', lambda name: False)
     monkeypatch.setattr(sr, 'factor_read_only', lambda name: True)
-    sr.clone_factor_api('ma_dev', {'name': 'ma_dev_copy','identifier': 'ma_dev_copy'}, payload={'username': 'u'})
-    assert json.loads(seen['dn']) == FACTOR_LABEL_BASE['ma_dev']
+    sr.clone_factor_api('preset_ma_dev', {'name': 'ma_dev_copy','identifier': 'ma_dev_copy'}, payload={'username': 'u'})
+    assert json.loads(seen['dn']) == FACTOR_LABEL_BASE['preset_ma_dev']
 
 
 def test_load_injects_preset_label_base(monkeypatch):
@@ -140,13 +140,13 @@ def test_load_injects_preset_label_base(monkeypatch):
                 return SimpleNamespace(fetchone=lambda: (1,))
             if 'FROM factor_def' in sql and 'name' in sql:
                 return SimpleNamespace(fetchall=lambda: [
-                    ('ma_dev', 'custom', '', 'def compute(ctx):\n    return 1.0', '{}',
+                    ('preset_ma_dev', 'custom', '', 'def compute(ctx):\n    return 1.0', '{}',
                      'bar_factor', None, None, True, None, None)])
             return SimpleNamespace(fetchone=lambda: None)
         def __enter__(self): return self
         def __exit__(self, *a): return False
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
-    fmod._FACTOR_REGISTRY.pop('ma_dev', None)
+    fmod._FACTOR_REGISTRY.pop('preset_ma_dev', None)
     fmod.load_factors_from_db()
-    assert fmod.get_factor('ma_dev')['name'] == FACTOR_LABEL_BASE['ma_dev']
-    fmod._FACTOR_REGISTRY.pop('ma_dev', None)
+    assert fmod.get_factor('preset_ma_dev')['name'] == FACTOR_LABEL_BASE['preset_ma_dev']
+    fmod._FACTOR_REGISTRY.pop('preset_ma_dev', None)

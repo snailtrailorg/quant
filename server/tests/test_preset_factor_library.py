@@ -11,20 +11,20 @@ from src.strategy_framework.factor import (
 
 # identifier → (type, domain)
 EXPECTED = {
-    "ma_dev": ("dsl", "trend"),
-    "rsi": ("dsl", "meanrev"),
-    "volume_ratio": ("dsl", "volume"),
-    "range_position": ("dsl", "meanrev"),
-    "normalized_volatility": ("dsl", "volatility"),
-    "zscore_ma_dev": ("bar_factor", "trend"),
-    "dynamic_rsi": ("bar_factor", "meanrev"),
-    "price_volume_corr": ("bar_factor", "volume"),
-    "cross_daily_ma_dev": ("bar_factor", "trend"),
-    "order_book_imbalance": ("tick_factor", "microstructure"),
-    "mean_obi": ("tick_factor", "microstructure"),
-    "obi_volatility": ("tick_factor", "microstructure"),
-    "order_flow_imbalance": ("tick_factor", "microstructure"),
-    "tick_price_momentum": ("tick_factor", "microstructure"),
+    "preset_ma_dev": ("dsl", "trend"),
+    "preset_rsi": ("dsl", "meanrev"),
+    "preset_volume_ratio": ("dsl", "volume"),
+    "preset_range_position": ("dsl", "meanrev"),
+    "preset_normalized_volatility": ("dsl", "volatility"),
+    "preset_zscore_ma_dev": ("bar_factor", "trend"),
+    "preset_dynamic_rsi": ("bar_factor", "meanrev"),
+    "preset_price_volume_corr": ("bar_factor", "volume"),
+    "preset_cross_daily_ma_dev": ("bar_factor", "trend"),
+    "preset_order_book_imbalance": ("tick_factor", "microstructure"),
+    "preset_mean_obi": ("tick_factor", "microstructure"),
+    "preset_obi_volatility": ("tick_factor", "microstructure"),
+    "preset_order_flow_imbalance": ("tick_factor", "microstructure"),
+    "preset_tick_price_momentum": ("tick_factor", "microstructure"),
 }
 
 

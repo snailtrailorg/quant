@@ -1,3 +1,4 @@
+# EXPAND-CONTRACT: phase=contract pair=0220
 """策略因子列改为存因子标识（factor_ids）：全局唯一 ID、语言无关，不受显示名改名/翻译影响。
 
 - strategy_config.factor_names（三语显示名 JSON 快照）重命名为 factor_ids（逗号分隔标识文本）；
