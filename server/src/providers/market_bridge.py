@@ -22,6 +22,27 @@ class Manifest:
     id: str
     domain: str = DOMAIN_MARKET
     port_caps: frozenset[str] = frozenset({"market_data"})
+    event_sources: tuple[str, ...] = ()
+
+
+_MANIFEST_MODULES = {
+    "xtp": "src.providers.xtp.manifest",
+    "emt_emq": "src.providers.emt.manifest",
+    "binance_perp": "src.providers.binance_perp.manifest",
+    "okx_perp": "src.providers.okx_perp.manifest",
+}
+
+
+def _manifest_event_sources(provider: str) -> tuple[str, ...]:
+    import importlib
+    mod_name = _MANIFEST_MODULES.get(provider)
+    if not mod_name:
+        return ()
+    try:
+        mod = importlib.import_module(mod_name)
+        return tuple(getattr(mod.Manifest(), "event_sources", ()) or ())
+    except Exception:
+        return ()
 
 
 class MdGatewayPort:
@@ -47,7 +68,7 @@ class LegacyMarketPlugin:
 
     def __init__(self, provider: str) -> None:
         self.provider = provider
-        self.manifest = Manifest(id=provider)
+        self.manifest = Manifest(id=provider, event_sources=_manifest_event_sources(provider))
 
     def build(self, counters: Any, role: str, slot: Any = None) -> Any:
         if role != "md":

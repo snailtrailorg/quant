@@ -16,6 +16,7 @@ class Manifest:
     port_caps: frozenset[str] = frozenset({"execution"})
     exec_activation: str = "declared"
     markets: tuple[str, ...] = ("astock",)
+    event_sources: tuple[str, ...] = ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h", "bar_daily", "tick_orderbook", "tick_trade")
     data_kinds: tuple[str, ...] = ("hist_quote", "rt_quote")
     transport: str = "emt"
     # 连接窗复用 A 股（system:xtp_session）——与 XTP 双 provider 共用（知情接受）。

@@ -32,6 +32,7 @@ from src.md_hub.parts import (  # 数据面部件（批 2 原样移驻；import 
     _write_latest_tick,
 )
 from src.quant_common.multifreq import MultiFreqAggregator   # 批203：多周期聚合
+from src.data_platform.daily_events import DailyBarAccumulator, publish_daily_event
 
 logger = logging.getLogger("md_hub")
 
@@ -282,6 +283,11 @@ def main() -> None:
                 _alert("hub XADD 失败（bar 丢失）", f"{bar['symbol']} {bar['ts']}", code="hub.xadd-fail")
                 return
         stats["bars"] += 1
+        try:
+            for dev in _daily_acc.on_bar(bar):
+                publish_daily_event(r, account_id, dev)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("日线事件聚合/发布跳过: %s", e)
 
     def _publish_multi(fsym: str, ffreq: str, fbar: dict) -> None:
         """批203：发布多周期 bar 到带 freq 的流键（按桶自身 symbol）。"""
@@ -317,6 +323,7 @@ def main() -> None:
         iface = get_interface_row(row_id, md_only=True)
         market = iface["market"]   # 会话模型分支真源（crypto/astock）
         _mf_agg.session_anchor = None if market == "crypto" else 570   # 批203：桶锚点随接口市场
+        _daily_acc = DailyBarAccumulator(market=market, account_id=account_id, md_code=account_id)
         _iface_enabled = bool(iface.get("enabled", True))   # C4 心跳 enabled/working 真源
         import src.providers as _providers
         from src.registry import DOMAIN_MARKET, pick
@@ -528,6 +535,12 @@ def main() -> None:
                 # 批203：多周期尾桶日终收口
                 for fsym, ffreq, fbar in _mf_agg.flush():
                     _publish_multi(fsym, ffreq, fbar)
+                # 批227：日线收盘事件收口
+                try:
+                    for dev in _daily_acc.flush():
+                        publish_daily_event(r, account_id, dev)
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("日线收盘事件 flush 跳过: %s", e)
         elif market == "crypto" and now.minute % 5 == 0 and 5 <= now.second < 30:
             # 加密 24/7 无 A股三窗/日终：每 5 分钟 flush_stale 收陈旧桶（不碰当前分钟在途桶，盲审 A/B P0）
             for bar in agg.flush_stale(now):

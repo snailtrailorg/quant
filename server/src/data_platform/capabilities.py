@@ -59,3 +59,87 @@ def check_iface_capabilities(kind: str, declared: set[str]) -> tuple[bool, str]:
     if excess:
         return False, f"{sorted(excess)} 不属于「{kind}」能力集 {sorted(allowed)}——每行单一接口类型"
     return True, ""
+
+# ——— 事件源级能力（批228）———
+_PROVIDER_MANIFEST_MODULES = {
+    "xtp": "src.providers.xtp.manifest",
+    "emt_emq": "src.providers.emt.manifest",
+    "binance_perp": "src.providers.binance_perp.manifest",
+    "okx_perp": "src.providers.okx_perp.manifest",
+}
+
+
+def provider_event_sources(provider: str) -> set[str]:
+    """provider 支持的事件源 token 集合（manifest.event_sources + 数据源 adapter 能力声明归一）。"""
+    from src.quant_common.event_sources import normalize_source
+    out: set[str] = set()
+    mod_name = _PROVIDER_MANIFEST_MODULES.get(provider)
+    if mod_name:
+        try:
+            import importlib
+            mod = importlib.import_module(mod_name)
+            for tok in getattr(mod.Manifest(), "event_sources", ()) or ():
+                try:
+                    out.add(normalize_source(tok))
+                except ValueError:
+                    pass
+        except Exception:
+            pass
+    try:
+        from src.data_platform.adapters.base import _ADAPTERS
+        cls = _ADAPTERS.get(provider)
+        if cls is not None:
+            for d in getattr(cls, "capability_decls", []) or []:
+                kind = getattr(d, "kind", None)
+                if not kind:
+                    continue
+                try:
+                    out.add(normalize_source(kind))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return out
+
+
+def _provider_of_interface_code(iface_code: str) -> str | None:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        for table in ("market_interface", "trade_interface", "data_source"):
+            try:
+                row = conn.execute(
+                    f"SELECT provider FROM {table} WHERE code=%s", (iface_code,)).fetchone()
+            except Exception:
+                conn.rollback()
+                continue
+            if row and row[0]:
+                return row[0]
+    return None
+
+
+def interface_event_sources(iface_code: str) -> set[str]:
+    """按接口 code 解析 provider → 支持事件源集合（未知/无声明=空集 fail-closed）。"""
+    provider = _provider_of_interface_code(iface_code)
+    if not provider:
+        return set()
+    return provider_event_sources(provider)
+
+
+def validate_event_sources(supported: set[str], required: set[str]) -> list[str]:
+    return sorted(set(required) - set(supported))
+
+
+def assert_event_sources_supported(required, *, md_code: str | None = None,
+                                   account_code: str | None = None) -> None:
+    """启动/任务能力校验：所需事件源不被实际接口支持则 fail-closed。"""
+    from src.registry import UnsupportedCapability
+    req = set(required or ())
+    supported: set[str] = set()
+    if md_code:
+        supported |= interface_event_sources(md_code)
+    if account_code:
+        supported |= interface_event_sources(account_code)
+    missing = validate_event_sources(supported, req)
+    if missing:
+        raise UnsupportedCapability(
+            f"接口事件源能力不足：缺少 {missing}（md_code={md_code}, account_code={account_code}）")

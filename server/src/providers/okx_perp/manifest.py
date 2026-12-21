@@ -11,5 +11,6 @@ class Manifest:
     port_caps: frozenset[str] = frozenset({'execution'})
     exec_activation: str = 'declared'   # 加密 API 外部 gate 未开：注册可见、不激活
     markets: tuple[str, ...] = ('crypto',)
+    event_sources: tuple[str, ...] = ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h", "bar_daily", "tick_orderbook", "tick_trade")
     session_policy: dict = field(default_factory=lambda: {'mode': 'always'})
     terminal_domains: dict = field(default_factory=lambda: {'md': (1, 1)})
