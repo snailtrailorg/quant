@@ -37,7 +37,7 @@ _STRONG_SPOT_CHECKS = [
     ("sudoers", "bootstrap.yml", 41, "sudoers-quant-deploy.j2"),
     ("deploy_hub_md_providers", "release.yml", 252, "deploy_hub_md_providers"),
     ("schema_expectations", "test_deploy_blast_radius.py", 23, "schema_expectations"),
-    ("deploy_markets", "server/src/md_hub/main.py", 344, "deploy_markets"),  # 批192d D32 部署分片
+    ("deploy_markets", "server/src/md_hub/main.py", 414, "deploy_markets"),  # 批192d D32 部署分片
 ]
 
 

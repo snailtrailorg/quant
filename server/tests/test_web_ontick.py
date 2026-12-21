@@ -48,17 +48,15 @@ def test_dispatch_tick_with_python_strategy():
             '        return ctx.buy(77, price_type="MARKET")\n'
             '    return ctx.hold()\n')
     st = Strategy.from_config(_cfg(code), MagicMock())
-    store = MagicMock()
-    store.tick_series.side_effect = [
-        [{"ts": "2026-01-02 09:30:01", "last_price": 10.1}],
-        [{"ts": "2026-01-02 09:30:02", "last_price": 10.2}],
-    ]
     captured = []
     state = {}
-    with patch.object(Strategy, "place_order", lambda self, s: captured.append(s)):
-        dispatch_tick(st, store, state, "md-xtp", "600000.XSHG")   # 首拍只记水位
+    with patch.object(Strategy, "place_order", lambda self, s: captured.append(s)), \
+         patch("src.strategy_runner.tick_dispatch._load_latest_tick",
+               side_effect=[{"ts": "2026-01-02 09:30:01", "last_price": 10.1},
+                            {"ts": "2026-01-02 09:30:02", "last_price": 10.2}]):
+        dispatch_tick(st, None, state, "md-xtp", "600000.XSHG")   # 首拍只记水位
         assert captured == []
-        dispatch_tick(st, store, state, "md-xtp", "600000.XSHG")
+        dispatch_tick(st, None, state, "md-xtp", "600000.XSHG")
     assert len(captured) == 1
     sig = captured[0]
     assert sig.volume == 77 and sig.price_type == "MARKET"

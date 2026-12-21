@@ -15,6 +15,7 @@ logger = logging.getLogger("factor_data")
 
 # kinds 与 needs 白名单同一真源——不新增 DataKind，复用现有两种
 KINDS = frozenset({"static_list", "bar_daily"})
+TICK_EVENT_KINDS: tuple[str, ...] = ("tick_orderbook", "tick_trade")
 SCOPES = frozenset({"self", "underlying"})
 
 _BAR_FIELDS = frozenset({"ts", "open", "high", "low", "close", "volume"})
@@ -44,24 +45,33 @@ class FactorDataStore:
         self._calc = None          # 批199：memoized 计算门面，恒等
 
     def set_tick_events(self, name: str, events: list[dict] | None) -> None:
-        """批203：写入 tick 事件流（name 如 tick_trade/tick_orderbook）。"""
+        """写入 tick 事件流（仅允许 tick_orderbook/tick_trade 两种独立源）。"""
+        if name not in TICK_EVENT_KINDS:
+            raise ValueError(f"未知 tick 事件源: {name!r}（可选 {TICK_EVENT_KINDS}）")
         self._tick_events[name] = list(events or [])
 
-    def load_tick_events(self, symbol: str, account_id: int, n: int = 500) -> None:
-        """批203：从 hub 的 tick 事件流装载（实盘预取；name 按事件种类）。"""
+    def load_tick_events(self, symbol: str, account_id: str, n: int = 500,
+                         kinds: tuple[str, ...] | None = None) -> None:
+        """从 hub 分种事件流装载（tick_orderbook / tick_trade 独立键，互不串源）。"""
         import json
         from src.quant_common.redis_client import business_redis
+        _kinds = tuple(kinds) if kinds is not None else TICK_EVENT_KINDS
+        for kind in _kinds:
+            if kind not in TICK_EVENT_KINDS:
+                raise ValueError(f"未知 tick 事件源: {kind!r}（可选 {TICK_EVENT_KINDS}）")
         try:
             r = business_redis(socket_timeout=2, socket_connect_timeout=2)
-            raw = r.lrange(f"tick:events:{account_id}:{symbol}", 0, n - 1)
-            events = [json.loads(x) for x in (raw or []) if x]
-            self._tick_events["tick_orderbook"] = list(reversed(events))  # LPUSH 倒序还原
-            self._tick_events["tick_trade"] = list(reversed(events))
+            for kind in _kinds:
+                raw = r.lrange(f"tick:events:{kind}:{account_id}:{symbol}", 0, n - 1)
+                events = [json.loads(x) for x in (raw or []) if x]
+                self._tick_events[kind] = list(reversed(events))  # LPUSH 倒序还原
         except Exception as e:  # noqa: BLE001
             logger.warning("tick 事件装载失败 %s: %s", symbol, e)
 
     def tick_series(self, name: str, n: int) -> list[dict]:
-        """批203：取最近 n 条 tick 事件（只读内存副本）。"""
+        """取指定 tick 源最近 n 条事件（只读内存副本；不跨源）。"""
+        if name not in TICK_EVENT_KINDS:
+            raise ValueError(f"未知 tick 事件源: {name!r}（可选 {TICK_EVENT_KINDS}）")
         return list((self._tick_events.get(name) or [])[-n:])
 
     def set_freq_rows(self, freq: str, rows: list[dict] | None) -> None:

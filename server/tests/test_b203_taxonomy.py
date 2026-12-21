@@ -141,13 +141,17 @@ class TestReviewFixes:
         from src.quant_common.redis_client import business_redis
         import json
         r = business_redis(socket_timeout=2, socket_connect_timeout=2)
-        key = "tick:events:testacct:TESTSYM"
-        r.delete(key)
-        r.lpush(key, json.dumps({"bid_vol": 100, "ask_vol": 50}))
+        key_ob = "tick:events:tick_orderbook:testacct:TESTSYM"
+        key_tr = "tick:events:tick_trade:testacct:TESTSYM"
+        r.delete(key_ob, key_tr)
+        r.lpush(key_ob, json.dumps({"bid_vol": 100, "ask_vol": 50}))
+        r.lpush(key_tr, json.dumps({"last_price": 10.1, "volume": 200}))
         store = FactorDataStore()
         store.load_tick_events("TESTSYM", "testacct", 10)
         assert store.tick_series("tick_orderbook", 10)[0]["bid_vol"] == 100
-        r.delete(key)
+        assert store.tick_series("tick_trade", 10)[0]["last_price"] == 10.1
+        assert "last_price" not in store.tick_series("tick_orderbook", 10)[0]
+        r.delete(key_ob, key_tr)
 
 
 class TestDayEndBucket:
@@ -347,7 +351,7 @@ class TestRiskMatrix44:
         from src.data_platform.factor_data import FactorDataStore
         from src.quant_common.redis_client import business_redis
         r = business_redis(socket_timeout=2, socket_connect_timeout=2)
-        key = "tick:events:e2e:TEST"
+        key = "tick:events:tick_orderbook:e2e:TEST"
         try:
             r.delete(key)
             r.lpush(key, json.dumps({"ts": "2024-01-02 09:30:01",

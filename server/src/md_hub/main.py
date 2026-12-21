@@ -52,6 +52,40 @@ __all__ = ["LATEST_TICK_PREFIX", "main"]   # LATEST_TICK_PREFIX 仅重导出（t
 _alert = make_alert()
 
 
+def tick_event_payloads(tick) -> dict[str, dict]:
+    """tick -> 两类独立事件 payload（tick_orderbook / tick_trade，单源严格分离）。"""
+    ts = tick.datetime.isoformat() if hasattr(tick.datetime, "isoformat") else str(tick.datetime)
+    bid_vol = getattr(tick, "bid_volume_1", None)
+    if bid_vol is None:
+        bid_vol = getattr(tick, "bid_volume", None)
+    ask_vol = getattr(tick, "ask_volume_1", None)
+    if ask_vol is None:
+        ask_vol = getattr(tick, "ask_volume", None)
+    return {
+        "tick_orderbook": {
+            "ts": ts,
+            "bid_vol": bid_vol,
+            "ask_vol": ask_vol,
+            "bid_price": getattr(tick, "bid_price_1", None),
+            "ask_price": getattr(tick, "ask_price_1", None),
+        },
+        "tick_trade": {
+            "ts": ts,
+            "last_price": getattr(tick, "last_price", None),
+            "volume": getattr(tick, "volume", None),
+        },
+    }
+
+
+def write_tick_events(r, account_id, symbol: str, tick) -> None:
+    """把一笔 tick 分别写入 tick_orderbook / tick_trade 两个有界事件列表。"""
+    import json
+    for kind, ev in tick_event_payloads(tick).items():
+        key = f"tick:events:{kind}:{account_id}:{symbol}"
+        r.lpush(key, json.dumps(ev, default=str))
+        r.ltrim(key, 0, 4999)
+
+
 def filter_symbols_by_market(rows: set[str], iface_market: str | None,
                              deploy_markets: set[str] | tuple[str, ...]) -> set[str]:
     """D32 部署分片：按本 md 接口市场收窄订阅候选（纯函数，供 _desired_symbols 与测试共用）。
@@ -214,15 +248,9 @@ def main() -> None:
             # 加密接入批：crypto 24/7 恒喂
             counters.on_data(True)
         _write_latest_tick(r, symbol, tick, _lt_fail_ts, account_id)
-        # 批203：tick 事件流供 tick_factor 消费（订单簿/逐笔；有界列表）
+        # 批203：tick 事件流供 tick_factor 消费（两管独立事件流，单源严格分离）
         try:
-            import json as _json
-            _ev = {"ts": tick.datetime.isoformat() if hasattr(tick.datetime, "isoformat") else str(tick.datetime),
-                   "last_price": getattr(tick, "last_price", None),
-                   "bid_vol": getattr(tick, "bid_volume", None),
-                   "ask_vol": getattr(tick, "ask_volume", None)}
-            r.lpush(f"tick:events:{account_id}:{symbol}", _json.dumps(_ev, default=str))
-            r.ltrim(f"tick:events:{account_id}:{symbol}", 0, 4999)
+            write_tick_events(r, account_id, symbol, tick)
         except Exception as e:  # noqa: BLE001
             logger.debug("tick 事件流写入跳过: %s", e)
         if not _in_bar_session(tick.datetime, market):
