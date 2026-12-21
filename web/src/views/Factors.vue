@@ -19,15 +19,15 @@
     <template v-if="!workspaceOpen">
       <TableShell :data="factors" storage-key="factors-main-v3">
         <el-table-column prop="name" :label="t('factors.colDisplayName')" min-width="240" show-overflow-tooltip>
-          <template #default="{ row }">{{ pickLocalized(row.name, locale, row.identifier) }}</template>
+          <template #default="{ row }">
+            <span>{{ pickLocalized(row.name, locale, row.identifier) }}</span>
+            <el-tag v-if="row.read_only" size="small" type="info" style="margin-left: var(--sp-1)">{{ t('strategy.presetTag') }}</el-tag>
+          </template>
         </el-table-column>
         <el-table-column prop="identifier" :label="t('factors.colIdentifier')" min-width="250" show-overflow-tooltip />
         <el-table-column prop="description" :label="t('common.description')" min-width="280" show-overflow-tooltip />
         <el-table-column prop="type" :label="t('common.type')" min-width="160">
-          <template #default="{ row }">
-            <el-tag :type="row.type === 'dsl' ? 'success' : row.type === 'tick_factor' ? 'warning' : 'primary'">{{ typeLabel(row.type) }}</el-tag>
-            <el-icon v-if="row.read_only" style="margin-left:var(--sp-1);vertical-align:middle" :title="t('factors.readonly')"><Lock /></el-icon>
-          </template>
+          <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
         <el-table-column prop="used_by" :label="t('factors.usedBy')" min-width="95">
           <template #default="{ row }">
@@ -142,7 +142,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { cssVar } from '../utils/cssVar'
 import { useI18n } from 'vue-i18n'
-import { Lock, Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled, Finished, TrendCharts, Download, Back, CopyDocument } from '@element-plus/icons-vue'
+import { Plus, Edit, Delete, CircleCheckFilled, CircleCloseFilled, Finished, TrendCharts, Download, Back, CopyDocument } from '@element-plus/icons-vue'
 import { pickLocalized } from '../utils/localized'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { getFactorList, createFactor, updateFactor, deleteFactor, cloneFactor, validateFactorCode, apiErr } from '../api'
