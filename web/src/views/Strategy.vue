@@ -134,7 +134,7 @@
                            :label="pickLocalized(fac.name, locale, fac.identifier)" :value="fac.identifier" />
               </el-select>
               <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 130px" />
-              <el-button size="small" type="danger" plain @click="removeFactor(i)">{{ t('strategy.removeFactor') }}</el-button>
+              <IconBtn size="small" :icon="Delete" type="danger" :title="t('strategy.removeFactor')" @click="removeFactor(i)" />
             </div>
             <div v-if="factorSchema(f.name).length" class="factor-params">
               <div v-for="p in factorSchema(f.name)" :key="p.k" style="display: flex; align-items: center; gap: var(--sp-1)">
@@ -173,7 +173,7 @@
 
           <div class="ws-section-title" style="margin-top: var(--sp-4)">
             <span>{{ t('strategy.needsTitle') }}</span>
-            <el-button size="small" type="primary" plain @click="addNeedRow">{{ t('strategy.needsAdd') }}</el-button>
+            <IconBtn :icon="Plus" :title="t('strategy.needsAdd')" @click="addNeedRow" />
           </div>
           <div class="ws-hint">{{ t('strategy.needsHint') }}</div>
           <div v-for="(nr, i) in editForm.needsRows" :key="i" class="need-row">
@@ -181,13 +181,13 @@
               <el-option v-for="k in NEED_KINDS" :key="k" :label="k" :value="k" />
             </el-select>
             <el-input-number v-model="nr.window" :min="1" :step="1" :precision="0" style="width: 140px" />
-            <el-button size="small" type="danger" plain @click="editForm.needsRows.splice(i, 1)">{{ t('common.delete') }}</el-button>
+            <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="editForm.needsRows.splice(i, 1)" />
           </div>
           <div v-if="!editForm.needsRows.length" class="ws-empty">{{ t('strategy.needsEmpty') }}</div>
 
           <div class="ws-section-title" style="margin-top: var(--sp-4)">
             <span>{{ t('strategy.paramDef') }}</span>
-            <el-button size="small" type="primary" plain @click="addParamDef">{{ t('strategy.addParam') }}</el-button>
+            <IconBtn :icon="Plus" :title="t('strategy.addParam')" @click="addParamDef" />
           </div>
           <div v-for="(pd, i) in editForm.parameterDefs" :key="i" class="param-def-row">
             <div style="display: flex; gap: var(--sp-2); flex-wrap: wrap; align-items: center">
@@ -208,7 +208,7 @@
                 <el-input-number v-model="pd.max" :placeholder="t('strategy.phMax')" style="width: 110px" :controls="false" />
                 <el-input-number v-model="pd.step" :placeholder="t('strategy.phStep')" style="width: 100px" :controls="false" />
               </template>
-              <el-button size="small" type="danger" plain @click="editForm.parameterDefs.splice(i, 1)">{{ t('common.delete') }}</el-button>
+              <IconBtn size="small" :icon="Delete" type="danger" :title="t('common.delete')" @click="editForm.parameterDefs.splice(i, 1)" />
             </div>
             <el-input v-model="pd.description" :placeholder="t('strategy.phDesc')" style="margin-top: var(--sp-2)" />
           </div>
