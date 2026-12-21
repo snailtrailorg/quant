@@ -90,16 +90,16 @@ class TestSeriesNeeds:
         assert needs["bar_daily"] >= 26 and needs.get("static_list")
 
     def test_register_rejects_over_window(self):
-        with pytest.raises(ValueError, match="SERIES_NEEDS_MISMATCH"):
+        with pytest.raises(ValueError, match="FACTOR_WINDOW_INVALID"):
             register_custom_factor("__b200_bad",
-                "def compute(ctx):\n    return ctx.series(freq='bar_daily', n=100)[-1].get('close',0)\n",
-                needs={"bar_daily": 20})
+                "def compute(ctx):\n    return ctx.series(ctx.drive_freq, 100)[-1].get('close',0)\n",
+                window=20)
 
     def test_alias_rejected(self):
-        with pytest.raises(ValueError, match="SERIES_NEEDS_MISMATCH"):
+        with pytest.raises(ValueError, match="FACTOR_SOURCE_VIOLATION"):
             register_custom_factor("__b200_alias",
-                "def compute(ctx):\n    s = ctx.series\n    return s('bar_daily', 100)[-1].get('close',0)\n",
-                needs={"bar_daily": 20})
+                "def compute(ctx):\n    s = ctx.series\n    return s(ctx.drive_freq, 100)[-1].get('close',0)\n",
+                window=20)
 
     def test_positional_field_scope_rejected(self):
         with pytest.raises(ValueError, match="SERIES_NEEDS_MISMATCH"):

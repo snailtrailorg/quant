@@ -38,8 +38,11 @@ def _date_of(ts) -> date:
 class FactorCalcFacade:
     """与 FactorDataStore 同源的计算门面；同一 store 恒返回同一实例。"""
 
-    def __init__(self, store):
+    def __init__(self, store=None, *, bound_rows=None, bound_current=None, bound_window=None):
         self._store = store
+        self._bound_rows = list(bound_rows) if bound_rows is not None else None
+        self._bound_current = dict(bound_current or {})
+        self._bound_window = bound_window
         self._consumer = "unknown"
         self._current: dict = {}
         self._cache: dict = {}
@@ -69,7 +72,21 @@ class FactorCalcFacade:
             raise CalcUnavailable(f"lag 非法: {lag!r}（整数 1..{_MAX_ROWS - 1}）")
 
     def _series(self, field: str, scope: str, n: int) -> list[float]:
-        """严格早于 bar 日期的日线 + 当前 bar 合成行（self 专属）；underlying 无合成行。"""
+        """严格早于 bar 日期的日线 + 当前 bar 合成行（self 专属）；underlying 无合成行。
+
+        绑定模式（bound_rows 非空）：只读绑定源历史窗 + 当前事件；scope 必须 self。
+        """
+        if self._bound_rows is not None:
+            if scope != "self":
+                raise CalcUnavailable("FACTOR_SOURCE_VIOLATION: 绑定因子 ctx.calc 只允许 scope=self")
+            if self._bound_window is not None and n > self._bound_window:
+                raise CalcUnavailable(f"FACTOR_WINDOW_INVALID: calc 窗口 {n} > {self._bound_window}")
+            key = "open" if field == "open" else field
+            hist = [float(r.get(key) or 0) for r in self._bound_rows[-(n - 1):]] if n > 1 else []
+            vals = hist + [float(self._bound_current.get(field) or 0)]
+            if len(vals) < n:
+                raise CalcUnavailable(f"序列不足: {len(vals)} < {n}（bound/{field}）")
+            return vals
         rows = self._store._underlying if scope == "underlying" else self._store._own
         bar_ts = self._store.bar_ts
         if bar_ts is None:
@@ -94,6 +111,8 @@ class FactorCalcFacade:
         return vals
 
     def _norm_bar_ts(self):
+        if self._store is None:
+            return None
         try:
             return _to_datetime(self._store.bar_ts).isoformat()
         except (TypeError, ValueError):

@@ -1,11 +1,11 @@
-"""预置因子库 15 因子（文档 06-a）：存在性/类型/编译/数值/needs 端到端验证。"""
+"""预置因子库（单源 input/window）：存在性/类型/编译/数值 端到端验证。"""
 import math
 
 import pytest
 
 from src.data_platform.factor_data import FactorDataStore
 from src.strategy_framework.factor import (
-    DSLFactor, _make_factor_class, _series_needs, build_bar_ctx,
+    DSLFactor, _make_factor_class, build_bar_ctx,
     get_factor, list_factors, load_factors_from_db,
 )
 
@@ -19,7 +19,7 @@ EXPECTED = {
     "preset_zscore_ma_dev": "bar_factor",
     "preset_dynamic_rsi": "bar_factor",
     "preset_price_volume_corr": "bar_factor",
-    "preset_cross_daily_ma_dev": "bar_factor",
+    "preset_daily_ma_dev": "bar_factor",
     "preset_order_book_imbalance": "tick_factor",
     "preset_mean_obi": "tick_factor",
     "preset_obi_volatility": "tick_factor",
@@ -66,15 +66,23 @@ def test_preset_factor_shape(ident):
     assert entry["read_only"] is True
     assert entry["template_key"] == f"builtin.{ident}"
     assert isinstance(entry["name"], dict) and entry["name"].get("zh")
+    assert entry.get("input") in ("bar", "tick_orderbook", "tick_trade")
+    assert isinstance(entry.get("window"), int) and entry["window"] > 0
+    assert "needs" not in entry
     if ftype == "dsl":
+        assert entry["input"] == "bar"
         assert entry["params"] == {"expr": entry["code"]}
         DSLFactor(ident, entry["code"])
     else:
         _make_factor_class(ident, entry["code"], entry.get("params") or {})()
-    # series/calc 窗口须写进 needs
-    declared = entry.get("needs") or {}
-    for kind, window in _series_needs(entry["code"]).items():
-        assert declared.get(kind, 0) >= window, f"{ident} needs 缺 {kind}:{window}"
+    if ftype == "tick_factor":
+        expected_input = "tick_trade" if ident == "preset_tick_price_momentum" else "tick_orderbook"
+        assert entry["input"] == expected_input
+        assert entry["window"] == 100
+    if ident == "preset_ma_dev":
+        assert entry["window"] == 20
+    if ident == "preset_price_volume_corr":
+        assert entry["window"] == 20
 
 
 @pytest.mark.parametrize("ident", list(EXPECTED))

@@ -9,7 +9,7 @@ def test_list_factors_strips_cls_but_keeps_required_keys():
     load_factors_from_db()
     items = list_factors()
     assert items, "注册表不应为空"
-    required = {"identifier", "type", "name", "needs",
+    required = {"identifier", "type", "name", "input", "window",
                 "read_only", "params"}
     for item in items:
         assert "cls" not in item
@@ -27,7 +27,7 @@ def test_read_layer_normalizes_python_to_bar_factor(monkeypatch):
             if 'FROM factor_def' in sql:
                 return SimpleNamespace(fetchall=lambda: [
                     ('b213_py', '', 'def compute(ctx):\n    return 1.0',
-                     '{}', 'python', None, None, False, None, None)])
+                     '{}', 'python', 'bar', 1, None, False, None, None)])
             return SimpleNamespace(fetchone=lambda: None)
         def __enter__(self): return self
         def __exit__(self, *a): return False
@@ -58,7 +58,7 @@ def test_register_normalizes_explicit_python(monkeypatch):
         def __exit__(self, *a): return False
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     out = register_custom_factor('b213_clone', 'def compute(ctx):\n    return 1.0',
-                                 ftype='python')
+                                 ftype='python', input='bar', window=1)
     assert out['type'] == 'bar_factor' if 'type' in out else True
     assert fmod.get_factor('b213_clone')['type'] == 'bar_factor'
     fmod._FACTOR_REGISTRY.pop('b213_clone', None)

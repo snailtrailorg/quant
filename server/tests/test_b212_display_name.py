@@ -45,7 +45,7 @@ def test_register_writes_name_val(monkeypatch):
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     dn = {'zh': '均线偏离', 'en': 'MA Deviation'}
     register_custom_factor('b212_probe', 'def compute(ctx):\n    return 1.0',
-                           ftype='bar_factor', name_val=dn)
+                           ftype='bar_factor', input='bar', window=1, name_val=dn)
     assert 'name' in seen['sql'] and '::jsonb' in seen['sql']
     assert json.loads(seen['params'][-1]) == dn
     assert fmod.get_factor('b212_probe')['name'] == dn
@@ -75,7 +75,7 @@ def test_display_name_unset_preserves_existing(monkeypatch):
         def __exit__(self, *a): return False
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     register_custom_factor('b212_probe2', 'def compute(ctx):\n    return 1.0',
-                           ftype='bar_factor', name_val=_DN_UNSET)
+                           ftype='bar_factor', input='bar', window=1, name_val=_DN_UNSET)
     assert fmod.get_factor('b212_probe2')['name'] == existing_dn
     fmod._FACTOR_REGISTRY.pop('b212_probe2', None)
 
@@ -110,7 +110,7 @@ def test_clone_preset_falls_back_to_label_base(monkeypatch):
             if 'SELECT id, read_only' in sql: return SimpleNamespace(fetchone=lambda: None)
             if 'FROM factor_def WHERE identifier' in sql and 'SELECT description, code' in sql:
                 return SimpleNamespace(fetchone=lambda: (
-                    '', 'def compute(ctx):\n    return 1.0', '{}', 'bar_factor', '{}', None, None))
+                    '', 'def compute(ctx):\n    return 1.0', '{}', 'bar_factor', 'bar', 1, None, None))
             if 'INSERT INTO factor_def' in sql:
                 seen['dn'] = params[-1]
                 return SimpleNamespace(fetchone=lambda: (1,))
@@ -141,7 +141,7 @@ def test_load_injects_preset_label_base(monkeypatch):
             if 'FROM factor_def' in sql and 'name' in sql:
                 return SimpleNamespace(fetchall=lambda: [
                     ('preset_ma_dev', '', 'def compute(ctx):\n    return 1.0', '{}',
-                     'bar_factor', None, None, True, None, None)])
+                     'bar_factor', 'bar', 1, None, True, None, None)])
             return SimpleNamespace(fetchone=lambda: None)
         def __enter__(self): return self
         def __exit__(self, *a): return False

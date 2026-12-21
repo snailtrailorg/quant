@@ -33,7 +33,7 @@ def test_normalize_strategy_needs_rejects_invalid():
 
 def test_aggregate_needs_merges_strategy_and_factors():
     from src.strategy_framework import factor as F
-    F._FACTOR_REGISTRY["__test_need_factor"] = {"needs": {"bar_minute": 20}}
+    F._FACTOR_REGISTRY["__test_need_factor"] = {"input": "bar", "window": 20}
     try:
         st = SimpleNamespace(config=SimpleNamespace(
             factors=[{"name": "__test_need_factor", "weight": 1, "params": {}}],

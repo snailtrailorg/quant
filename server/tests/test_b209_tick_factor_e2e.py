@@ -19,20 +19,19 @@ def test_tick_factor_end_to_end():
     try:
         # 1) 创建（type=tick_factor 写 DB）
         out = register_custom_factor(NAME, CODE, ftype="tick_factor",
-                                     needs={"tick_orderbook": 10})
+                                     input="tick_orderbook", window=10)
         assert out["id"]
 
         # 2) 当前进程注册表标记与 DB 同源（修复点）
         entry = get_factor(NAME)
         assert entry["type"] == "tick_factor"
-        assert entry["needs"].get("tick_orderbook") == 10
+        assert (entry["input"], entry["window"]) == ("tick_orderbook", 10)
 
         # 3) DB 行核对
         with get_conn() as conn:
             row = conn.execute(
-                "SELECT type, needs FROM factor_def WHERE identifier=%s", (NAME,)).fetchone()
-        assert row[0] == "tick_factor"
-        assert "tick_orderbook" in (row[1] or "")
+                'SELECT type, input, "window" FROM factor_def WHERE identifier=%s', (NAME,)).fetchone()
+        assert row == ("tick_factor", "tick_orderbook", 10)
 
         # 4) 模拟重启：清注册表后从 DB 重载，类型不漂移
         fmod._FACTOR_REGISTRY.pop(NAME, None)
@@ -50,7 +49,7 @@ def test_tick_factor_end_to_end():
 
         # 6) 缺 type 更新走存量读取，类型不漂移（API update 传 ftype=None 的同源逻辑）
         register_custom_factor(NAME, CODE, ftype=None,
-                               needs={"tick_orderbook": 10})
+                               input="tick_orderbook", window=10)
         assert get_factor(NAME)["type"] == "tick_factor"
     finally:
         with get_conn() as conn:

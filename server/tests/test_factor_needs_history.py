@@ -12,32 +12,38 @@ def _load_templates():
 
 
 class TestNeedsHistory:
-    def test_preset_factors_have_needs(self):
-        """预置因子都带 needs 字典（数据依赖唯一真源）。"""
+    def test_preset_factors_have_input_window(self):
+        """预置因子都带 input/window（严格单源，不再有 needs 字典）。"""
         for f in list_factors():
-            assert "needs" in f, f"{f['identifier']} 缺 needs 字段"
+            assert f.get("input") in ("bar", "tick_orderbook", "tick_trade"), f["identifier"]
+            assert isinstance(f.get("window"), int) and f["window"] > 0, f["identifier"]
+            assert "needs" not in f, f["identifier"]
 
-    def test_preset_factors_correct_bar_minute(self):
-        """预置因子 needs.bar_minute 值正确。"""
+    def test_preset_factors_correct_window(self):
+        """预置因子 input/window 值正确。"""
         from src.strategy_framework.factor import load_factors_from_db
         load_factors_from_db()
         expected = {
-            "preset_ma_dev": 20,
-            "preset_rsi": 14,
-            "preset_volume_ratio": 20,
-            "preset_double_low": 0,
-            "dsl": 0,
+            "preset_ma_dev": ("bar", 20),
+            "preset_rsi": ("bar", 14),
+            "preset_volume_ratio": ("bar", 20),
+            "preset_zscore_ma_dev": ("bar", 20),
+            "preset_price_volume_corr": ("bar", 20),
+            "preset_daily_ma_dev": ("bar", 20),
+            "preset_order_book_imbalance": ("tick_orderbook", 100),
+            "preset_tick_price_momentum": ("tick_trade", 100),
         }
-        for name, n in expected.items():
+        for name, (inp, win) in expected.items():
             entry = get_factor(name)
             assert entry is not None, f"因子 {name} 未注册"
-            assert (entry.get("needs") or {}).get("bar_minute", 0) == n, \
-                f"{name}: expected bar_minute={n}, got {entry.get('needs')}"
+            assert (entry.get("input"), entry.get("window")) == (inp, win), name
+        assert get_factor("preset_double_low") is None
+        assert get_factor("dsl").get("input") == "bar"
 
-    def test_dynamic_factors_have_positive_bar_minute(self):
-        """动态因子 needs.bar_minute > 0（模板必须在册，防空跑）。"""
+    def test_dynamic_factors_have_positive_window(self):
+        """动态因子 window > 0（模板必须在册，防空跑）。"""
         dynamic = {
-            f["identifier"]: (f.get("needs") or {}).get("bar_minute", 0)
+            f["identifier"]: f.get("window", 0)
             for f in list_factors() if f["identifier"] in ("preset_ma_dev", "preset_rsi", "preset_volume_ratio")
         }
         assert {"preset_ma_dev", "preset_rsi", "preset_volume_ratio"} <= set(dynamic)

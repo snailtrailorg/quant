@@ -73,7 +73,7 @@ def test_preset_rows_shape():
             # 预置 params 只放固定键，不放运行参数值与写法模式（参数值由 parameter_defs 默认值驱动）
             assert set(p) <= {"python_code", "parameter_defs", "needs"}, (sid, set(p))
             assert _decode(factors, []) == []
-            called = [nm for nm in ("preset_zscore_ma_dev", "preset_double_low")
+            called = [nm for nm in ("preset_zscore_ma_dev",)
                       if f"ctx.get_factor(\"{nm}\")" in code]
             assert (fnames or "") == ", ".join(called), (sid, fnames)
         else:
@@ -82,7 +82,8 @@ def test_preset_rows_shape():
             for fc in fl:
                 ent = get_factor(fc["name"])
                 assert ent is not None and ent.get("read_only") is True, (sid, fc)
-                validate_supplied_needs(ent.get("needs") or {})
+                assert ent.get("input") in ("bar", "tick_orderbook", "tick_trade")
+                assert isinstance(ent.get("window"), int) and ent["window"] > 0
             expected = ", ".join(fc["name"] for fc in fl)
             assert fnames == expected, (sid, fnames, expected)
     by_id = {r[0]: r for r in rows}
@@ -204,12 +205,12 @@ def test_python_series_needs_validation():
     assert ei.value.status_code == 400 and ei.value.code == "STRATEGY_NEEDS_MISMATCH"
     _validate_python_strategy(code, {"needs": {"bar_daily": 20}})
 
-    fcode = "def on_bar(ctx):\n    v = ctx.get_factor('preset_double_low')\n    return ctx.hold()\n"
+    fcode = "def on_bar(ctx):\n    v = ctx.get_factor('preset_zscore_ma_dev')\n    return ctx.hold()\n"
     with pytest.raises(ApiError) as eif:
         _validate_python_strategy(fcode, {"needs": {}})
     assert eif.value.status_code == 400 and eif.value.code == "STRATEGY_NEEDS_MISMATCH"
     assert "FACTOR_NEEDS_MISMATCH" in str(eif.value.detail)
-    _validate_python_strategy(fcode, {"needs": {"bar_daily": 20, "static_list": 1}})
+    _validate_python_strategy(fcode, {"needs": {"bar_minute": 20}})
 
 
 def test_python_factor_ids_auto_generated_on_save():
@@ -217,11 +218,11 @@ def test_python_factor_ids_auto_generated_on_save():
     from src.web_api.routes import strategy as S
     from src.web_api.routes.strategy import _build_factor_ids, _extract_python_factor_ids
     code = ("def on_bar(ctx):\n"
-            "    a = ctx.get_factor('preset_double_low')\n"
+            "    a = ctx.get_factor('preset_zscore_ma_dev')\n"
             "    b = ctx.get_factor('preset_ma_dev', n=20)\n"
             "    return ctx.hold()\n")
-    assert _extract_python_factor_ids(code) == ["preset_double_low", "preset_ma_dev"]
-    assert _build_factor_ids([], code) == "preset_double_low, preset_ma_dev"
+    assert _extract_python_factor_ids(code) == ["preset_zscore_ma_dev", "preset_ma_dev"]
+    assert _build_factor_ids([], code) == "preset_zscore_ma_dev, preset_ma_dev"
 
     tid = "test_py_factor_names_tmp"
     with get_conn() as conn:
@@ -232,13 +233,13 @@ def test_python_factor_ids_auto_generated_on_save():
             id=tid, name="py factor names", type="python", symbol="",
             adapter="xtp", factors=[], aggregator={},
             params={"python_code": code,
-                    "needs": {"bar_daily": 20, "static_list": 1, "bar_minute": 20}},
+                    "needs": {"bar_minute": 20}},
         )
         with patch.object(S, "audit_log"):
             S.create_strategy(req, {"username": "test"})
         with get_conn() as conn:
             raw = conn.execute("SELECT factor_ids FROM strategy_config WHERE id=%s", (tid,)).fetchone()[0]
-        assert raw == "preset_double_low, preset_ma_dev"
+        assert raw == "preset_zscore_ma_dev, preset_ma_dev"
     finally:
         with get_conn() as conn:
             conn.execute("DELETE FROM strategy_config WHERE id=%s", (tid,))
@@ -289,6 +290,15 @@ def test_python_presets_execute_smoke():
         for sid in cases:
             sym = "113000.XSHG" if sid == "preset_py_cb_double_low" else "600000.XSHG"
             st = Strategy.from_config(_cfg_from_preset(sid, sym), MagicMock())
+            if sid == "preset_py_cb_double_low":
+                from src.data_platform.factor_data import FactorDataStore
+                from datetime import datetime
+                st._factor_data = FactorDataStore(
+                    symbol=sym,
+                    static_rows=[{"vt_symbol": sym, "terms": {"conv_price": 100.0, "stk_code": "600000"}}],
+                    underlying_daily=[{"ts": datetime(2025, 12, 31), "close": 12.0}],
+                    bar_ts=datetime(2026, 1, 2),
+                )
             if sid == "preset_py_mtf_resonance":
                 for f in ("bar_5min", "bar_15min"):
                     for i in range(25):

@@ -141,32 +141,32 @@ class TestGuards:
 
 class TestNeedsBinding:
     def test_write_side_rejects_bigger_window(self):
-        with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
+        with pytest.raises(ValueError, match="FACTOR_WINDOW_INVALID"):
             register_custom_factor(
                 "__b199_bad",
                 "def compute(ctx):\n    return ctx.calc.zscore('close', 100)\n",
-                needs={"bar_minute": 20})
+                window=20)
 
     def test_write_side_rejects_dynamic_window(self):
-        with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
+        with pytest.raises(ValueError, match="FACTOR_WINDOW_INVALID"):
             register_custom_factor(
                 "__b199_dyn",
                 "def compute(ctx, n=20):\n    return ctx.calc.zscore('close', n)\n",
-                needs={"bar_daily": 50})
+                window=50)
 
     def test_write_side_rejects_underlying_without_static(self):
-        with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
+        with pytest.raises(ValueError, match="FACTOR_SOURCE_VIOLATION"):
             register_custom_factor(
                 "__b199_und",
                 "def compute(ctx):\n    return ctx.calc.zscore('close', 20, scope='underlying')\n",
-                needs={"bar_daily": 20})
+                window=20)
 
     def test_load_side_skips_bad_row(self):
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
-            ("zbad", "trend", "d", "def compute(ctx):\n return ctx.calc.zscore('close',100)",
-             "{}", 0, "python", {"bar_minute": 20}, None, False, None)]
+            ("zbad", "d", "def compute(ctx):\n return ctx.calc.zscore('close',100)",
+             "{}", "bar_factor", "bar", 20, None, False, None, None)]
         with patch("src.data_platform.db.get_conn", return_value=conn):
             assert load_factors_from_db() == []
 
@@ -175,8 +175,8 @@ class TestNeedsBinding:
             "def compute(ctx):\n    c = ctx.calc\n    return c.zscore('close', 100)\n",
             "def compute(ctx):\n    f = ctx.calc.zscore\n    return f('close', 100)\n",
         ):
-            with pytest.raises(ValueError, match="CALC_NEEDS_MISMATCH"):
-                register_custom_factor("__b199_alias", code, needs={"bar_daily": 20})
+            with pytest.raises(ValueError, match="FACTOR_SOURCE_VIOLATION"):
+                register_custom_factor("__b199_alias", code, window=20)
 
     def test_non_degraded_calc_unavailable_never_fills_zero(self):
         dummy = Strategy.__new__(Strategy)

@@ -81,36 +81,38 @@ class TestValidateNeeds:
 # 2：糖映射双侧（装饰器 / DB load）
 # ---------------------------------------------------------------------------
 class TestSugarMapping:
-    def test_decorator_needs_explicit(self):
-        """装饰器显式 needs 直接生效。"""
-        @register_factor("_t118_needs", needs={"bar_minute": 20})
+    def test_decorator_input_window(self):
+        """装饰器 input/window 显式生效。"""
+        @register_factor("_t118_needs", input="bar", window=20)
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            assert get_factor("_t118_needs")["needs"] == {"bar_minute": 20}
+            e = get_factor("_t118_needs")
+            assert (e["input"], e["window"]) == ("bar", 20)
+            assert "needs" not in e
         finally:
             factor_mod._FACTOR_REGISTRY.pop("_t118_needs", None)
 
-    def test_decorator_needs_multi(self):
-        """显式 needs 多维键并存。"""
-        @register_factor("_t118_both", needs={"bar_minute": 250, "bar_daily": 30})
+    def test_decorator_tick_source(self):
+        @register_factor("_t118_both", input="tick_orderbook", window=250)
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            assert get_factor("_t118_both")["needs"] == {"bar_minute": 250, "bar_daily": 30}
+            e = get_factor("_t118_both")
+            assert (e["input"], e["window"]) == ("tick_orderbook", 250)
         finally:
             factor_mod._FACTOR_REGISTRY.pop("_t118_both", None)
 
-    def test_decorator_no_needs(self):
-        """不传 needs ⇒ 空 dict。"""
+    def test_decorator_defaults(self):
         @register_factor("_t118_static")
         class _F(factor_mod.Factor):
             def compute(self, ctx):
                 return 0.0
         try:
-            assert get_factor("_t118_static")["needs"] == {}
+            e = get_factor("_t118_static")
+            assert e["input"] == "bar" and e["window"] == 0
         finally:
             factor_mod._FACTOR_REGISTRY.pop("_t118_static", None)
 
@@ -151,29 +153,27 @@ class TestAggregateNeeds:
         # ma_dev/rsi 的 bar_minute 窗口（预置注册表）
         agg = aggregate_needs(s)
         assert agg["bar_minute"] == max(
-            get_factor("preset_ma_dev")["needs"].get("bar_minute", 0),
-            get_factor("preset_rsi")["needs"].get("bar_minute", 0))
+            get_factor("preset_ma_dev")["window"], get_factor("preset_rsi")["window"])
 
     def test_registered_custom_factor_aggregated(self):
         factor_mod._FACTOR_REGISTRY["__t118_agg"] = {
-            "cls": None, "identifier": "__t118_agg", "domain": "t", "params": {},
+            "cls": None, "identifier": "__t118_agg", "params": {},
             "description": "", "is_custom": True,
-            "needs": {"bar_daily": 30},
+            "input": "tick_orderbook", "window": 30,
         }
         try:
             s = self._strategy([{"name": "preset_ma_dev", "weight": 1},
                                 {"name": "__t118_agg", "weight": 1}])
             agg = aggregate_needs(s)
-            assert agg.get("bar_daily") == 30
-            assert "bar_minute" in agg
+            assert agg.get("tick_orderbook") == 30
+            assert agg.get("bar_minute") == 20
         finally:
             factor_mod._FACTOR_REGISTRY.pop("__t118_agg", None)
 
-    def test_inline_dsl_factor_window(self):
-        """内联 dsl: 因子（不进注册表）⇒ 表达式静态校验并入聚合。"""
+    def test_inline_dsl_factor_window_ignored(self):
+        """内联 dsl: 非 FactorDef 单源契约 → aggregate_needs 不推导窗口（新契约由槽 source/window 管）。"""
         s = self._strategy([{"name": "dsl:mean(close,37)", "weight": 1, "expr": "mean(close,37)"}])
-        agg = aggregate_needs(s)
-        assert agg.get("bar_minute") == 37
+        assert aggregate_needs(s) == {}
 
     def test_empty_strategy(self):
         assert aggregate_needs(self._strategy([])) == {}
@@ -418,41 +418,41 @@ class TestPersistenceRoundtrip:
             conn.commit()
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
 
-    def test_roundtrip_multikind_needs(self):
-        """needs dict 经 DB 往返不丢（防 117 式静默降级单频）。"""
+    def test_roundtrip_input_window(self):
+        """input/window 经 DB 往返不丢。"""
         result = factor_mod.register_custom_factor(
             name=self.NAME,
-            code="def compute(ctx, n=20):\n    return ctx.close\n",
-            needs={"bar_minute": 250, "bar_daily": 30})
-        assert result["needs"] == {"bar_minute": 250, "bar_daily": 30}
-        # 丢注册表模拟重启 → DB load 回来
+            code="def compute(ctx):\n    return ctx.close\n",
+            input="bar", window=250)
+        assert (result["input"], result["window"]) == ("bar", 250)
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
         loaded = factor_mod.load_factors_from_db()
         assert self.NAME in loaded
         entry = get_factor(self.NAME)
-        assert entry["needs"] == {"bar_minute": 250, "bar_daily": 30}   # 反证钉：降级丢 bar_daily ⇒ 红
+        assert (entry["input"], entry["window"]) == ("bar", 250)
 
-    def test_roundtrip_null_column_uses_sugar(self):
-        """NULL 列（存量行/空声明）≡ 旧 int 糖——直接 UPDATE 置 NULL 模拟存量行。"""
+    def test_roundtrip_tick_source(self):
         from src.data_platform.db import get_conn
         factor_mod.register_custom_factor(
             name=self.NAME,
-            code="def compute(ctx, n=20):\n    return ctx.close\n")
-        with get_conn() as conn:
-            conn.execute("UPDATE factor_def SET needs=NULL WHERE identifier=%s", (self.NAME,))
-            conn.commit()
+            code="def compute(ctx):\n    return ctx.tick_stat('tick_orderbook', 10, 'obi')\n",
+            ftype="tick_factor", input="tick_orderbook", window=10)
         factor_mod._FACTOR_REGISTRY.pop(self.NAME, None)
         factor_mod.load_factors_from_db()
         entry = get_factor(self.NAME)
-        assert entry["needs"] == {}
+        assert (entry["input"], entry["window"]) == ("tick_orderbook", 10)
+        with get_conn() as conn:
+            row = conn.execute(
+                'SELECT input, "window" FROM factor_def WHERE identifier=%s',
+                (self.NAME,)).fetchone()
+        assert row == ("tick_orderbook", 10)
 
-    def test_upsert_bad_needs_rejected_before_db(self):
-        """写侧拦截先于落库——非法键 400 语义，DB 无行。"""
+    def test_upsert_bad_contract_rejected_before_db(self):
+        """写侧拦截先于落库——非法窗口语义，DB 无行。"""
         from src.data_platform.db import get_conn
-        with pytest.raises(NeedsError):
+        with pytest.raises(ValueError, match="FACTOR_WINDOW_INVALID"):
             factor_mod.register_custom_factor(
-                name=self.NAME, code=_TEST_PY_CODE,
-                needs={"bar_1d": 5})
+                name=self.NAME, code=_TEST_PY_CODE, window=0)
         with get_conn() as conn:
             n = conn.execute("SELECT COUNT(*) FROM factor_def WHERE identifier=%s", (self.NAME,)).fetchone()[0]
         assert n == 0

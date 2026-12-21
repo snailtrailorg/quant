@@ -33,7 +33,7 @@ def test_custom_factor_insert_has_no_domain_column(monkeypatch):
     monkeypatch.setattr(db, 'get_conn', lambda: _Conn())
     dn = {'zh': '测试'}
     register_custom_factor('b214_probe', 'def compute(ctx):\n    return 1.0',
-                           ftype='bar_factor', name_val=dn)
+                           ftype='bar_factor', input='bar', window=1, name_val=dn)
     sql = seen['sql']
     assert 'identifier' in sql and 'domain' not in sql and 'name' in sql
     assert seen['params'][0] == 'b214_probe'
@@ -59,7 +59,7 @@ def test_real_db_factor_roundtrip_without_domain():
     dn = {'zh': '往返测试'}
     try:
         register_custom_factor(name, 'def compute(ctx):\n    return 1.0',
-                               ftype='bar_factor', name_val=dn)
+                               ftype='bar_factor', input='bar', window=1, name_val=dn)
         with get_conn() as conn:
             row = conn.execute(
                 "SELECT identifier, name FROM factor_def WHERE identifier=%s", (name,)

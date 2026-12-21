@@ -52,7 +52,7 @@ def _validate_factor_id(name: str) -> None:
 
 def _validate_needs_supported(factors: list) -> None:
     """写侧 needs 供给校验（2026-12-01）：不支持的声明在保存时 400，别等启动才 EX_CONFIG。"""
-    from src.strategy_framework.factor import get_factor, merge_needs, validate_supplied_needs
+    from src.strategy_framework.factor import FACTOR_INPUTS, get_factor
     for fc in factors or []:
         name = (fc or {}).get("name", "")
         if not name or name.startswith("dsl:"):
@@ -60,11 +60,10 @@ def _validate_needs_supported(factors: list) -> None:
         entry = get_factor(name)
         if not entry:
             continue   # 未知因子由启动期/其它校验兜底
-        needs = entry.get("needs") or merge_needs(None)
-        try:
-            validate_supplied_needs(needs)
-        except ValueError as e:
-            raise ApiError(400, "NEEDS_UNSUPPORTED", str(e))
+        inp = entry.get("input")
+        win = entry.get("window")
+        if inp not in FACTOR_INPUTS or not isinstance(win, int) or win <= 0:
+            raise ApiError(400, "NEEDS_UNSUPPORTED", f"因子 {name} 缺少合法 input/window")
 
 
 # --- 策略管理（DB 驱动） ---
@@ -152,9 +151,13 @@ def _validate_python_strategy(code: str, clean_params: dict) -> None:
             ent = get_factor(fn)
             if ent is None:
                 raise ValueError(f"FACTOR_NEEDS_MISMATCH: 未知因子 {fn}")
-            validate_supplied_needs(ent.get("needs") or {})
-            for k, v in (ent.get("needs") or {}).items():
-                req[k] = max(req.get(k, 0), int(v))
+            inp = ent.get("input")
+            win = int(ent.get("window") or 0)
+            if inp in ("tick_orderbook", "tick_trade"):
+                req[inp] = max(req.get(inp, 0), win)
+            elif inp == "bar":
+                req["bar_minute"] = max(req.get("bar_minute", 0), win)
+            validate_supplied_needs(req)
         for k, v in req.items():
             if int(_needs.get(k, 0)) < v:
                 raise ValueError(f"FACTOR_NEEDS_MISMATCH: ctx.get_factor 需 needs.{k}={v}，实际 {_needs.get(k, 0)}")
@@ -449,6 +452,9 @@ def create_factor_api(req: dict = Body(...),
         raise ApiError(403, "FACTOR_READONLY", "预置因子名称已占用，请换一个因子名称")
     if _ro is not None:
         raise ApiError(409, "FACTOR_NAME_EXISTS", f"因子 {new_name} 已存在")
+    if "needs" in req:
+        raise ApiError(400, "FACTOR_NEEDS_DEPRECATED",
+                       "needs 已退役：因子改为 input（bar/tick_orderbook/tick_trade）+ window")
     try:
         result = register_custom_factor(
             name=req.get("identifier") or new_name,
@@ -456,8 +462,9 @@ def create_factor_api(req: dict = Body(...),
             description=req.get("description", ""),
             params=req.get("params", {}),
             ftype=req.get("type", "bar_factor"),
+            input=req.get("input"),
+            window=req.get("window"),
             name_val=req.get("name", _DN_UNSET),
-            needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
             upsert=False,
         )
         audit_log(payload["username"], "create_factor", new_name)
@@ -476,71 +483,64 @@ def preview_factor_api(body: dict = Body(...),
     """
     import math
 
-    from src.strategy_framework.factor import DSLFactor, _make_factor_class, validate_dsl_expr, _series_needs
+    from src.strategy_framework.factor import DSLFactor, _make_factor_class, resolve_factor_contract
     code = body.get("code", "")
     symbol = body.get("symbol", "600000.XSHG")
     freq = body.get("freq", "1D")
     n = max(10, min(int(body.get("bars", 60)), 500))
     params = body.get("params") or {}
     ftype = body.get("type", "bar_factor")
-    if ftype not in ("bar_factor", "dsl", "tick_factor"):   # 批213：三分法，python 已退役
+    if ftype not in ("bar_factor", "dsl", "tick_factor"):
         raise ApiError(400, "FACTOR_PREVIEW_TYPE", "type 仅支持 bar_factor/dsl/tick_factor")
-    if freq not in ("1D", "1min", "5min"):
-        raise ApiError(400, "FACTOR_PREVIEW_FREQ", "freq 仅支持 1D/1min/5min")
-    # 批200：试算 freq 映射（5min 无供给 token，显式拒）
-    if freq == "5min":
-        raise ApiError(400, "SERIES_FREQ_UNSUPPORTED", "试算 freq=5min 无供给 token（仅 1D/1min）")
-    preview_drive_freq = "bar_daily" if freq == "1D" else "bar_minute"
+    _freq_map = {"1D": "bar_daily", "bar_daily": "bar_daily",
+                 "1min": "bar_1min", "bar_1min": "bar_1min",
+                 "bar_minute": "bar_1min", "bar_5min": "bar_5min",
+                 "bar_15min": "bar_15min", "bar_1h": "bar_1h", "bar_4h": "bar_4h"}
+    if freq not in _freq_map:
+        raise ApiError(400, "FACTOR_PREVIEW_FREQ", "freq 仅支持 bar source（bar_1min/.../bar_daily；兼容 1D/1min）")
+    preview_source = _freq_map[freq]
+    preview_drive_freq = preview_source
     max_n = 0
     try:
         if ftype == "dsl":
-            # 盲审 A/B-P1：短窗静默前缀均值=错值红线——窗口超预览上限/数据不足一律
-            # 显式 error，不截断不凑合（截断=错值换个门回来）
-            max_n = validate_dsl_expr(code)
+            _, max_n = resolve_factor_contract("dsl", code, "bar")
             if max_n > 500:
                 return {"error": f"窗口 {max_n} 超预览上限 500 根——改小窗口或用回测链验证"}
             n = max(n, max_n)
             factor = DSLFactor("preview", code)
         else:
-            _sn = _series_needs(code)             # 批200：系列 needs 绑定
-            _need_n = max(_sn.values(), default=0)
-            max_n = max(max_n, _need_n)           # 数据守卫统一看 max_n
-            n = max(n, _need_n)
-            if _need_n > 500:
-                return {"error": f"series 窗口 {_need_n} 超预览上限 500 根——改小窗口或用回测链验证"}
+            final_input, max_n = resolve_factor_contract(
+                ftype, code, body.get("input"), body.get("window"))
+            if max_n > 500:
+                return {"error": f"窗口 {max_n} 超预览上限 500 根——改小窗口或用回测链验证"}
+            if final_input != "bar":
+                return {"error": f"tick_factor 试算需 tick 事件供给（input={final_input}），当前仅 bar source 试算"}
+            n = max(n, max_n + 1)
             factor_cls = _make_factor_class("preview", code, params)
             factor = factor_cls()
     except Exception as e:
         return {"error": f"因子编译失败: {str(e)[:200]}"}
     from datetime import datetime as _dt
     from datetime import timedelta as _td
-    end, start = _dt.now(), _dt.now() - _td(days=365 if freq == "1D" else 14)
-    # 批 59 M4：因子试算读 bar 走 DataBus（local_pg + fetch-on-miss）
+    end, start = _dt.now(), _dt.now() - _td(days=365 if preview_source == "bar_daily" else 14)
     from src.data_platform.databus import DataBus
     from src.quant_common.contract import BAR_COLUMNS, DataRequest
-    req = DataRequest(kind="bar_daily" if freq == "1D" else "bar_minute", symbols=(symbol,),
-                      temporality="historical", freq=freq, range_=(start, end))
+    req_kind = "bar_daily" if preview_source == "bar_daily" else "bar_minute"
+    req_freq = "1D" if preview_source == "bar_daily" else "1min"
+    req = DataRequest(kind=req_kind, symbols=(symbol,),
+                      temporality="historical", freq=req_freq, range_=(start, end))
     frame, _wm = DataBus().get_bars(req)
     if not frame.rows:
         return {"error": f"无数据: {symbol} {freq}"}
     if n and len(frame.rows) < n:
         return {"error": f"数据不足以拉满窗口 {n}（现 {len(frame.rows)} 根 {freq}）——窗口改小或用回测链"}
-    # 批200：freq=1D 且因子用跨频 series("bar_daily",n) 时，把日线 frame 注入 store._own，
-    # 使 cross 槽可取；freq=1min 的 bar_daily 跨频仍不支持（无日线供给），显式报错。
     bars = [dict(zip(BAR_COLUMNS, r)) for r in frame.rows[-n:]]
-    need_cross_daily = ftype in ("python", "bar_factor") and "bar_daily" in _series_needs(code)
-    if need_cross_daily and preview_drive_freq != "bar_daily":
-        return {"error": "该因子声明了跨频 series(bar_daily)——"
-                "试算须选 freq=1D（日线驱动）；分钟驱动无日线跨频供给"}
-    cross_store = None
-    if need_cross_daily:
-        from src.data_platform.factor_data import FactorDataStore
-        cross_store = FactorDataStore(own_daily=bars, bar_ts=bars[-1].get("ts"))
     values, errors = [], 0
     for i, bar in enumerate(bars):
         hist = bars[:i]
         from src.strategy_framework.factor import build_bar_ctx
-        ctx = build_bar_ctx(bar, hist, drive_freq=preview_drive_freq, data=cross_store)
+        ctx = build_bar_ctx(bar, hist, drive_freq=preview_drive_freq, data=None,
+                            bound_input=preview_source, bound_window=max_n)
         try:
             v = factor.compute(ctx)
             if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -573,24 +573,26 @@ def preview_factor_api(body: dict = Body(...),
 def validate_factor_code_api(code: dict = Body(...),
                               payload: dict = Depends(require_perm("strategy_control"))):
     """校验因子代码：Python bar/tick 走 AST+编译；DSL 走表达式白名单静态校验。"""
-    from src.strategy_framework.factor import _check_ast_blacklist, _make_factor_class, validate_dsl_expr
+    from src.strategy_framework.factor import (
+        _check_ast_blacklist, _make_factor_class, resolve_factor_contract, validate_dsl_expr)
     code_str = code.get("code", "")
     name = code.get("name") or code.get("identifier") or "test"
     ftype = code.get("type") or "bar_factor"
+    if ftype not in ("bar_factor", "dsl", "tick_factor"):
+        return {"valid": False, "error": f"FACTOR_SOURCE_INVALID: 未知因子类型 {ftype!r}"}
     if ftype == "dsl":
         try:
             max_n = validate_dsl_expr(code_str)
             return {"valid": True, "window": max_n}
         except Exception as e:
             return {"valid": False, "error": str(e)}
-    # AST 校验
     forbidden = _check_ast_blacklist(code_str)
     if forbidden:
         return {"valid": False, "error": forbidden}
-    # 编译校验
     try:
+        _inp, win = resolve_factor_contract(ftype, code_str, code.get("input"), code.get("window"))
         _make_factor_class(name, code_str, {})
-        return {"valid": True}
+        return {"valid": True, "input": _inp, "window": win}
     except ValueError as e:
         return {"valid": False, "error": str(e)}
 
@@ -602,14 +604,18 @@ def update_factor_api(name: str, req: dict = Body(...),
     if factor_read_only(name):
         raise ApiError(403, "FACTOR_READONLY", "预置因子不可覆盖，请修改因子名称后另存为新因子")
     try:
+        if "needs" in req:
+            raise ApiError(400, "FACTOR_NEEDS_DEPRECATED",
+                           "needs 已退役：因子改为 input（bar/tick_orderbook/tick_trade）+ window")
         result = register_custom_factor(
             name=name,
             code=req.get("code", ""),
             description=req.get("description", ""),
             params=req.get("params", {}),
-            ftype=req.get("type"),   # 批209：缺 type 时走存量读取，保住 tick_factor 类型
-            name_val=req.get("name", _DN_UNSET),   # 批212：缺键哨兵=保留存量
-            needs=req.get("needs") or None,   # 批 118：多维声明（键∈DATA_KINDS，validate_needs 拦非法）
+            ftype=req.get("type"),
+            input=req.get("input"),
+            window=req.get("window"),
+            name_val=req.get("name", _DN_UNSET),
         )
         audit_log(payload["username"], "update_factor", name)
         return result
@@ -637,12 +643,11 @@ def clone_factor_api(name: str, body: dict = Body(...),
         result = register_custom_factor(
             name=new_name, description=src[0], code=src[1],
             params=_json.loads(src[2]) if isinstance(src[2], str) else (src[2] or {}),
-            ftype=src[3],
-            needs=_json.loads(src[4]) if isinstance(src[4], str) else (src[4] or None),
-            name_val=(src[6] if isinstance(src[6], dict) else (
-                _json.loads(src[6]) if isinstance(src[6], str) and src[6] else None))
+            ftype=src[3], input=src[4], window=src[5],
+            name_val=(src[7] if isinstance(src[7], dict) else (
+                _json.loads(src[7]) if isinstance(src[7], str) and src[7] else None))
                 or FACTOR_LABEL_BASE.get(name, {}),   # 预装因子 DB 列为 NULL，clone 带回底座
-            derived_from=src[5] or name, owner_user_id=payload["username"], upsert=False)
+            derived_from=src[6] or name, owner_user_id=payload["username"], upsert=False)
     except ValueError as e:
         raise HTTPException(400, str(e))
     audit_log(payload["username"], "clone_factor", f"{name}->{new_name}")

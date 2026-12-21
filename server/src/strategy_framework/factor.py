@@ -14,6 +14,10 @@ import re
 from dataclasses import field
 from typing import Literal
 
+from src.quant_common.event_sources import (
+    STRATEGY_BAR_SOURCES, TICK_SOURCES, normalize_source as _normalize_event_source,
+)
+
 # ——— AST 安全校验（#15 Python 代码框 + 自定义因子） ———
 
 _FORBIDDEN_BUILTINS = frozenset({
@@ -130,7 +134,7 @@ def validate_needs(needs: dict | None) -> dict[str, int]:
 # 当前引擎侧真正有供给管道的数据类型（runner main._warmup_* / static 注入）。
 # 批212：预装因子可读显示名（代码单源，read_only 无 DB 写入路径；加语言只加一行）
 FACTOR_LABEL_BASE = {
-    "preset_double_low":   {"zh": "可转债双低", "en": "Convertible Double-Low", "zh-tw": "可轉債雙低"},
+    "preset_daily_ma_dev": {"zh": "日线均线偏离", "en": "Daily MA Deviation", "zh-tw": "日線均線偏離"},
     "preset_ma_dev":       {"zh": "均线偏离",   "en": "MA Deviation",           "zh-tw": "均線偏離"},
     "preset_rsi":          {"zh": "RSI强弱",    "en": "RSI Strength",           "zh-tw": "RSI強弱"},
     "preset_volume_ratio": {"zh": "量比",       "en": "Volume Ratio",           "zh-tw": "量比"},
@@ -143,8 +147,8 @@ _DN_UNSET = object()   # 批212：name_val 未传哨兵——与显式 None(清�
 # 没有消费者——写侧拒收，避免「声明了却静默不供给」到启动才炸。
 SUPPLIED_NEEDS: frozenset[str] = frozenset({
     "bar_minute", "bar_daily", "bar_1min", "bar_5min", "bar_15min",
-    "bar_30min", "bar_1h", "bar_4h", "static_list",
-    "tick_trade", "tick_orderbook",   # 批203 tick_factor 输入
+    "bar_1h", "bar_4h", "static_list",
+    "tick_trade", "tick_orderbook",   # 批203 tick_factor 输入；bar_30min 非策略源
 })
 
 
@@ -173,8 +177,154 @@ def normalize_strategy_needs(raw) -> dict[str, int]:
     return needs
 
 
+FACTOR_INPUTS: frozenset[str] = frozenset({"bar", "tick_orderbook", "tick_trade"})
+
+
+def _literal_pos_int(node) -> int | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
+        return node.value if node.value > 0 else None
+    return None
+
+
+def _validate_factor_code_source(ftype: str, code: str, input: str) -> int:
+    """AST 校验因子代码只引用绑定源，返回最大引用窗口（无引用返回 0）。"""
+    if not code:
+        return 0
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as e:
+        raise ValueError(f"因子代码语法错误: {e}")
+    max_n = 0
+    n_calc = n_series = n_tick_series = n_tick_stat = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id == "ctx" and node.attr == "data":
+            raise ValueError("FACTOR_SOURCE_VIOLATION: 因子禁止读取 ctx.data")
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        attr = node.func.attr
+        obj = node.func.value
+        if isinstance(obj, ast.Attribute) and isinstance(obj.value, ast.Name) \
+                and obj.value.id == "ctx" and obj.attr == "calc":
+            if ftype != "bar_factor":
+                raise ValueError("FACTOR_SOURCE_VIOLATION: tick/dsl 因子禁止调用 ctx.calc")
+            for kw in node.keywords:
+                if kw.arg == "scope" and isinstance(kw.value, ast.Constant) and kw.value.value == "underlying":
+                    raise ValueError("FACTOR_SOURCE_VIOLATION: 因子 ctx.calc 禁止 scope=underlying")
+            if attr in _CALC_FUNCS:
+                n_calc += 1
+                idx = 2 if attr == "rolling_corr" else 1
+                target = node.args[idx] if len(node.args) > idx else None
+                for kw in node.keywords:
+                    if kw.arg in ("window", "lag"):
+                        target = kw.value
+                v = _literal_pos_int(target)
+                if v is None:
+                    raise ValueError("FACTOR_WINDOW_INVALID: ctx.calc window/lag 必须为正整数字面量")
+                max_n = max(max_n, v + 1 if attr == "pct_change" else v)
+            continue
+        if not (isinstance(obj, ast.Name) and obj.id == "ctx"):
+            continue
+        if attr == "series":
+            n_series += 1
+            if ftype != "bar_factor":
+                raise ValueError("FACTOR_SOURCE_VIOLATION: 非 bar 因子禁止 ctx.series")
+            if len(node.args) > 2:
+                raise ValueError("FACTOR_SOURCE_VIOLATION: ctx.series 仅允许 (freq, n) 位置参数，field/scope 用关键字")
+            freq_node = node.args[0] if node.args else None
+            n_node = node.args[1] if len(node.args) >= 2 else None
+            for kw in node.keywords:
+                if kw.arg == "freq":
+                    freq_node = kw.value
+                elif kw.arg == "n":
+                    n_node = kw.value
+                elif kw.arg == "scope" and not (
+                        isinstance(kw.value, ast.Constant) and kw.value.value == "self"):
+                    raise ValueError("FACTOR_SOURCE_VIOLATION: 因子 ctx.series 只允许 scope=self")
+            is_drive = (isinstance(freq_node, ast.Attribute)
+                        and isinstance(freq_node.value, ast.Name)
+                        and freq_node.value.id == "ctx" and freq_node.attr == "drive_freq")
+            if not is_drive:
+                raise ValueError("FACTOR_SOURCE_VIOLATION: bar 因子 ctx.series 只允许 ctx.drive_freq")
+            n = _literal_pos_int(n_node)
+            if n is None:
+                raise ValueError("FACTOR_WINDOW_INVALID: ctx.series n 必须为正整数字面量")
+            max_n = max(max_n, n)
+        elif attr in ("tick_series", "tick_stat"):
+            if attr == "tick_series":
+                n_tick_series += 1
+            else:
+                n_tick_stat += 1
+            if ftype != "tick_factor":
+                raise ValueError("FACTOR_SOURCE_VIOLATION: 非 tick 因子禁止读取 tick 事件")
+            name_node = node.args[0] if node.args else None
+            n_node = node.args[1] if len(node.args) >= 2 else None
+            for kw in node.keywords:
+                if kw.arg == "name":
+                    name_node = kw.value
+                elif kw.arg in ("n", "window"):
+                    n_node = kw.value
+            if not (isinstance(name_node, ast.Constant) and isinstance(name_node.value, str)):
+                raise ValueError("FACTOR_SOURCE_VIOLATION: tick 源名必须是字面量")
+            if name_node.value != input:
+                raise ValueError(f"FACTOR_SOURCE_VIOLATION: 因子绑定 {input}，禁止读取 {name_node.value}")
+            n = _literal_pos_int(n_node)
+            if n is None:
+                raise ValueError("FACTOR_WINDOW_INVALID: tick 窗口必须为正整数字面量")
+            max_n = max(max_n, n)
+    unparsed = ast.unparse(tree)
+    if unparsed.count("ctx.calc") != n_calc:
+        raise ValueError("FACTOR_SOURCE_VIOLATION: ctx.calc 仅允许直接调用（禁别名/间接引用）")
+    if unparsed.count("ctx.series") != n_series:
+        raise ValueError("FACTOR_SOURCE_VIOLATION: ctx.series 仅允许直接调用（禁别名/间接引用）")
+    if unparsed.count("ctx.tick_series") != n_tick_series or unparsed.count("ctx.tick_stat") != n_tick_stat:
+        raise ValueError("FACTOR_SOURCE_VIOLATION: tick 调用仅允许直接调用（禁别名/间接引用）")
+    return max_n
+
+
+def resolve_factor_contract(ftype: str, code: str, input: str | None = None,
+                            window: int | None = None) -> tuple[str, int]:
+    """解析/校验 FactorDef 严格单源契约，返回规范化 (input, window)。"""
+    if ftype == "python":
+        ftype = "bar_factor"
+    if ftype not in ("bar_factor", "dsl", "tick_factor"):
+        raise ValueError(f"FACTOR_SOURCE_INVALID: 未知因子类型 {ftype!r}")
+    if ftype == "dsl":
+        if input not in (None, "", "bar"):
+            raise ValueError("FACTOR_SOURCE_INVALID: dsl 因子 input 必须为 bar")
+        return "bar", int(validate_dsl_expr(code))
+    if not input:
+        if ftype == "bar_factor":
+            input = "bar"
+        else:
+            found = re.findall(r"tick_(?:series|stat)\s*\(\s*['\"](tick_orderbook|tick_trade)['\"]", code or "")
+            if found and len(set(found)) == 1:
+                input = found[0]
+            else:
+                raise ValueError("FACTOR_SOURCE_REQUIRED: tick_factor 必须指定 input=tick_orderbook|tick_trade")
+    if input not in FACTOR_INPUTS:
+        raise ValueError(f"FACTOR_SOURCE_INVALID: input 非法 {input!r}（可选 {sorted(FACTOR_INPUTS)}）")
+    if ftype == "bar_factor" and input != "bar":
+        raise ValueError("FACTOR_SOURCE_INVALID: bar_factor 的 input 必须为 bar")
+    if ftype == "tick_factor" and input not in TICK_SOURCES:
+        raise ValueError("FACTOR_SOURCE_INVALID: tick_factor 的 input 必须为 tick_orderbook 或 tick_trade")
+    ref_n = _validate_factor_code_source(ftype, code or "", input)
+    if window is None:
+        if ref_n <= 0:
+            raise ValueError("FACTOR_WINDOW_INVALID: window 必填且为正整数")
+        window = ref_n
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        raise ValueError(f"FACTOR_WINDOW_INVALID: window 必须为正整数（got {window!r}）")
+    if window > 5000:
+        raise ValueError(f"FACTOR_WINDOW_INVALID: window 超过上限 5000（got {window}）")
+    if ref_n > window:
+        raise ValueError(f"FACTOR_WINDOW_INVALID: window={window} 小于代码引用窗口 {ref_n}")
+    return input, int(window)
+
+
 def register_factor(name: str, *,
-                    needs: dict[str, int] | None = None,
+                    input: str | None = None,
+                    window: int | None = None,
                     selectable: bool = True, **kwargs):
     """装饰器：将因子类注册到全局注册表。
 
@@ -187,8 +337,6 @@ def register_factor(name: str, *,
         class DSLFactor(Factor):
             ...
     """
-    final_needs = merge_needs(needs)
-
     def wrapper(cls):
         _SOURCE_REGISTERED.add(name)
         _FACTOR_REGISTRY[name] = {
@@ -197,7 +345,8 @@ def register_factor(name: str, *,
             "params": kwargs.get("params", {}),
             "description": kwargs.get("description", cls.__doc__ or ""),
             "is_custom": False,
-            "needs": final_needs,
+            "input": input or "bar",
+            "window": int(window or 0),
             "selectable": selectable,
         }
         return cls
@@ -205,7 +354,7 @@ def register_factor(name: str, *,
 
 
 REQUIRED_TEMPLATES: frozenset[str] = frozenset({
-    "preset_double_low", "preset_ma_dev", "preset_rsi", "preset_volume_ratio",
+    "preset_ma_dev", "preset_rsi", "preset_volume_ratio", "preset_daily_ma_dev",
 })
 
 
@@ -240,7 +389,7 @@ def verify_factor_templates(*, strict: bool = True) -> list[str]:
 
 _LIST_DATA_KEYS = frozenset({
     "identifier", "params", "code", "description", "is_custom",
-    "needs", "type", "read_only", "template_key",
+    "input", "window", "type", "read_only", "template_key",
     "derived_from", "name", "selectable",
 })
 
@@ -259,40 +408,72 @@ def get_factor(name: str) -> dict | None:
     return _FACTOR_REGISTRY.get(name)
 
 
-def aggregate_needs(strategy) -> dict[str, int]:
-    """策略装载时聚合全部因子的 needs：逐 kind 取 max。
+def _python_factor_names(strategy) -> list[str]:
+    """从 Python 策略代码提取 ctx.get_factor 字面量因子标识（保序去重）。"""
+    params = getattr(getattr(strategy, "config", None), "params", None)
+    code = (params or {}).get("python_code", "") if isinstance(params, dict) else ""
+    if not code:
+        return []
+    out: list[str] = []
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return out
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "get_factor"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "ctx"
+                and node.args and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            fn = node.args[0].value
+            if fn and fn not in out:
+                out.append(fn)
+    return out
 
-    入参=Strategy 实例（含 config.factors / _factors）。三条取 needs 通道按序回退：
-      ① 因子注册表 entry["needs"]（装饰器注册/load 闭环写入——含 DSL）；
-      ② DSLFactor 实例自身（内联 dsl: 因子不进注册表，validate_dsl_expr 现算）；
-    策略 Python 代码模式（PythonStrategy 不走因子注册表）⇒ 空声明（暖机落基线窗，
-    其窗口需求由用户代码 get_history(n) 自理）。
+
+def aggregate_needs(strategy) -> dict[str, int]:
+    """策略装载/暖机需求聚合：策略级 params.needs + 被引用因子派生的 input/window 需求。
+
+    - Python 策略保留策略级 params.needs（DATA_KINDS 字典）；
+    - 组合槽位与 Python ctx.get_factor 引用的因子按 FactorDef input/window 折算 DataKind 需要：
+      tick_* -> {input: window}；bar 因子 -> 按驱动频率记 bar_daily 或 bar_minute；
+    - combo 槽位事件供给由运行时 source/window 驱动，本函数仍可返回暖机供 Python 使用。
     """
     agg: dict[str, int] = {}
-    # 策略级 needs（Python 代码直接使用数据时声明；与因子 needs 合并，同 kind 取 max）
     _params = getattr(getattr(strategy, "config", None), "params", None)
     if isinstance(_params, dict) and isinstance(_params.get("needs"), dict) and _params["needs"]:
         try:
             for _k, _v in validate_needs(_params["needs"]).items():
+                if _k not in SUPPLIED_NEEDS:
+                    continue
                 agg[_k] = max(agg.get(_k, 0), int(_v))
         except NeedsError as _e:
             _logger.warning("策略级 needs 非法（忽略）: %s", _e)
-    for fc in getattr(getattr(strategy, "config", None), "factors", None) or []:
-        name = fc.get("name", "")
+    cfg = getattr(strategy, "config", None)
+    try:
+        drive_src = _normalize_event_source(getattr(cfg, "drive_freq", "") or "bar_minute")
+    except ValueError:
+        drive_src = "bar_1min"
+    bar_need_key = "bar_daily" if drive_src == "bar_daily" else "bar_minute"
+    names: list[str] = []
+    for fc in getattr(cfg, "factors", None) or []:
+        if isinstance(fc, dict) and fc.get("name"):
+            names.append(fc["name"])
+    for fn in _python_factor_names(strategy):
+        if fn not in names:
+            names.append(fn)
+    for name in names:
         if name.startswith("dsl:"):
-            try:
-                n = validate_dsl_expr(fc.get("expr", ""))
-            except Exception:
-                n = 0
-            if n > 0:
-                k = "bar_minute"
-                agg[k] = max(agg.get(k, 0), n)
             continue
         entry = _FACTOR_REGISTRY.get(name)
-        if entry is None:
+        if not entry:
             continue
-        for k, v in (entry.get("needs") or {}).items():
-            agg[k] = max(agg.get(k, 0), int(v))
+        inp = entry.get("input")
+        win = int(entry.get("window") or 0)
+        if inp in TICK_SOURCES:
+            agg[inp] = max(agg.get(inp, 0), win)
+        elif inp == "bar":
+            agg[bar_need_key] = max(agg.get(bar_need_key, 0), win)
     return agg
 
 
@@ -384,34 +565,27 @@ def load_factors_from_db() -> list[str]:
     try:
         from ..data_platform.db import get_conn
         with get_conn() as conn:
-            # 批212 P1：列存在性探测——未迁移库/降级 schema 下 SELECT 12 列会整表加载失败
-            # （外层 except 吞掉→所有因子静默消失）。缺列时走 11 列兼容分支并显式告警。
             rows = conn.execute(
                 "SELECT identifier, description, code, params, type, "
-                "needs, template_key, read_only, derived_from, name FROM factor_def"
+                "input, \"window\", template_key, read_only, derived_from, name FROM factor_def"
             ).fetchall()
         import functools
         import json as _json
-        for identifier, description, code, params, ftype, needs_raw, \
+        for identifier, description, code, params, ftype, input_raw, window_raw, \
                 template_key, read_only, derived_from, name in rows:
             import json
-            # 批213：读取层归一——未迁移/回滚环境残留 python 一律当 bar_factor
             if ftype == "python":
                 ftype = "bar_factor"
             try:
                 params_dict = json.loads(params) if isinstance(params, str) else (params or {})
-                if needs_raw is None:
-                    final_needs = merge_needs(None)
-                elif isinstance(needs_raw, str):
-                    final_needs = merge_needs(_json.loads(needs_raw))
-                elif isinstance(needs_raw, dict):
-                    final_needs = merge_needs(needs_raw)
-                else:
-                    raise NeedsError(f"needs 列类型非法: {type(needs_raw).__name__}")
-                if ftype == "bar_factor":
-                    _enforce_calc_needs(code, final_needs)   # 坏行启动期跳过
-                    _enforce_series_needs(code, final_needs) # 批200：坏行启动期跳过
-                # 批212：预装因子显示名取代码底座（只读无 DB 写入路径，单真源）
+                if isinstance(input_raw, str) and input_raw not in FACTOR_INPUTS:
+                    raise ValueError(f"FACTOR_SOURCE_INVALID: input={input_raw!r}")
+                win_val = int(window_raw) if window_raw is not None else None
+                final_input, final_window = resolve_factor_contract(
+                    ftype, code or "", input_raw, win_val)
+                _ast_err = _check_ast_blacklist(code or "")
+                if _ast_err:
+                    raise ValueError(f"因子代码安全校验失败: {_ast_err}")
                 if isinstance(name, str):
                     try:
                         name = _json.loads(name)
@@ -420,20 +594,14 @@ def load_factors_from_db() -> list[str]:
                 if not name and identifier in FACTOR_LABEL_BASE:
                     name = dict(FACTOR_LABEL_BASE[identifier])
                 if ftype == "dsl":
-                    # DSL 因子：静态校验（坏表达式启动期跳过并 warning，不炸进程）
-                    # + partial 注册（entry["cls"]() 保持零参调用语义）
-                    n = validate_dsl_expr(code)
                     _FACTOR_REGISTRY[identifier] = {
                         "cls": functools.partial(DSLFactor, identifier, code),
                         "identifier": identifier,
                         "params": {"expr": code},
-                        "code": code,   # 行内试算读取原始 code
+                        "code": code,
                         "description": description or "",
                         "is_custom": True,
-                        # DSL 窗口=表达式静态校验（bar_minute 真源），
-                        # 但 DB needs 列的其余键（bar_daily 等）不得丢——以 final_needs
-                        # 为底、n 覆盖 bar_minute（表达式是分钟窗唯一真源）。
-                        "needs": {**final_needs, "bar_minute": n},
+                        "input": final_input, "window": final_window,
                         "type": "dsl",
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from,
@@ -445,11 +613,11 @@ def load_factors_from_db() -> list[str]:
                         "cls": factor_cls,
                         "identifier": identifier,
                         "params": params_dict,
-                        "code": code,   # 行内试算读取原始 code
+                        "code": code,
                         "description": description or "",
                         "is_custom": True,
-                        "needs": final_needs,   # 多维声明（NULL 列=糖升格结果）
-                        "type": ftype,          # 批203：type 与 DB 同源（bar_factor/tick_factor）
+                        "input": final_input, "window": final_window,
+                        "type": ftype,
                         "read_only": bool(read_only), "template_key": template_key,
                         "derived_from": derived_from,
                         "name": name or {}, "selectable": True,
@@ -647,19 +815,18 @@ FACTOR_ID_RE = re.compile(r"^[a-z_][a-z0-9_]{1,63}$")
 def register_custom_factor(name: str, code: str,
                             description: str = "", params: dict | None = None,
                             ftype: str = "bar_factor",
-                            needs: dict | None = None, *,
+                            *, input: str | None = None, window: int | None = None,
                             template_key: str | None = None,
                             derived_from: str | None = None,
                             owner_user_id: str | None = None,
                             name_val: dict | None | object = _DN_UNSET,
                             upsert: bool = True) -> dict:
-    """创建或更新自定义因子：编译代码 → 写 DB → 进注册表。
+    """创建或更新自定义因子：严格单源契约 input/window → 写 DB → 进注册表。
 
-    ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr），窗口写入 needs.bar_minute；
-    不走 python 编译。
-    needs：多维数据依赖声明，键 ∈ DATA_KINDS——非法键/L2 占位键抛
-    NeedsError（ValueError 子类，路由 400 链零改动收编），写 needs JSONB 列——重启 load 不丢。
-    Returns: {"id": int, "name": str, ...}
+    ftype="dsl"：code=受限表达式——静态校验（validate_dsl_expr），input=bar，window 推导；
+    ftype=tick_factor：input ∈ {tick_orderbook,tick_trade}；bar_factor：input=bar。
+    window 必填或由代码字面量推导；跨源读取/窗口不符抛 ValueError（FACTOR_* 错误码）。
+    Returns: {"id", "name", "is_custom", "input", "window", "read_only", "derived_from"}。
     """
     if name.startswith("dsl:") or name == "dsl":
         raise ValueError("因子名禁用 dsl: 前缀与 dsl 本名（内联 DSL 路径保留字/内置注册键）")
@@ -668,45 +835,52 @@ def register_custom_factor(name: str, code: str,
     if name_val is not _DN_UNSET and name_val is not None \
             and not isinstance(name_val, dict):
         raise ValueError("name_val 须为对象（per-locale 显示名）")
-    if ftype == "python":   # 批213：显式遗留别名也归一（clone 存量 python 行）
+    # 只读模板优先拦截（先于契约/编译，保持 FACTOR_READONLY 语义）
+    try:
+        from ..data_platform.db import get_conn as _gc0
+        with _gc0() as _c0:
+            _ro_row = _c0.execute(
+                "SELECT id, read_only FROM factor_def WHERE identifier=%s", (name,)).fetchone()
+        if _ro_row and _ro_row[1]:
+            raise ValueError("FACTOR_READONLY：预置因子不可覆盖，请修改因子名称后另存为新因子")
+    except ValueError:
+        raise
+    except Exception:
+        pass
+    if ftype == "python":
         ftype = "bar_factor"
     if ftype not in ("bar_factor", "dsl", "tick_factor", None):
         raise ValueError(f"未知因子类型: {ftype}（bar_factor|dsl|tick_factor）")
-    if ftype is None:
-        # 调用方不带 type 时读存量行，避免 DSL 因子被误当 python 编译
+    if ftype is None or input is None or window is None:
         try:
             from ..data_platform.db import get_conn as _gc
             with _gc() as _conn:
-                _r = _conn.execute("SELECT type FROM factor_def WHERE identifier=%s", (name,)).fetchone()
-            ftype = (_r[0] if _r else None) or "bar_factor"
-            if ftype == "python":   # 批213：存量 python 行归一
+                _r = _conn.execute(
+                    "SELECT type, input, \"window\" FROM factor_def WHERE identifier=%s",
+                    (name,)).fetchone()
+            if _r:
+                ftype = ftype or _r[0]
+                input = input if input is not None else _r[1]
+                window = window if window is not None else _r[2]
+            ftype = ftype or "bar_factor"
+            if ftype == "python":
                 ftype = "bar_factor"
         except Exception:
-            ftype = "bar_factor"
+            ftype = ftype or "bar_factor"
 
-    # 1. 校验（python=编译安全 / dsl=表达式静态校验）
+    # 1. 校验（严格单源契约：input/window + 代码静态来源校验）
     if ftype == "dsl":
-        n = validate_dsl_expr(code)
         params = {"expr": code}
         factor_cls = None
     else:
-        n = 0
         factor_cls = _make_factor_class(name, code, params or {})
+    final_input, final_window = resolve_factor_contract(ftype, code, input, window)
 
-    final_needs = merge_needs(needs)
-    if n:
-        final_needs["bar_minute"] = n
-    validate_supplied_needs(final_needs)
-    if ftype == "bar_factor":
-        _enforce_calc_needs(code, final_needs)      # 写侧绑定 calc 窗口与 needs
-        _enforce_series_needs(code, final_needs)    # 批200：写侧绑定 series 窗口与 needs
-
-    # 2. 写 DB（终态 schema：只有 identifier/name/domain）
+    # 2. 写 DB
     import json
 
     from ..data_platform.db import get_conn
     params_json = json.dumps(params or {})
-    needs_json = json.dumps(final_needs) if final_needs else None
     dn_json = json.dumps(name_val) if isinstance(name_val, dict) \
         and name_val else None
     with get_conn() as conn:
@@ -719,8 +893,8 @@ def register_custom_factor(name: str, code: str,
             raise ValueError("FACTOR_NAME_EXISTS：因子名已存在")
         if existing:
             sets = ["identifier=%s", "description=%s", "code=%s",
-                    "params=%s", "type=%s", "needs=%s", "updated_at=now()"]
-            vals = [name, description, code, params_json, ftype, needs_json]
+                    "params=%s", "type=%s", "input=%s", "\"window\"=%s", "updated_at=now()"]
+            vals = [name, description, code, params_json, ftype, final_input, final_window]
             if name_val is not _DN_UNSET:
                 sets += ["name=%s::jsonb"]
                 vals += [dn_json]
@@ -729,10 +903,10 @@ def register_custom_factor(name: str, code: str,
             fid = existing[0]
         else:
             cols_sql = ["identifier", "description", "code", "params",
-                        "type", "needs", "template_key", "derived_from",
+                        "type", "input", "\"window\"", "template_key", "derived_from",
                         "owner_user_id", "name"]
             vals = [name, description, code, params_json, ftype,
-                    needs_json, template_key, derived_from, owner_user_id, dn_json]
+                    final_input, final_window, template_key, derived_from, owner_user_id, dn_json]
             ph = ",".join(["%s::jsonb" if c == "name" else "%s" for c in cols_sql])
             cur = conn.execute(
                 f"INSERT INTO factor_def ({', '.join(cols_sql)}) VALUES ({ph}) RETURNING id", vals)
@@ -760,7 +934,7 @@ def register_custom_factor(name: str, code: str,
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
             "type": "dsl",
-            "needs": final_needs,
+            "input": final_input, "window": final_window,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "name": name_val or {}, "selectable": True,
         }
@@ -770,13 +944,13 @@ def register_custom_factor(name: str, code: str,
             "identifier": name, "params": params or {},
             "code": code,   # 行内试算读取原始 code
             "description": description, "is_custom": True,
-            "type": ftype,   # 批209 修：与 DB/重载同源
-            "needs": final_needs,
+            "type": ftype,
+            "input": final_input, "window": final_window,
             "read_only": False, "template_key": None, "derived_from": derived_from,
             "name": name_val or {}, "selectable": True,
         }
     return {"id": fid, "name": name, "is_custom": True,
-            "needs": final_needs,
+            "input": final_input, "window": final_window,
             "read_only": False, "derived_from": derived_from}
 
 
@@ -818,7 +992,8 @@ class BarContext:
                  symbol: str = "", bar_ts=None, *,
                  daily_history: list[dict] | None = None,
                  static=None, supply_degraded: bool = False, data=None, calc=None,
-                 drive_freq: DriveFreqToken | None = None, drive_rows: list[dict] | None = None):
+                 drive_freq: DriveFreqToken | None = None, drive_rows: list[dict] | None = None,
+                 bound_input: str | None = None, bound_window: int | None = None):
         self.close = close
         self.high = high
         self.low = low
@@ -826,6 +1001,8 @@ class BarContext:
         self.volume = volume
         self.symbol = symbol
         self.bar_ts = bar_ts   # P2：时点约束（double_low 防前视）
+        self.bound_input = bound_input   # 因子执行期绑定源（None=策略级上下文）
+        self.bound_window = bound_window
         # 批200：双槽——驱动槽=on_bar 的 history（drive_rows），跨频槽=data store 的预取日线。
         # history/daily_history 旧属性退役，统一经 ctx.series 读取。
         self._drive_rows = list(drive_rows if drive_rows is not None else (history or []))
@@ -853,13 +1030,23 @@ class BarContext:
         return result
 
     def tick_series(self, name: str, n: int = 100) -> list[dict]:
-        """批203 tick_factor：取最近 n 条事件（name=tick_trade/tick_orderbook）。"""
+        """tick_factor：取最近 n 条事件；绑定因子只能读其绑定 tick 源。"""
+        if self.bound_input is not None:
+            if self.bound_input != name:
+                raise SeriesUnavailable(
+                    f"FACTOR_SOURCE_VIOLATION: 因子绑定 {self.bound_input}，禁止读取 {name}")
+            if self.bound_window is not None and n > self.bound_window:
+                raise SeriesUnavailable(
+                    f"FACTOR_WINDOW_INVALID: tick 窗口 {n} > {self.bound_window}")
         if self.data is None or not hasattr(self.data, "tick_series"):
             raise SeriesUnavailable("tick_factor 无事件供给（data store 未注入）")
         return self.data.tick_series(name, n)
 
     def tick_stat(self, name: str, window: int, func: str = "obi") -> float:
         """批203：平台白名单 tick 统计（当前只 obi=订单簿失衡，∈[-1,1]）。"""
+        if self.bound_input is not None and self.bound_input != name:
+            raise SeriesUnavailable(
+                f"FACTOR_SOURCE_VIOLATION: 因子绑定 {self.bound_input}，禁止读取 {name}")
         if func != "obi":
             raise SeriesUnavailable(f"tick_stat 函数非法: {func!r}（可选 obi）")
         events = self.tick_series(name, window)
@@ -932,6 +1119,16 @@ def _history_series(ctx, freq, n: int, *, field: str | None,
     fv = freq.value if is_drive else freq
     if not is_drive and fv not in SERIES_FREQS:
         raise SeriesUnavailable(f"series freq 非法: {fv!r}（可选 {sorted(SERIES_FREQS)}）")
+    bound = getattr(ctx, "bound_input", None)
+    if bound is not None:
+        if scope != "self":
+            raise SeriesUnavailable("FACTOR_SOURCE_VIOLATION: 绑定因子 ctx.series 只允许 scope=self")
+        if fv != bound:
+            raise SeriesUnavailable(
+                f"FACTOR_SOURCE_VIOLATION: 因子绑定 {bound}，禁止读取 {fv}")
+        bw = getattr(ctx, "bound_window", None)
+        if bw is not None and n > bw:
+            raise SeriesUnavailable(f"FACTOR_WINDOW_INVALID: series n={n} > {bw}")
 
     if is_drive:
         # 驱动槽：on_bar 的 history（已暖机裁剪，不含当前 bar）；分钟/日线均按频次原样取
@@ -984,7 +1181,8 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
                   daily_history: list[dict] | None = None,
                   daily_n: int = 0,
                   static=None, supply_degraded: bool = False,
-                  data=None, calc=None, drive_freq=None) -> BarContext:
+                  data=None, calc=None, drive_freq=None,
+                  bound_input: str | None = None, bound_window: int | None = None) -> BarContext:
     """ctx 构造单源（窗规则/属性填充唯一真源）。
 
     daily_history：**整段供给**（回测=预载全段；实盘=滚动窗）——本函数按当前 bar_ts
@@ -1012,8 +1210,13 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         data.set_freq_rows(drive_token.value, history)
         if drive_token.value in ("bar_minute", "bar_1min"):
             data._own_minute = list(history)
-    if calc is None and data is not None:
-        calc = getattr(data, "calc", None)
+    if calc is None:
+        if bound_input is not None:
+            from src.data_platform.factor_calc import FactorCalcFacade
+            calc = FactorCalcFacade(None, bound_rows=history or [], bound_current=d,
+                                    bound_window=bound_window)
+        elif data is not None:
+            calc = getattr(data, "calc", None)
     if calc is not None and hasattr(calc, "_set_current_bar"):
         calc._set_current_bar(d)      # 当前 bar 合成行（严格日界沿之外的当前值）
     return BarContext(
@@ -1023,7 +1226,8 @@ def build_bar_ctx(bar, history: list[dict] | None, *,
         symbol=str(d.get("symbol") or ""), bar_ts=d.get("ts"),
         daily_history=dh, static=static, supply_degraded=supply_degraded,
         data=data, calc=calc,
-        drive_freq=drive_token, drive_rows=history)
+        drive_freq=drive_token, drive_rows=history,
+        bound_input=bound_input, bound_window=bound_window)
 
 
 class Factor:
@@ -1308,46 +1512,6 @@ class VolumeRatioFactor(Factor):
 
 # double_low 预装只读模板的参考实现（真源在 factor_def）。
 # 本类不注册，供 parity 对照（测试直接 import）。
-class DoubleLowFactor(Factor):
-    def compute(self, ctx: BarContext) -> float:
-        # 双低真实现（非 -close 占位）。
-        # 双低 = 转债价格 + (转债价格/转股价值 − 1)×100；转股价值 = 100 × 正股昨收 / 转股价。
-        # 数据：convertible_terms.terms JSON {conv_price, stk_code} + bar_1d 正股最近 close。
-        # 查不到条款/正股价 → 返回价格本身（溢价项记 0——低价格债券仍排前，弱化但可用，告警一次）。
-        import json as _json
-
-        from ..data_platform.db import get_conn
-        from ..data_platform.schema import to_vt_symbol
-        sym = getattr(ctx, "symbol", None) or ""
-        if not sym:
-            return ctx.close
-        # 正股价必须 <= 当前 bar 时点，否则回测用到未来数据。ctx.bar_ts 由 Strategy 传入。
-        bar_ts = getattr(ctx, "bar_ts", None)
-        try:
-            with get_conn() as conn:
-                cur = conn.execute("SELECT terms FROM convertible_terms WHERE ts_code=%s", (sym,))
-                row = cur.fetchone()
-                if not row or not row[0]:
-                    return ctx.close
-                terms = _json.loads(row[0]) if isinstance(row[0], str) else (row[0] or {})
-                conv_price = float(terms.get("conv_price") or 0)
-                stk = terms.get("stk_code") or ""
-                if not conv_price or not stk:
-                    return ctx.close
-                stk_vt = to_vt_symbol(stk)
-                cur = conn.execute(
-                    "SELECT close FROM bar_1d WHERE symbol=%s AND (%s IS NULL OR ts <= %s) "
-                    "ORDER BY ts DESC LIMIT 1", (stk_vt, bar_ts, bar_ts))
-                r2 = cur.fetchone()
-                if not r2 or not r2[0]:
-                    return ctx.close
-                parity = 100.0 * float(r2[0]) / conv_price   # 转股价值
-                premium = (ctx.close / parity - 1) * 100 if parity > 0 else 0.0
-                return ctx.close + premium
-        except Exception:
-            return ctx.close
-
-
 # 占位因子的参考实现（真源在 factor_def）；本类不注册，供 parity 对照。
 class FundingRateFactor(Factor):
     def compute(self, ctx: BarContext) -> float:

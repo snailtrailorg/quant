@@ -8,7 +8,7 @@ import pytest
 
 from src.data_platform.factor_data import FactorDataStore
 from src.strategy_framework.factor import (
-    BarContext, DoubleLowFactor, get_factor, load_factors_from_db,
+    BarContext, get_factor, load_factors_from_db,
 )
 
 
@@ -63,13 +63,13 @@ class TestTemplateGuards:
         conn.execute.return_value.fetchone.return_value = (1, True)
         with patch("src.data_platform.db.get_conn", return_value=conn):
             with pytest.raises(ValueError, match="FACTOR_READONLY"):
-                register_custom_factor("preset_double_low", "def compute(ctx):\n return 0")
+                register_custom_factor("preset_ma_dev", "def compute(ctx):\n return 0")
 
     def test_delete_template_rejected(self):
         from src.strategy_framework.factor import delete_custom_factor
         load_factors_from_db()
         with pytest.raises(ValueError, match="FACTOR_READONLY"):
-            delete_custom_factor("preset_double_low")
+            delete_custom_factor("preset_ma_dev")
 
     def test_gate_detects_missing_template(self, monkeypatch):
         import src.strategy_framework.factor as f
@@ -83,43 +83,16 @@ class TestTemplateGuards:
         assert any("缺少必需" in x for x in f.verify_factor_templates(strict=False))
 
 
-class TestDoubleLowParity:
-    def test_template_matches_legacy_source(self):
-        from unittest.mock import MagicMock, patch
+class TestDoubleLowExit:
+    def test_double_low_removed_from_factor_library(self):
         load_factors_from_db()
-        store = _store()
-        ctx = _ctx(store)
-        # 源码类：mock 掉查库，条款/正股与 store 一致
-        c1 = MagicMock()
-        c1.__enter__.return_value = c1
-        c1.execute.side_effect = [
-            MagicMock(fetchone=lambda: ({"conv_price": 100.0, "stk_code": "600000"},)),
-            MagicMock(fetchone=lambda: (12.0,)),
-        ]
-        with patch("src.data_platform.db.get_conn", return_value=c1):
-            legacy = DoubleLowFactor().compute(ctx)
-        entry = get_factor("preset_double_low")
-        f = entry["cls"]()
-        f.params = entry["params"]
-        templated = f.compute(ctx)
-        assert legacy == pytest.approx(templated, abs=1e-9)
-        assert templated > ctx.close       # 转股价值120 > 价格100 ⇒ 溢价为正
-
-    def test_template_falls_back_without_supply(self):
-        load_factors_from_db()
-        entry = get_factor("preset_double_low")
-        f = entry["cls"]()
-        f.params = entry["params"]
-        ctx = _ctx(FactorDataStore(bar_ts=datetime(2024, 1, 2)))
-        assert f.compute(ctx) is None      # 降级路径：跳过聚合，不填 0
+        assert get_factor("preset_double_low") is None
+        names = [f["identifier"] for f in __import__("src.strategy_framework.factor", fromlist=["list_factors"]).list_factors()]
+        assert "preset_double_low" not in names
+        assert "preset_daily_ma_dev" in names
 
     def test_non_pit_terms_warning(self, caplog):
         store = _store(ts=datetime(2024, 1, 2))
         store._static[0]["terms"]["updated_at"] = datetime(2026, 1, 1)
         store.get("static_list")
         assert any("非时点数据" in r.message for r in caplog.records)
-
-    def test_template_code_is_sandbox_safe(self):
-        code = get_factor("preset_double_low")["code"]
-        from src.strategy_framework.factor import _check_ast_blacklist
-        assert _check_ast_blacklist(code) is None

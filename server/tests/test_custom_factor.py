@@ -59,7 +59,8 @@ class TestCustomFactor:
         assert 'preset_ma_dev' in names
         assert 'preset_rsi' in names
         assert 'preset_volume_ratio' in names
-        assert 'preset_double_low' in names
+        assert 'preset_daily_ma_dev' in names
+        assert 'preset_double_low' not in names
         assert 'dsl' not in names          # 批197：dsl 是引擎，不作为可选因子
         assert get_factor('dsl') is not None
 
@@ -70,7 +71,7 @@ class TestCustomFactor:
         for f in list_factors():
             if f['identifier'] == 'dsl':
                 assert f['is_custom'] is False
-            elif f['identifier'] in ('preset_ma_dev', 'preset_rsi', 'preset_volume_ratio', 'preset_double_low'):
+            elif f['identifier'] in ('preset_ma_dev', 'preset_rsi', 'preset_volume_ratio', 'preset_daily_ma_dev'):
                 assert f['is_custom'] is True and f['read_only'] is True
                 assert f['template_key'] == "builtin." + f['identifier']
 
@@ -163,20 +164,20 @@ class TestDslFactorRegister:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchall.return_value = [
-            ("dslma", "d", "mean(close,20) / close - 1", "{}", "dsl", None, None, False, None, None),
-            ("pyma", "d", "def compute(ctx):\n    return ctx.close", "{}", "bar_factor", {"bar_minute": 5}, None, False, None, None),
-            ("baddsl", "d", "oops(", "{}", "dsl", None, None, False, None, None),
+            ("dslma", "d", "mean(close,20) / close - 1", "{}", "dsl", "bar", 20, None, False, None, None),
+            ("pyma", "d", "def compute(ctx):\n    return ctx.close", "{}", "bar_factor", "bar", 5, None, False, None, None),
+            ("baddsl", "d", "oops(", "{}", "dsl", "bar", 20, None, False, None, None),
         ]
         with patch("src.data_platform.db.get_conn", return_value=conn):
             loaded = load_factors_from_db()
         assert set(loaded) == {"dslma", "pyma"}          # 坏表达式跳过不炸
         e = _FACTOR_REGISTRY["dslma"]
         assert e["type"] == "dsl"
-        assert e["needs"] == {"bar_minute": 20}          # DSL 窗口写入 needs
+        assert (e["input"], e["window"]) == ("bar", 20)
         inst = e["cls"]()                                  # 零参调用语义（strategy.py 消费面）
         assert inst.expr == "mean(close,20) / close - 1"
         assert _FACTOR_REGISTRY["pyma"]["type"] == "bar_factor"
-        assert _FACTOR_REGISTRY["pyma"]["needs"] == {"bar_minute": 5}
+        assert (_FACTOR_REGISTRY["pyma"]["input"], _FACTOR_REGISTRY["pyma"]["window"]) == ("bar", 5)
         assert "baddsl" not in _FACTOR_REGISTRY
         del _FACTOR_REGISTRY["dslma"], _FACTOR_REGISTRY["pyma"]
 
@@ -311,12 +312,12 @@ class TestBuiltinStrategyDispatch:
 class TestNeedsSupplyValidation:
     """2026-12-01：needs 写侧校验——声明了但不供给的类型保存即 400，不等到启动 EX_CONFIG。"""
 
-    def test_register_custom_factor_rejects_unsupplied_kind(self):
+    def test_register_custom_factor_rejects_invalid_window(self):
         from src.strategy_framework.factor import register_custom_factor
-        with pytest.raises(ValueError, match="暂不供给"):
+        with pytest.raises(ValueError, match="FACTOR_WINDOW_INVALID"):
             register_custom_factor('n_bad',
                                    'def compute(ctx):\n    return ctx.close',
-                                   needs={'fundamental_daily': 5})
+                                   window=0)
 
     def test_validate_supplied_needs_accepts_supplied_kind(self):
         from src.strategy_framework.factor import validate_supplied_needs
@@ -326,9 +327,8 @@ class TestNeedsSupplyValidation:
         from src.web_api.errors import ApiError
         from src.web_api.routes.strategy import _validate_needs_supported
         _FACTOR_REGISTRY['zz_fund'] = {
-            'cls': None, 'identifier': 'zz_fund', 'domain': 'fundamental',
-            'params': {}, 'description': '', 'is_custom': True,
-            'needs': {'fundamental_daily': 1},
+            'cls': None, 'identifier': 'zz_fund', 'params': {}, 'description': '',
+            'is_custom': True, 'input': 'bad', 'window': 1,
         }
         try:
             with pytest.raises(ApiError) as ei:
