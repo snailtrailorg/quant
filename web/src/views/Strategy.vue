@@ -108,9 +108,9 @@
             </el-select>
           </el-form-item>
           <el-form-item :label="t('strategy.freqs')">
-            <el-select v-model="editForm.freqs" multiple style="width: 100%">
-              <el-option v-for="f in ['bar_1min','bar_5min','bar_15min','bar_1h','bar_4h']" :key="f" :label="f" :value="f" />
-            </el-select>
+            <el-checkbox-group v-model="editForm.freqs" class="freq-checks">
+              <el-checkbox v-for="f in FREQ_OPTIONS" :key="f" :value="f" class="freq-opt">{{ f }}</el-checkbox>
+            </el-checkbox-group>
           </el-form-item>
           <el-form-item v-if="editForm.type === 'python'" :label="t('strategy.subTick')">
             <el-switch v-model="editForm.subscribes_tick" />
@@ -352,6 +352,7 @@ const snapshotOf = () => JSON.stringify({
 const markClean = () => { initialSnapshot.value = snapshotOf() }
 const formDirty = computed(() => workspaceOpen.value && snapshotOf() !== initialSnapshot.value)
 
+const FREQ_OPTIONS = ['bar_1min', 'bar_5min', 'bar_15min', 'bar_1h', 'bar_4h']
 const NEED_KINDS = ['bar_minute', 'bar_daily', 'bar_1min', 'bar_5min', 'bar_15min', 'bar_30min', 'bar_1h', 'bar_4h', 'static_list', 'tick_trade', 'tick_orderbook']
 const addNeedRow = () => {
   editForm.value.needsRows.push({ kind: 'bar_minute', window: 100 })
@@ -648,6 +649,25 @@ onUnmounted(() => window.removeEventListener('beforeunload', handleBeforeUnload)
   border-radius: 6px;
   padding: var(--sp-4);
   min-width: 0;
+}
+.freq-checks {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+/* 与 ColumnSettings/RowFilter 复选框列表同风格（fs-label、26px 行高、单列全宽） */
+.freq-opt {
+  display: block;
+  height: 26px;
+  line-height: 26px;
+  margin-right: 0;
+  width: 100%;
+  font-size: var(--fs-label);
+  font-weight: 400;
+}
+:deep(.freq-opt .el-checkbox__label) {
+  font-size: var(--fs-label);
+  font-weight: 400;
 }
 .need-row {
   display: flex;
