@@ -137,7 +137,7 @@ def create_live_task(body: dict = Body(...),
         cur = conn.execute(
             "SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, "
             "drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, "
-            "backtest_verified FROM strategy_config WHERE id=%s", (strategy_id,))
+            "backtest_verified, trigger_on FROM strategy_config WHERE id=%s", (strategy_id,))
         row = cur.fetchone()
     if not row:
         raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
@@ -180,6 +180,7 @@ def create_live_task(body: dict = Body(...),
         "signal_freq": row[11] or "", "exec_freq": row[12] or "",
         "signal_trigger": row[13] or "pre_open", "intent_ttl_min": row[14] or 240,
         "freqs": row[15] or [], "subscribes_tick": bool(row[16]),
+        "trigger_on": row[18] if len(row) > 18 else None,
     }
 
     with get_conn() as conn:

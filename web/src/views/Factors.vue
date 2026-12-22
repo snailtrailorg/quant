@@ -61,6 +61,17 @@
               <el-radio value="tick_factor">{{ t('factors.typeTickFactor') }}</el-radio>
             </el-radio-group>
           </el-form-item>
+          <el-form-item :label="t('factors.inputSource')">
+            <el-select v-model="form.input" :disabled="form.ftype !== 'tick_factor'" style="width: 100%">
+              <el-option v-for="s in inputOptions" :key="s" :label="s" :value="s" />
+            </el-select>
+            <div class="ws-hint">{{ t('factors.inputHint') }}</div>
+          </el-form-item>
+          <el-form-item :label="t('factors.window')">
+            <el-input-number v-model="form.window" :min="1" :step="1" :precision="0"
+                             :disabled="form.ftype === 'dsl'" style="width: 160px" />
+            <div class="ws-hint">{{ form.ftype === 'dsl' ? t('factors.windowDslHint') : t('factors.windowHint') }}</div>
+          </el-form-item>
           <el-form-item :label="t('factors.factorName')">
             <el-input v-model="form.name" />
           </el-form-item>
@@ -138,7 +149,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { fmtTime } from '../utils/fmtTime'
 import { cssVar } from '../utils/cssVar'
 import { useI18n } from 'vue-i18n'
@@ -183,12 +194,22 @@ const DEFAULT_CODE = `def compute(ctx, n=20):
 const form = ref({
   name: '', description: '', code: DEFAULT_CODE, paramsStr: '{}',
   displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
+  input: 'bar', window: 20,
+})
+
+const inputOptions = computed(() => (
+  form.value.ftype === 'tick_factor' ? ['tick_orderbook', 'tick_trade'] : ['bar']
+))
+
+watch(() => form.value.ftype, (ft) => {
+  if (ft !== 'tick_factor') form.value.input = 'bar'
+  else if (form.value.input === 'bar') form.value.input = 'tick_orderbook'
 })
 
 const snapshotOf = () => JSON.stringify({
   name: form.value.name, description: form.value.description,
   code: form.value.code, paramsStr: form.value.paramsStr, ftype: form.value.ftype,
-  displayName: form.value.displayName,
+  displayName: form.value.displayName, input: form.value.input, window: form.value.window,
 })
 const initialSnapshot = ref('')
 const markClean = () => { initialSnapshot.value = snapshotOf() }
@@ -223,6 +244,7 @@ const openCreate = () => {
   form.value = {
     name: '', description: '', code: DEFAULT_CODE, paramsStr: '{}',
     displayName: '', ftype: 'bar_factor', displayNameLocale: locale.value, nameVal: {},
+    input: 'bar', window: 20,
   }
   codeValid.value = null
   codeError.value = ''
@@ -243,6 +265,8 @@ const openEdit = (row) => {
     displayName: (row.name && row.name[locale.value]) || '',
     displayNameLocale: locale.value,
     nameVal: row.name || {},
+    input: row.input || (row.type === 'tick_factor' ? 'tick_orderbook' : 'bar'),
+    window: row.window ?? null,
   }
   codeValid.value = null
   codeError.value = ''
@@ -332,7 +356,7 @@ const previewFactor = async () => {
   try {
     const res = await api.post('/factors/preview', {
       code: form.value.code, symbol: preview.value.symbol, freq: preview.value.freq, bars: preview.value.bars,
-      type: form.value.ftype,
+      type: form.value.ftype, input: form.value.input, window: form.value.window,
       params: (() => { try { return JSON.parse(form.value.paramsStr || '{}') } catch { return {} } })(),
     })
     if (res.error) {
@@ -356,7 +380,8 @@ const validateCode = async () => {
   codeValid.value = null
   codeError.value = ''
   try {
-    const res = await validateFactorCode(form.value.code, form.value.name || 'test', form.value.ftype)
+    const res = await validateFactorCode(form.value.code, form.value.name || 'test', form.value.ftype,
+                                         { input: form.value.input, window: form.value.window })
     if (res.valid) {
       codeValid.value = true
       ElMessage.success(t('factors.codeValid'))
@@ -391,6 +416,8 @@ const save = async () => {
       code: form.value.code,
       params,
       type: form.value.ftype,
+      input: form.value.input,
+      ...(form.value.ftype === 'dsl' ? {} : { window: form.value.window }),
     }
     const isPreset = !!editingRow.value?.read_only
     const originalName = editingRow.value?.identifier || ''

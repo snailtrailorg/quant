@@ -190,19 +190,115 @@ def _clean_strategy_params(params) -> dict:
     return out
 
 
+_STRATEGY_FREQS = ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h")
+
+
 def _valid_freqs(freqs) -> list[str]:
-    """批203 §4.4：freq 白名单 + 数上限（事件风暴防护，写侧拒）。"""
-    out = [f for f in (freqs or []) if f in ("bar_1min", "bar_5min", "bar_15min", "bar_1h", "bar_4h", "bar_minute")]
+    """批232：策略多周期频率白名单统一（bar_1min/5min/15min/1h/4h，最多 5）。"""
+    raw = list(freqs or [])
+    if len(raw) > MAX_FREQS:
+        raise ApiError(400, "TOO_MANY_FREQS", f"多周期频率最多 {MAX_FREQS} 个")
+    out: list[str] = []
+    for f in raw:
+        if not isinstance(f, str):
+            continue
+        tok = "bar_1min" if f == "bar_minute" else f
+        if tok not in _STRATEGY_FREQS:
+            raise ApiError(400, "FREQ_INVALID",
+                           f"不支持的频率 {f!r}（可选 {', '.join(_STRATEGY_FREQS)}）")
+        if tok not in out:
+            out.append(tok)
     if len(out) > MAX_FREQS:
         raise ApiError(400, "TOO_MANY_FREQS", f"多周期频率最多 {MAX_FREQS} 个")
     return out
+
+
+_MAX_AGE_MAX_MS = 7 * 24 * 3600 * 1000
+
+
+def _validate_strategy_event_sources(factors, trigger_on, stype: str):
+    """批232：策略因子槽 source / trigger_on 写侧校验（配置内部一致，接口能力由启动校验）。"""
+    from src.quant_common.event_sources import (
+        EVENT_SOURCES, STRATEGY_BAR_SOURCES, TICK_SOURCES, is_tick_source, normalize_source,
+    )
+    from src.strategy_framework.factor import FACTOR_INPUTS, get_factor, validate_dsl_expr
+    if stype == "python":
+        return list(factors or []), None
+    out: list[dict] = []
+    sources: set[str] = set()
+    seen: set[tuple[str, str]] = set()
+    for fc in factors or []:
+        if not isinstance(fc, dict):
+            raise ApiError(400, "FACTOR_SOURCE_INVALID", "factors 条目必须为对象")
+        name = fc.get("name") or fc.get("identifier") or ""
+        if not name:
+            raise ApiError(400, "FACTOR_SOURCE_INVALID", "factors 条目缺 name")
+        if name.startswith("dsl:"):
+            finput = "bar"
+            fwin = int(validate_dsl_expr(fc.get("expr") or name[4:]))
+        else:
+            entry = get_factor(name)
+            if not entry:
+                raise ApiError(400, "FACTOR_SOURCE_INVALID", f"未知因子 {name}")
+            finput = entry.get("input") or "bar"
+            fwin = int(entry.get("window") or 0)
+            if finput not in FACTOR_INPUTS or fwin <= 0:
+                raise ApiError(400, "FACTOR_SOURCE_INVALID", f"因子 {name} 契约非法")
+        raw_source = fc.get("source")
+        if not raw_source:
+            raise ApiError(400, "FACTOR_SOURCE_REQUIRED", f"因子槽 {name} 必须指定 source 事件源")
+        try:
+            source = normalize_source(str(raw_source))
+        except ValueError as e:
+            raise ApiError(400, "FACTOR_SOURCE_INVALID", f"因子槽 {name}: {e}") from e
+        if source not in EVENT_SOURCES:
+            raise ApiError(400, "FACTOR_SOURCE_INVALID", f"因子槽 {name}: 非法 source {source}")
+        if finput in TICK_SOURCES:
+            if source != finput:
+                raise ApiError(400, "FACTOR_SOURCE_INVALID",
+                               f"tick 因子 {name} 绑定 {finput}，source={source} 不匹配")
+        else:
+            if source not in STRATEGY_BAR_SOURCES or is_tick_source(source):
+                raise ApiError(400, "FACTOR_SOURCE_INVALID",
+                               f"bar 因子 {name} 只能绑定 bar 事件源，收到 {source}")
+        key = (name, source)
+        if key in seen:
+            raise ApiError(400, "FACTOR_SOURCE_INVALID", f"因子槽重复：({name}, {source})")
+        seen.add(key)
+        sources.add(source)
+        new_fc = dict(fc)
+        new_fc["name"] = name
+        new_fc["source"] = source
+        if "max_age_ms" in new_fc and new_fc["max_age_ms"] is not None:
+            ma = new_fc["max_age_ms"]
+            if isinstance(ma, bool) or not isinstance(ma, int) or ma <= 0 or ma > _MAX_AGE_MAX_MS:
+                raise ApiError(400, "FACTOR_SOURCE_INVALID",
+                               f"因子槽 {name} max_age_ms 必须为正整数且不超过 {_MAX_AGE_MAX_MS}")
+        else:
+            new_fc.pop("max_age_ms", None)
+        out.append(new_fc)
+    tval = trigger_on if isinstance(trigger_on, str) else None
+    if tval is not None:
+        tval = tval.strip() or None
+    if len(sources) > 1 and not tval:
+        raise ApiError(400, "STRATEGY_TRIGGER_REQUIRED",
+                       "多事件源策略必须指定 trigger_on（选择一个事件源或 any）")
+    if tval and tval != "any":
+        try:
+            tval = normalize_source(tval)
+        except ValueError as e:
+            raise ApiError(400, "STRATEGY_TRIGGER_INVALID", str(e)) from e
+        if tval not in sources:
+            raise ApiError(400, "STRATEGY_TRIGGER_INVALID",
+                           f"trigger_on={tval} 不在策略事件源集合 {sorted(sources)} 中")
+    return out, tval
 
 
 @router.get("/api/strategy")
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from FROM strategy_config ORDER BY read_only DESC, id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from, trigger_on FROM strategy_config ORDER BY read_only DESC, id")
         rows = cur.fetchall()
     refs_map = strategy_reference_counts()
     out = []
@@ -220,6 +316,7 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
             "template_key": r[23],
             "read_only": bool(r[24]),
             "derived_from": r[25] or "",
+            "trigger_on": r[26],
             "refs": refs_map.get(r[0], {"backtest": 0, "paper": 0, "live": 0, "total": 0}),
         })
     return out
@@ -258,6 +355,8 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
             raise ApiError(409, "STRATEGY_READONLY", "预置策略 ID 不可覆盖，请换一个策略 ID 或复制为新策略")
         raise ApiError(409, "STRATEGY_ID_EXISTS", f"策略 {req.id} 已存在")
     _validate_needs_supported(req.factors)
+    _factors_clean, _trigger_on = _validate_strategy_event_sources(
+        req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
     if req.type == "python":
         _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean)
@@ -265,10 +364,10 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
         try:
             conn.execute(
                 "INSERT INTO strategy_config (id, name, description, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
-                "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, factor_ids, derived_from) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, trigger_on, factor_ids, derived_from) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (req.id, req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
-                 jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
+                 jsonb(_factors_clean), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
                  req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
                  req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
                  req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
@@ -276,8 +375,9 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
                  int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
                  jsonb(_valid_freqs(req.freqs)),
                  bool(req.subscribes_tick),
+                 _trigger_on,
                  _build_factor_ids(
-                     req.factors,
+                     _factors_clean,
                      (req.params or {}).get("python_code", "")
                      if req.type == "python" else None,
                  ),
@@ -327,6 +427,8 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
     if _exists and _ro:
         raise ApiError(403, "STRATEGY_READONLY", "预置策略不可覆盖，请修改 ID/名称另存为新策略或复制为新策略")
     _validate_needs_supported(req.factors)
+    _factors_clean, _trigger_on = _validate_strategy_event_sources(
+        req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
     if req.type == "python":
         _validate_python_strategy(req.params.get("python_code", ""), _params_clean)
@@ -336,9 +438,9 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         conn.execute(
             "UPDATE strategy_config SET name=%s, description=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
             "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, signal_freq=%s, exec_freq=%s, "
-            "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, factor_ids=%s, updated_at=now() WHERE id=%s",
+            "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, trigger_on=%s, factor_ids=%s, updated_at=now() WHERE id=%s",
             (req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
-             jsonb(req.factors), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
+             jsonb(_factors_clean), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
@@ -346,14 +448,15 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
              int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
              jsonb(_valid_freqs(req.freqs)),
              bool(req.subscribes_tick),
+             _trigger_on,
              _build_factor_ids(
-                 req.factors,
+                 _factors_clean,
                  req.params.get("python_code", "") if req.type == "python" else None,
              ), sid))
         conn.commit()
     audit_log(payload["username"], "update_strategy", sid,
               old_value=json.dumps({"factors": old[0], "aggregator": old[1]}) if old else "",
-              new_value=json.dumps({"factors": req.factors, "aggregator": req.aggregator}))
+              new_value=json.dumps({"factors": _factors_clean, "aggregator": req.aggregator}))
     return {"id": sid, "status": "updated"}
 
 

@@ -31,7 +31,7 @@
           <template #default="{ row }">{{ typeLabel(row.type) }}</template>
         </el-table-column>
         <el-table-column prop="factors" :label="t('strategy.factorsCol')" min-width="280" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.factor_ids || '' }}</template>
+          <template #default="{ row }">{{ factorSlotSummary(row) }}</template>
         </el-table-column>
         <el-table-column prop="drive_freq" :label="t('strategy.freqCol')" width="100">
           <template #default="{ row }">{{ freqLabel(row.drive_freq) }}</template>
@@ -133,7 +133,16 @@
                 <el-option v-for="fac in availableFactors" :key="fac.identifier"
                            :label="pickLocalized(fac.name, locale, fac.identifier)" :value="fac.identifier" />
               </el-select>
-              <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 130px" />
+              <el-select v-model="f.source" :placeholder="t('strategy.phSource')" style="width: 170px"
+                         :disabled="sourceOptionsFor(f.name).length === 1">
+                <el-option v-for="s in sourceOptionsFor(f.name)" :key="s" :label="s" :value="s" />
+              </el-select>
+              <el-input-number v-model="f.weight" :min="0" :max="2" :step="0.1" :precision="2" style="width: 120px" />
+              <div class="ws-inline-field">
+                <span class="ws-field-label">{{ t('strategy.maxAgeMs') }}</span>
+                <el-input-number v-model="f.max_age_ms" :min="1" :step="1000" :precision="0"
+                                 :controls="false" :placeholder="t('strategy.maxAgeDefault')" style="width: 130px" />
+              </div>
               <IconBtn size="small" :icon="Delete" type="danger" :title="t('strategy.removeFactor')" @click="removeFactor(i)" />
             </div>
             <div v-if="factorSchema(f.name).length" class="factor-params">
@@ -143,6 +152,15 @@
               </div>
             </div>
           </div>
+          <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('strategy.triggerOn') }}</div>
+          <div class="ws-inline-field">
+            <span class="ws-field-label">{{ t('strategy.triggerOn') }}</span>
+            <el-select v-model="editForm.trigger_on" clearable :placeholder="t('strategy.triggerOnPlaceholder')" style="width: 240px">
+              <el-option v-for="s in triggerSourceOptions" :key="s"
+                         :label="s === 'any' ? t('strategy.triggerAny') : s" :value="s" />
+            </el-select>
+          </div>
+          <div class="ws-hint">{{ t('strategy.triggerOnHint') }}</div>
           <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('strategy.signalAgg') }}</div>
           <div style="display: flex; gap: var(--sp-6); align-items: center; flex-wrap: wrap">
             <div class="ws-inline-field">
@@ -332,7 +350,7 @@ const EMPTY_FORM = () => ({
   id: '', name: '', description: '', type: 'combo', adapter: 'xtp', enabled: true, derived_from: '',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
-  freqs: [], subscribes_tick: false,
+  freqs: [], subscribes_tick: false, trigger_on: null,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   parameterDefs: [],
   needsRows: [],
@@ -346,14 +364,52 @@ const snapshotOf = () => JSON.stringify({
   derived_from: editForm.value.derived_from,
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
   drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
-  subscribes_tick: editForm.value.subscribes_tick, pythonCode: editForm.value.pythonCode,
+  subscribes_tick: editForm.value.subscribes_tick, trigger_on: editForm.value.trigger_on,
+  pythonCode: editForm.value.pythonCode,
   parameterDefs: editForm.value.parameterDefs, needsRows: editForm.value.needsRows,
 })
 const markClean = () => { initialSnapshot.value = snapshotOf() }
 const formDirty = computed(() => workspaceOpen.value && snapshotOf() !== initialSnapshot.value)
 
 const FREQ_OPTIONS = ['bar_1min', 'bar_5min', 'bar_15min', 'bar_1h', 'bar_4h']
-const NEED_KINDS = ['bar_minute', 'bar_daily', 'bar_1min', 'bar_5min', 'bar_15min', 'bar_30min', 'bar_1h', 'bar_4h', 'static_list', 'tick_trade', 'tick_orderbook']
+const STRATEGY_BAR_SOURCES = ['bar_1min', 'bar_5min', 'bar_15min', 'bar_1h', 'bar_4h', 'bar_daily']
+const NEED_KINDS = ['bar_minute', 'bar_daily', 'bar_1min', 'bar_5min', 'bar_15min', 'bar_1h', 'bar_4h', 'static_list', 'tick_trade', 'tick_orderbook']
+const factorInputKind = (name) => {
+  const fac = availableFactors.value.find(x => x.identifier === name)
+  if (fac?.input) return fac.input
+  return 'bar'
+}
+const sourceOptionsFor = (name) => {
+  const kind = factorInputKind(name)
+  if (kind === 'tick_orderbook' || kind === 'tick_trade') return [kind]
+  return STRATEGY_BAR_SOURCES
+}
+const defaultBarSource = () => (editForm.value.drive_freq === 'bar_daily' ? 'bar_daily' : 'bar_1min')
+const copyFactorForEdit = (f) => {
+  const opts = sourceOptionsFor(f.name)
+  const src = f.source && opts.includes(f.source) ? f.source : (opts[0] || defaultBarSource())
+  return {
+    name: f.name, source: src, weight: f.weight,
+    params: { ...(f.params || {}) }, max_age_ms: f.max_age_ms ?? null,
+  }
+}
+const factorSlotSummary = (row) => {
+  if (row.type === 'python') return row.factor_ids || ''
+  const parts = parseStrategyFactors(row.factors)
+    .map(f => {
+      const nm = f.name || f.identifier || ''
+      if (!nm) return ''
+      return f.source ? nm + '@' + f.source : nm
+    })
+    .filter(Boolean)
+  return parts.length ? parts.join(', ') : (row.factor_ids || '')
+}
+const slotSources = computed(() => [...new Set((editForm.value.factors || [])
+  .map(f => f.source).filter(Boolean))])
+const triggerSourceOptions = computed(() => {
+  const srcs = slotSources.value
+  return srcs.length ? [...srcs, 'any'] : ['any']
+})
 const addNeedRow = () => {
   editForm.value.needsRows.push({ kind: 'bar_minute', window: 100 })
 }
@@ -382,9 +438,10 @@ const loadExtra = async () => {
 const runningTasksFor = (sid) => liveTasksAll.value.filter(x => x.strategy_id === sid && x.status === 'running')
 const runBacktest = (row) => { router.push({ path: '/backtest', query: { strategy: row.id } }) }
 const onCopy = (row) => {
-  const cfg = parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } }))
+  const cfg = parseStrategyFactors(row.factors).map(copyFactorForEdit)
   editForm.value = {
     ...EMPTY_FORM(),
+    trigger_on: row.trigger_on || null,
     id: row.id + '_copy',
     name: row.name + t('backtest.copySuffix'),
     description: row.description || '',
@@ -460,8 +517,9 @@ const openEdit = (row) => {
     adapter: row.adapter || 'xtp',
     enabled: row.enabled ?? true,
     derived_from: row.read_only ? (row.template_key || row.id) : (row.derived_from || ''),
-    factors: parseStrategyFactors(row.factors).map(f => ({ name: f.name, weight: f.weight, params: { ...(f.params || {}) } })),
+    factors: parseStrategyFactors(row.factors).map(copyFactorForEdit),
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
+    trigger_on: row.trigger_on || null,
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
     parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
     needsRows: needsFromParams(row.params),
@@ -476,10 +534,12 @@ const openEdit = (row) => {
   markClean()
 }
 
-const addFactor = () => { editForm.value.factors.push({ name: '', weight: 0.5, params: {} }) }
+const addFactor = () => { editForm.value.factors.push({ name: '', source: defaultBarSource(), weight: 0.5, params: {}, max_age_ms: null }) }
 const onFactorChange = (f) => {
   const fac = availableFactors.value.find(x => x.identifier === f.name)
   if (fac) f.params = { ...fac.params }
+  const opts = sourceOptionsFor(f.name)
+  if (!f.source || !opts.includes(f.source)) f.source = opts[0] || defaultBarSource()
 }
 const factorSchema = (name) => {
   const fac = availableFactors.value.find(x => x.identifier === name)
@@ -577,12 +637,25 @@ const saveEdit = async () => {
       adapter: editForm.value.adapter || 'xtp',
       symbol: '',
       enabled: editForm.value.enabled ?? true,
-      factors: isPython ? [] : editForm.value.factors.filter(f => f.name),
+      factors: isPython ? [] : editForm.value.factors.filter(f => f.name).map(f => {
+        const out = { name: f.name, source: f.source, weight: f.weight, params: { ...(f.params || {}) } }
+        if (f.max_age_ms != null && f.max_age_ms !== '') out.max_age_ms = Number(f.max_age_ms)
+        return out
+      }),
       aggregator: isPython ? {} : editForm.value.aggregator,
       params,
       drive_freq: editForm.value.drive_freq || 'bar_minute',
       freqs: editForm.value.freqs || [],
       subscribes_tick: !!editForm.value.subscribes_tick,
+      trigger_on: isPython ? null : (editForm.value.trigger_on || null),
+    }
+    if (!isPython) {
+      for (const f of payload.factors) {
+        if (!f.source) { ElMessage.error(t('strategy.sourceRequired')); return false }
+      }
+      if (slotSources.value.length > 1 && !payload.trigger_on) {
+        ElMessage.error(t('strategy.triggerRequired')); return false
+      }
     }
     if (createNew) {
       await createStrategy({ ...payload, risk: {} })

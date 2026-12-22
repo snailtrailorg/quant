@@ -33,6 +33,7 @@ class StrategyConfig(BaseModel):
     # 批203 通用多周期（前端实际写入这两字段）
     freqs: list = []
     subscribes_tick: bool = False
+    trigger_on: str | None = None   # 批232：多事件源 combo 显式触发源（token/any/空）
     derived_from: str = ""
 
 class InviteReq(BaseModel):
