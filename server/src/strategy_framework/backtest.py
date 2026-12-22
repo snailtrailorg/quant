@@ -175,14 +175,13 @@ class BacktestEngine:
         import copy as _copy
         _cfg_eff = _copy.copy(config)
         _cfg_eff.execution_rules = _rules
+        from .tick_policy import assert_backtest_allowed
+        try:
+            assert_backtest_allowed(config)
+        except ValueError as _e:
+            return BacktestResult(metrics={"error": str(_e)})
         strategy = Strategy.from_config(_cfg_eff, adapter)
         _rt = getattr(strategy, "_runtime", None)
-        from src.quant_common.event_sources import TICK_SOURCES
-        if _rt is not None:
-            _tick_used = sorted(_rt.required_sources() & set(TICK_SOURCES))
-            if _tick_used:
-                return BacktestResult(metrics={
-                    "error": f"TICK_NOT_BACKTESTABLE: tick 策略禁止回测（无历史 tick 回放），sources={_tick_used}"})
 
         # 批 119：daily_bars 供给契约（声明↔传参一致——双向响亮）
         from .factor import aggregate_needs

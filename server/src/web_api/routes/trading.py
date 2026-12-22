@@ -141,10 +141,24 @@ def create_live_task(body: dict = Body(...),
         row = cur.fetchone()
     if not row:
         raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
+    sc_params = json.loads(row[9]) if isinstance(row[9], str) else (row[9] or {})
+    try:
+        _sc_factors = row[6] if isinstance(row[6], list) else json.loads(row[6] or "[]")
+    except (ValueError, TypeError):
+        _sc_factors = []
+    # 批233：tick 策略仅支持 paper（建任务侧闸；独立于 backtest_verified，不可绕过）
+    from src.strategy_framework.tick_policy import assert_live_allowed
+    try:
+        assert_live_allowed({
+            "type": row[2], "factors": _sc_factors, "params": sc_params,
+            "trigger_on": row[18] if len(row) > 18 else None,
+            "subscribes_tick": bool(row[16]),
+        }, "paper" if is_paper else "live")
+    except ValueError as e:
+        raise ApiError(400, "TICK_LIVE_REQUIRES_HISTORICAL_REPLAY", str(e)) from e
     if not row[17]:
         raise ApiError(403, "STRATEGY_NOT_VERIFIED", "策略未通过回测验证，禁止实盘")
 
-    sc_params = json.loads(row[9]) if isinstance(row[9], str) else (row[9] or {})
     defs = sc_params.get("parameter_defs", [])
 
     # 校验参数定义

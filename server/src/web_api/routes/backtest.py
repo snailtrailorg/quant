@@ -246,7 +246,9 @@ def create_backtest_api(body: dict = Body(...),
                            f"symbol_params[{sym}] 不可包含 capital/commission/slippage（引擎只读全局参数）")
     # 批36a-4：validate_params_against_defs 接线（现状唯一未接的写端点——strategy/live-task 已接）
     with get_conn() as conn:
-        cur = conn.execute("SELECT params FROM strategy_config WHERE id=%s", (strategy_id,))
+        cur = conn.execute(
+            "SELECT params, factors, type, trigger_on, subscribes_tick "
+            "FROM strategy_config WHERE id=%s", (strategy_id,))
         srow = cur.fetchone()
         if not srow:
             raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
@@ -255,6 +257,22 @@ def create_backtest_api(body: dict = Body(...),
         sparams = srow[0] if isinstance(srow[0], dict) else _json.loads(srow[0] or "{}")
     except (ValueError, TypeError):
         sparams = {}
+    try:
+        import json as _json
+        _fraw = srow[1] if len(srow) > 1 else "[]"
+        _factors = _fraw if isinstance(_fraw, list) else _json.loads(_fraw or "[]")
+    except (ValueError, TypeError):
+        _factors = []
+    from src.strategy_framework.tick_policy import assert_backtest_allowed
+    try:
+        assert_backtest_allowed({
+            "type": srow[2] if len(srow) > 2 else "combo",
+            "factors": _factors, "params": sparams,
+            "trigger_on": srow[3] if len(srow) > 3 else None,
+            "subscribes_tick": bool(srow[4]) if len(srow) > 4 else False,
+        })
+    except ValueError as e:
+        raise ApiError(400, "TICK_NOT_BACKTESTABLE", str(e)) from e
     defs = sparams.get("parameter_defs") or []
     merged = dict(params)   # defs 校验面：run 级（symbol_params 仅策略参数覆盖——逐标的并入判定）
     for sym in symbols:

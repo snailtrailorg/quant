@@ -490,6 +490,12 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                          signal_freq=signal_freq or "", exec_freq=exec_freq or "",
                          freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick),
                          execution_rules=execution_rules, trigger_on=trigger_on)
+    from src.strategy_framework.tick_policy import assert_live_allowed
+    try:
+        assert_live_allowed(cfg, "paper" if is_paper else "live")
+    except ValueError as e:
+        logger.error("tick 策略实盘边界拒绝启动: %s", e)
+        sys.exit(EX_CONFIG)
     strategy = Strategy.from_config(cfg, adapter)
     strategy.market = iface.get("market")
     strategy.task_id = tid
@@ -810,6 +816,17 @@ def main():
     if _md == "direct":
         logger.error("md_mode=direct 已退役（批 6b，2026-09-01）：实盘行情统一 hub 模式。"
                      "请清除 live_task.params.md_mode 或 system_config.md_mode 的 direct 值")
+        sys.exit(EX_CONFIG)
+
+    # 批233：tick 策略仅允许 paper；live 启动前独立拦截（不可被 backtest_verified 绕过）
+    from src.strategy_framework.tick_policy import assert_live_allowed
+    try:
+        assert_live_allowed({
+            "type": s_type, "factors": factors, "params": params,
+            "trigger_on": trigger_on, "subscribes_tick": subscribes_tick,
+        }, task_mode)
+    except ValueError as e:
+        logger.error("tick 策略实盘边界拒绝启动: %s", e)
         sys.exit(EX_CONFIG)
 
     _run_hub_mode(sid=sid, tid=tid, name=name, s_type=s_type, symbol=symbol,

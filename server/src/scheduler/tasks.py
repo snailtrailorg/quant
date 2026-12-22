@@ -1768,6 +1768,40 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         r.set(pub_key + ":error", _msg)
         return {"status": "error", "error": _msg}
 
+    # 批233：tick 策略禁止回测（提交侧与执行侧双闸，防旧 job/直调绕过）
+    from src.strategy_framework.tick_policy import assert_backtest_allowed
+    try:
+        _probe_factors = json.loads(sc[0]) if sc[0] else []
+    except (ValueError, TypeError):
+        _probe_factors = []
+    try:
+        _probe_params = json.loads(sc[2]) if sc[2] else {}
+    except (ValueError, TypeError):
+        _probe_params = {}
+    try:
+        assert_backtest_allowed({
+            "type": sc[8] if len(sc) > 8 and sc[8] else "combo",
+            "factors": _probe_factors,
+            "params": _probe_params,
+            "trigger_on": sc[12] if len(sc) > 12 else None,
+            "subscribes_tick": bool(sc[11]) if len(sc) > 11 else False,
+        })
+    except ValueError as _e:
+        _msg = str(_e)
+        from datetime import datetime as _dtnow
+        _detail = json.dumps({"error": _msg, "logs": [{
+            "ts": _dtnow.now().isoformat(timespec="seconds"),
+            "level": "error", "msg": _msg}]}, ensure_ascii=False)
+        logger.error("回测子任务拒绝（tick 策略） run=%s symbol=%s: %s", run_id, symbol, _msg)
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE backtest_symbols SET status='error', result=%s WHERE run_id=%s AND symbol=%s",
+                (_detail, run_id, symbol))
+            _finalize_backtest_run_status(conn, run_id)
+            conn.commit()
+        r.set(pub_key + ":error", _msg)
+        return {"status": "error", "error": _msg}
+
     params = json.loads(rr[1])
     # per-symbol 参数覆盖（symbol_params 列，可能为 NULL）
     symbol_params_all = json.loads(rr[2]) if rr[2] else {}
