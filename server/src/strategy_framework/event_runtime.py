@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import time
 from dataclasses import dataclass, field
@@ -15,6 +16,8 @@ from typing import Any, Callable
 from src.quant_common.event_sources import (
     EVENT_SOURCES, TICK_SOURCES, is_tick_source, normalize_source,
 )
+
+logger = logging.getLogger("event_runtime")
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,74 @@ class GuardResult:
     ok: bool
     reason: str | None
     slots: dict[Any, FactorState] = field(default_factory=dict)
+
+
+class RuntimeMetrics:
+    """运行时核心可观测指标（批234）：事件计数/求值耗时与失败/槽状态/HOLD 原因/warmup/tick。"""
+
+    def __init__(self) -> None:
+        self.event_count: dict[str, int] = {}
+        self.event_count_by_symbol: dict[str, int] = {}
+        self.factor_eval_count: int = 0
+        self.factor_eval_error_count: int = 0
+        self.factor_eval_ms_total: float = 0.0
+        self.slot_status_count: dict[str, int] = {}
+        self.hold_reason_count: dict[str, int] = {}
+        self.warmup_duration_ms: float = 0.0
+        self.tick_feed_last_ts: dict[str, str] = {}
+        self.signal_count: int = 0
+        self.consecutive_hold_count: int = 0
+        self.last_hold_reason: str | None = None
+        self.long_hold_alert: bool = False
+        self.long_hold_threshold: int = 20
+
+    def incr_event(self, source: str, symbol: str) -> None:
+        self.event_count[source] = self.event_count.get(source, 0) + 1
+        self.event_count_by_symbol[symbol] = self.event_count_by_symbol.get(symbol, 0) + 1
+
+    def record_eval(self, ms: float, ok: bool) -> None:
+        self.factor_eval_count += 1
+        self.factor_eval_ms_total += float(ms)
+        if not ok:
+            self.factor_eval_error_count += 1
+
+    def set_slot_states(self, states: dict[Any, FactorState]) -> None:
+        counts: dict[str, int] = {}
+        for st in states.values():
+            counts[st.status] = counts.get(st.status, 0) + 1
+        self.slot_status_count = counts
+
+    def incr_hold(self, reason: str | None) -> None:
+        key = str(reason or "UNKNOWN")
+        self.hold_reason_count[key] = self.hold_reason_count.get(key, 0) + 1
+        self.consecutive_hold_count += 1
+        self.last_hold_reason = key
+        if self.consecutive_hold_count >= self.long_hold_threshold:
+            self.long_hold_alert = True
+
+    def reset_hold(self) -> None:
+        self.consecutive_hold_count = 0
+        self.last_hold_reason = None
+        self.long_hold_alert = False
+
+    def snapshot(self) -> dict:
+        n = self.factor_eval_count
+        return {
+            "event_count": dict(self.event_count),
+            "event_count_by_symbol": dict(self.event_count_by_symbol),
+            "factor_eval_count": n,
+            "factor_eval_ms": round(self.factor_eval_ms_total, 3),
+            "factor_eval_error_count": self.factor_eval_error_count,
+            "factor_eval_error_rate": round(self.factor_eval_error_count / n, 4) if n else 0.0,
+            "slot_status_count": dict(self.slot_status_count),
+            "hold_reason_count": dict(self.hold_reason_count),
+            "consecutive_hold_count": self.consecutive_hold_count,
+            "last_hold_reason": self.last_hold_reason,
+            "long_hold_alert": self.long_hold_alert,
+            "warmup_duration_ms": round(self.warmup_duration_ms, 3),
+            "tick_feed_last_ts": dict(self.tick_feed_last_ts),
+            "signal_count": self.signal_count,
+        }
 
 
 class Zone(str, Enum):
@@ -134,7 +205,8 @@ class FactorCache:
 class ReadinessGuard:
     @staticmethod
     def check(states: dict[Any, FactorState], now: float,
-              max_age_ms_by_key: dict[Any, int]) -> GuardResult:
+              max_age_ms_by_key: dict[Any, int], *,
+              market: str | None = None) -> GuardResult:
         for key, max_age_ms in max_age_ms_by_key.items():
             st = states.get(key)
             if st is None or st.status == "INIT":
@@ -153,6 +225,11 @@ class ReadinessGuard:
                 return GuardResult(False, "NOT_READY", dict(states))
             if max_age_ms is not None and max_age_ms > 0:
                 if now - float(st.updated_wall) > float(max_age_ms) / 1000.0:
+                    if market:
+                        from datetime import datetime, timezone
+                        from src.data_platform.specs import is_market_open
+                        if not is_market_open(market, datetime.fromtimestamp(float(now), timezone.utc)):
+                            continue   # 休市时段不误判 STALE（开市新事件恢复 READY）
                     return GuardResult(False, "STALE", dict(states))
         return GuardResult(True, None, dict(states))
 
@@ -315,11 +392,20 @@ class StrategyRuntime:
                  *, threshold_buy: float = 0.3, threshold_sell: float = -0.3,
                  trigger_on: str | None = None, tick_cooldown_s: float = 5.0,
                  default_max_age_ms: dict[str, int] | None = None,
-                 identity: Any = None):
+                 identity: Any = None, market: str | None = None,
+                 metrics: RuntimeMetrics | None = None):
         self.slots = list(slots)
         self.factor_provider = factor_provider
         self.trigger_on = trigger_on
         self.identity = identity if identity is not None else ""
+        self.market = market
+        self.metrics = metrics if metrics is not None else RuntimeMetrics()
+        from src.data_platform.specs import build_default_max_age_ms
+        _base_ttl = build_default_max_age_ms(market or "astock")
+        if default_max_age_ms is not None:
+            _base_ttl = {**_base_ttl, **dict(default_max_age_ms)}
+        default_max_age_ms = _base_ttl
+        self.default_max_age_ms = dict(default_max_age_ms)
         self.router = EventRouter(self.slots)
         self.cache = FactorCache(default_max_age_ms=default_max_age_ms)
         self.evaluator = FactorEvaluator(factor_provider, context_builder=self._build_context)
@@ -335,8 +421,11 @@ class StrategyRuntime:
             self._max_hist[slot.source] = max(self._max_hist.get(slot.source, 0), max(win, 1))
             key = slot_key(slot.name, slot.source, slot.params)
             self._weights[key] = float(slot.weight)
-            self._max_age_by_key[key] = slot.max_age_ms if slot.max_age_ms is not None \
-                else max_age_default.get(slot.source)
+            if slot.max_age_ms is not None:
+                self._max_age_by_key[key] = slot.max_age_ms
+            else:
+                self._max_age_by_key[key] = max_age_default.get(
+                    slot.source, max_age_default.get("_default"))
 
     def sources(self) -> set[str]:
         return self.router.sources()
@@ -376,13 +465,20 @@ class StrategyRuntime:
     def apply(self, event: Event, *, emit: bool = True, now: float | None = None):
         if not self.router.accept(event):
             return None
+        self.metrics.incr_event(event.source, event.symbol)
+        if is_tick_source(event.source):
+            self.metrics.tick_feed_last_ts[event.source] = str(event.event_ts)
         slots = self.router.route(event)
         hist = self._histories.setdefault(event.source, [])
         ts_now = time.time() if now is None else float(now)
         for slot in slots:
+            t0 = time.perf_counter()
             state = self.evaluator.evaluate(slot, event, hist, now=ts_now)
+            self.metrics.record_eval((time.perf_counter() - t0) * 1000.0,
+                                     state.status == "READY")
             self.cache.set(slot_key(slot.name, slot.source, slot.params), state)
         if slots:
+            self.metrics.set_slot_states(self.cache.get_all(self._weights.keys()))
             payload = dict(event.payload or {})
             payload.setdefault("ts", event.event_ts)
             payload.setdefault("symbol", event.symbol)
@@ -395,24 +491,36 @@ class StrategyRuntime:
         if self.trigger_on and self.trigger_on != "any" and event.source != self.trigger_on:
             return None
         states = self.cache.get_all(self._weights.keys())
-        guard = ReadinessGuard.check(states, ts_now, self._max_age_by_key)
+        self.metrics.set_slot_states(states)
+        guard = ReadinessGuard.check(states, ts_now, self._max_age_by_key,
+                                     market=event.market or self.market)
         if not guard.ok:
+            self.metrics.incr_hold(guard.reason)
+            logger.debug("runtime HOLD reason=%s source=%s symbol=%s",
+                         guard.reason, event.source, event.symbol)
             self.trigger.on_score(self.identity, event.source, None, ts_now)
             return None
         values: dict[str, float] = {}
         for key in self._weights:
             st = states.get(key)
             if st is None or st.value is None:
+                self.metrics.incr_hold("NOT_READY")
                 self.trigger.on_score(self.identity, event.source, None, ts_now)
                 return None
             values[key] = float(st.value)
         score = Aggregator.score(values, self._weights)
         if score is None:
+            self.metrics.incr_hold("INVALID")
             self.trigger.on_score(self.identity, event.source, None, ts_now)
             return None
-        return self.trigger.on_score(self.identity, event.source, score, ts_now)
+        self.metrics.reset_hold()
+        sig = self.trigger.on_score(self.identity, event.source, score, ts_now)
+        if sig is not None:
+            self.metrics.signal_count += 1
+        return sig
 
     def warmup(self, events: list[Event]) -> None:
+        t0 = time.perf_counter()
         self.router.reset()
         self.cache.reset()
         self.trigger.reset()
@@ -420,6 +528,10 @@ class StrategyRuntime:
         for ev in events:
             self.apply(ev, emit=False)
         self.trigger.reset()
+        self.metrics.warmup_duration_ms = (time.perf_counter() - t0) * 1000.0
+
+    def metrics_snapshot(self) -> dict:
+        return self.metrics.snapshot()
 
     def reset_zone(self) -> None:
         self.trigger.reset()

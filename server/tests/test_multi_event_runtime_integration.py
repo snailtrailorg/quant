@@ -122,7 +122,8 @@ def test_runtime_stale_and_error_hold_with_explicit_now():
     rt = StrategyRuntime(slots, provider, threshold_buy=0.5, threshold_sell=-0.5,
                          trigger_on="bar_1min")
     def _ev(ts, src="bar_1min"):
-        return Event("S", "astock", "a", "m", src, ts, 1.0, payload={"close": 1.0})
+        # 用 crypto 24/7 市场测 STALE（避免 A股休市时段跳过过期判定）
+        return Event("S", "crypto", "a", "m", src, ts, 1.0, payload={"close": 1.0})
     assert rt.apply(_ev("t0", "bar_5min"), now=10.0, emit=False) is None
     assert rt.apply(_ev("t0b", "bar_1min"), now=10.0) is not None   # BUY（两槽就绪）
     assert rt.apply(_ev("t2"), now=10.2) is None                    # 同区不重复

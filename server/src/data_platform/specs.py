@@ -12,14 +12,94 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
-from datetime import datetime
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from src.data_platform.db import get_conn
 from src.quant_common.markets import ASSET_CATEGORIES, MARKETS
 
 logger = logging.getLogger(__name__)
+
+# 批234：MarketProfile 默认参数单源（缺省值集中声明，测试钉死）
+BAR_PERIOD_MS: dict[str, int] = {
+    "bar_1min": 60_000, "bar_5min": 300_000, "bar_15min": 900_000,
+    "bar_30min": 1_800_000, "bar_1h": 3_600_000, "bar_4h": 14_400_000,
+    "bar_daily": 86_400_000,
+}
+BAR_MAX_AGE_GRACE_MS = 120_000
+_TICK_DEFAULT_MAX_AGE_MS: dict[str, dict[str, int]] = {
+    "astock": {"tick_trade": 5_000, "tick_orderbook": 5_000},
+    "crypto": {"tick_trade": 10_000, "tick_orderbook": 10_000},
+}
+DEFAULT_MAX_AGE_FALLBACK_MS = 60_000
+
+_ACTIVE_SESSION_PHASES = frozenset({"auction", "open", "close_auct"})
+
+
+def build_default_max_age_ms(market: str) -> dict[str, int]:
+    """按市场与事件源生成默认新鲜度阈值（bar=周期+宽限；tick=秒级）。"""
+    out = {src: period + BAR_MAX_AGE_GRACE_MS for src, period in BAR_PERIOD_MS.items()}
+    out.update(_TICK_DEFAULT_MAX_AGE_MS.get(market, _TICK_DEFAULT_MAX_AGE_MS["astock"]))
+    return out
+
+
+def _parse_tz(tz: str) -> timezone | ZoneInfo:
+    txt = str(tz or "UTC").strip()
+    if txt.upper() in ("UTC", "Z", "GMT"):
+        return timezone.utc
+    m = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", txt)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        delta = timedelta(hours=int(m.group(2)), minutes=int(m.group(3))) * sign
+        return timezone(delta)
+    try:
+        return ZoneInfo(txt)
+    except Exception:  # noqa: BLE001
+        return timezone.utc
+
+
+def _to_dt(ts, tzinfo) -> datetime | None:
+    if isinstance(ts, datetime):
+        dt = ts
+    elif isinstance(ts, date):
+        dt = datetime.combine(ts, time(0, 0), tzinfo=timezone.utc)
+    else:
+        s = str(ts or "").strip()
+        if not s:
+            return None
+        s = s.replace("Z", "+00:00")
+        dt = None
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    dt = datetime.strptime(s, fmt)
+                    break
+                except ValueError:
+                    dt = None
+        if dt is None:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(tzinfo)
+
+
+def _to_day(day) -> date | None:
+    if isinstance(day, datetime):
+        return day.date()
+    if isinstance(day, date):
+        return day
+    s = str(day or "").strip()[:10]
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s)
+    except ValueError:
+        return None
 
 _SESSION_OF_MARKET = {"astock": "astock_main", "crypto": "crypto_247"}
 _CACHE: dict[tuple, object] = {}
@@ -74,10 +154,111 @@ class MarketSpec:
     anchor: str
     sessions: list[dict]
     channels: list[str]
+    default_max_age_ms: dict[str, int] = field(default_factory=dict)
+    bar_period_ms: dict[str, int] = field(default_factory=dict)
 
     @classmethod
     def of(cls, market: str, phase: str | None = None) -> "MarketSpec":
         return _cached("market", market, lambda: _load_market(market))
+
+    def tzinfo(self):
+        return _parse_tz(self.tz)
+
+    def day_key(self, ts) -> str | None:
+        dt = _to_dt(ts, self.tzinfo())
+        return dt.strftime("%Y-%m-%d") if dt is not None else None
+
+    def is_trading_day(self, day) -> bool:
+        d = _to_day(day)
+        if d is None:
+            return False
+        if self.calendar in ("none", "", "always"):
+            return True
+        if self.calendar == "trade_cal":
+            try:
+                with get_conn() as conn:
+                    row = conn.execute(
+                        "SELECT is_open FROM trade_cal WHERE exchange='SSE' AND cal_date=%s",
+                        (d,)).fetchone()
+                if row is not None:
+                    return bool(row[0])
+            except Exception as e:  # noqa: BLE001 —— DB 抖动回落 weekday（保守而非误报停市）
+                logger.warning("trade_cal 查询失败（回落 weekday 判定）%s: %s", d, e)
+        return d.weekday() < 5
+
+    def is_open_at(self, ts=None) -> bool:
+        tz = self.tzinfo()
+        if ts is None:
+            dt = datetime.now(timezone.utc).astimezone(tz)
+        elif isinstance(ts, (int, float)):
+            dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(tz)
+        else:
+            dt = _to_dt(ts, tz)
+            if dt is None:
+                return False
+        if not self.is_trading_day(dt.date()):
+            return False
+        sessions = self.sessions
+        if not sessions:
+            skel = (MARKETS.get(self.market) or {}).get("sessions_skeleton")
+            if skel == "24x7":
+                return True
+            if skel:
+                hm = dt.hour * 60 + dt.minute
+                for op, cl in skel:
+                    o = int(op.split(":")[0]) * 60 + int(op.split(":")[1])
+                    c = int(cl.split(":")[0]) * 60 + int(cl.split(":")[1])
+                    if o <= hm <= c:
+                        return True
+                return False
+            return True
+        hm = dt.hour * 60 + dt.minute
+        for s in sessions:
+            phase = s.get("phase")
+            if phase and phase not in _ACTIVE_SESSION_PHASES:
+                continue
+            try:
+                st = str(s.get("start", "")).split(":")
+                en = str(s.get("end", "")).split(":")
+                o = int(st[0]) * 60 + int(st[1])
+                c = int(en[0]) * 60 + int(en[1])
+            except (ValueError, IndexError):
+                continue
+            if c >= 24 * 60:
+                c = 24 * 60 - 1
+            if o <= hm <= c:
+                return True
+        return False
+
+    def get_default_max_age_ms(self, source: str) -> int:
+        tok = str(source or "")
+        try:
+            from src.quant_common.event_sources import normalize_source
+            tok = normalize_source(tok)
+        except ValueError:
+            pass
+        if tok in self.default_max_age_ms:
+            return int(self.default_max_age_ms[tok])
+        if tok in self.bar_period_ms:
+            return int(self.bar_period_ms[tok]) + BAR_MAX_AGE_GRACE_MS
+        base = build_default_max_age_ms(self.market)
+        return int(base.get(tok, DEFAULT_MAX_AGE_FALLBACK_MS))
+
+
+def day_key(ts, market: str) -> str | None:
+    return MarketSpec.of(market).day_key(ts)
+
+
+def is_trading_day(day, market: str) -> bool:
+    return MarketSpec.of(market).is_trading_day(day)
+
+
+def is_market_open(market: str, ts=None) -> bool:
+    return MarketSpec.of(market).is_open_at(ts)
+
+
+def get_default_max_age_ms(market: str, source: str) -> int:
+    return MarketSpec.of(market).get_default_max_age_ms(source)
 
 
 @dataclass(frozen=True)
@@ -157,7 +338,9 @@ def _load_market(market: str) -> MarketSpec:
     except Exception:
         pass
     channels = list((sk.get("channels") or {}).keys())
-    return MarketSpec(market, tz, calendar, anchor, sessions, channels)
+    return MarketSpec(market, tz, calendar, anchor, sessions, channels,
+                      default_max_age_ms=build_default_max_age_ms(market),
+                      bar_period_ms=dict(BAR_PERIOD_MS))
 
 
 def _parse_t_plus(trade_phase: str | None) -> int:

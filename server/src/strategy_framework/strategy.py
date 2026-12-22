@@ -355,6 +355,7 @@ class Strategy:
             threshold_buy=config.aggregator.get("threshold_buy", 0.3),
             threshold_sell=config.aggregator.get("threshold_sell", -0.3),
             trigger_on=trigger_on,
+            market=self._event_identity()[3] or None,
         )
 
     def _event_identity(self) -> tuple:
@@ -394,6 +395,11 @@ class Strategy:
             price = payload.get("close") or payload.get("last_price") or 0.0
             self.emit_signal(sig, price)
         return sig
+
+    def runtime_metrics(self) -> dict:
+        """批234：combo 运行时指标快照（无 combo 运行时返回空 dict）。"""
+        rt = getattr(self, "_runtime", None)
+        return rt.metrics_snapshot() if rt is not None else {}
 
     def warmup_events(self, events) -> None:
         """无发单预热：重置缓存并按事件时序回放直到槽位 READY。"""
