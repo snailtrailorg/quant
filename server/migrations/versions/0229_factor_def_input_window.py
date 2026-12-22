@@ -73,6 +73,8 @@ def _infer_window(ftype: str, code: str, needs: dict) -> int:
 
 def upgrade() -> None:
     conn = op.get_bind()
+    # 0197 只读守卫：模板行（read_only=true）禁止普通 UPDATE；迁移专用 GUC（设计通道，非绕过）
+    conn.execute(sa.text("SET LOCAL quant.allow_template_write='on'"))
     op.execute("ALTER TABLE factor_def ADD COLUMN IF NOT EXISTS input TEXT")
     op.execute('ALTER TABLE factor_def ADD COLUMN IF NOT EXISTS "window" INTEGER')
     rows = conn.execute(sa.text(
@@ -113,6 +115,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     conn = op.get_bind()
+    conn.execute(sa.text("SET LOCAL quant.allow_template_write='on'"))
     op.execute("ALTER TABLE factor_def ADD COLUMN IF NOT EXISTS needs JSONB")
     rows = conn.execute(sa.text(
         'SELECT identifier, type, input, "window" FROM factor_def')).fetchall()
