@@ -306,3 +306,120 @@ class WarmupManager:
                 if not is_tick_source(ev.source):
                     h.append(dict(ev.payload or {}))
             # emit=True 由上层策略 runtime 调 TriggerPolicy；本内核不直接发单
+
+
+class StrategyRuntime:
+    """组合策略事件运行时装配：路由/求值/缓存/门控/固定分母聚合/edge/预热。"""
+
+    def __init__(self, slots: list[SlotSpec], factor_provider: Callable[[str], dict | None],
+                 *, threshold_buy: float = 0.3, threshold_sell: float = -0.3,
+                 trigger_on: str | None = None, tick_cooldown_s: float = 5.0,
+                 default_max_age_ms: dict[str, int] | None = None,
+                 identity: Any = None):
+        self.slots = list(slots)
+        self.factor_provider = factor_provider
+        self.trigger_on = trigger_on
+        self.identity = identity if identity is not None else ""
+        self.router = EventRouter(self.slots)
+        self.cache = FactorCache(default_max_age_ms=default_max_age_ms)
+        self.evaluator = FactorEvaluator(factor_provider, context_builder=self._build_context)
+        self.trigger = TriggerPolicy(threshold_buy, threshold_sell, trigger_on, tick_cooldown_s)
+        self._histories: dict[str, list[dict]] = {}
+        self._max_hist: dict[str, int] = {}
+        self._weights: dict[str, float] = {}
+        self._max_age_by_key: dict[str, int | None] = {}
+        max_age_default = dict(default_max_age_ms or {})
+        for slot in self.slots:
+            entry = factor_provider(slot.name) or {}
+            win = int(entry.get("window") or 0)
+            self._max_hist[slot.source] = max(self._max_hist.get(slot.source, 0), max(win, 1))
+            key = slot_key(slot.name, slot.source, slot.params)
+            self._weights[key] = float(slot.weight)
+            self._max_age_by_key[key] = slot.max_age_ms if slot.max_age_ms is not None \
+                else max_age_default.get(slot.source)
+
+    def sources(self) -> set[str]:
+        return self.router.sources()
+
+    def required_sources(self) -> set[str]:
+        out = set(self.router.sources())
+        if self.trigger_on and self.trigger_on != "any":
+            out.add(self.trigger_on)
+        return out
+
+    def _build_context(self, slot: SlotSpec, event: Event, history: list[dict], entry: dict):
+        from src.quant_common.event_sources import is_tick_source
+        win = int(entry.get("window") or 0) or None
+        payload = dict(event.payload or {})
+        if is_tick_source(slot.source):
+            from src.data_platform.factor_data import FactorDataStore
+            ev = dict(payload)
+            ev.setdefault("ts", event.event_ts)
+            events = [dict(h) for h in history] + [ev]
+            store = FactorDataStore(bar_ts=event.event_ts)
+            store.set_tick_events(slot.source, events)
+            px = float(ev.get("last_price") or ev.get("close") or 0.0)
+            from .factor import BarContext
+            return BarContext(close=px, high=px, low=px, open=px,
+                              volume=float(ev.get("volume") or 0.0),
+                              symbol=event.symbol, bar_ts=event.event_ts,
+                              data=store, bound_input=slot.source, bound_window=win)
+        from .factor import build_bar_ctx
+        bar = dict(payload)
+        bar.setdefault("ts", event.event_ts)
+        bar.setdefault("symbol", event.symbol)
+        for k in ("open", "high", "low", "close", "volume"):
+            bar.setdefault(k, 0.0)
+        return build_bar_ctx(bar, [dict(h) for h in history], drive_freq=slot.source,
+                             data=None, bound_input=slot.source, bound_window=win)
+
+    def apply(self, event: Event, *, emit: bool = True, now: float | None = None):
+        if not self.router.accept(event):
+            return None
+        slots = self.router.route(event)
+        hist = self._histories.setdefault(event.source, [])
+        ts_now = time.time() if now is None else float(now)
+        for slot in slots:
+            state = self.evaluator.evaluate(slot, event, hist, now=ts_now)
+            self.cache.set(slot_key(slot.name, slot.source, slot.params), state)
+        if slots:
+            payload = dict(event.payload or {})
+            payload.setdefault("ts", event.event_ts)
+            payload.setdefault("symbol", event.symbol)
+            hist.append(payload)
+            max_len = self._max_hist.get(event.source, 0)
+            if max_len > 0 and len(hist) > max_len:
+                del hist[:-max_len]
+        if not emit:
+            return None
+        if self.trigger_on and self.trigger_on != "any" and event.source != self.trigger_on:
+            return None
+        states = self.cache.get_all(self._weights.keys())
+        guard = ReadinessGuard.check(states, ts_now, self._max_age_by_key)
+        if not guard.ok:
+            self.trigger.on_score(self.identity, event.source, None, ts_now)
+            return None
+        values: dict[str, float] = {}
+        for key in self._weights:
+            st = states.get(key)
+            if st is None or st.value is None:
+                self.trigger.on_score(self.identity, event.source, None, ts_now)
+                return None
+            values[key] = float(st.value)
+        score = Aggregator.score(values, self._weights)
+        if score is None:
+            self.trigger.on_score(self.identity, event.source, None, ts_now)
+            return None
+        return self.trigger.on_score(self.identity, event.source, score, ts_now)
+
+    def warmup(self, events: list[Event]) -> None:
+        self.router.reset()
+        self.cache.reset()
+        self.trigger.reset()
+        self._histories.clear()
+        for ev in events:
+            self.apply(ev, emit=False)
+        self.trigger.reset()
+
+    def reset_zone(self) -> None:
+        self.trigger.reset()

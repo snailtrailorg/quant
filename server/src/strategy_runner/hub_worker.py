@@ -30,6 +30,20 @@ HB_KEY = "iface:hb:md"            # 前缀常量（per-md 键 iface:hb:md:{md_co
 STALE_PUB_S = 60             # pub_ts 超龄丢弃（R-DL3）
 
 
+def _py_wants_daily_only(strategy) -> bool:
+    """Python 策略日线驱动（drive_freq=bar_daily 且 freqs 无分钟周期/不订阅 tick）。"""
+    cfg = getattr(strategy, "config", None)
+    if getattr(cfg, "type", None) != "python":
+        return False
+    drive = str(getattr(cfg, "drive_freq", "") or "").lower()
+    freqs = [str(f) for f in (getattr(cfg, "freqs", None) or [])]
+    if drive not in ("bar_daily", "bar_1d") and "bar_daily" not in freqs and "bar_1d" not in freqs:
+        return False
+    if any(f in ("bar_1min", "bar_minute", "bar_5min", "bar_15min", "bar_1h", "bar_4h") for f in freqs):
+        return False
+    return not getattr(strategy, "subscribes_tick", False)
+
+
 def _crypto_provider(symbol: str) -> str | None:
     """加密 symbol 后缀 → provider（DataBus 暖机 source 路由用——multi-source 架构的
     provider 任务级路由，非键域判定）。批 66b：键判定退役 account_id 单一谓词后，
@@ -469,6 +483,12 @@ def run(ctx: dict) -> None:
         raise ValueError("ctx.account_id required（td_code）")
     md_code = ctx.get("md_code") or account_id   # 行情键身份（md_code；缺省回落 account_id 兼容测试）
     strategy, adapter = ctx["strategy"], ctx["adapter"]
+    try:
+        strategy.market = market
+        strategy.md_code = md_code
+        strategy.task_id = tid
+    except Exception:  # noqa: BLE001
+        pass
     ee = ctx["event_engine"]          # 评审 C1：键名统一
     exec_port = ctx["exec_port"]      # 172b：事件推送走 ExecutionPort（必填，禁回落直注册）
     td_api = ctx.get("td_api")
@@ -725,7 +745,55 @@ def run(ctx: dict) -> None:
         try:
             # 批203 通用多周期：按策略声明 freqs 分发，每 freq 用真实聚合 bar + 独立 history
             _freqs = list(getattr(strategy, "freqs", None) or [])
-            if _freqs:
+            _rt = getattr(strategy, "_runtime", None)
+            sig = None
+            if _rt is not None:
+                from src.strategy_framework.event_runtime import Event
+                _needed = _rt.required_sources()
+                _ev_payload = dict(bar)
+                _ev_payload.setdefault("symbol", strategy.symbol)
+                if "bar_1min" in _needed:
+                    ev = Event(symbol=strategy.symbol, market=market, account_id=str(account_id),
+                               md_code=str(md_code), source="bar_1min",
+                               event_ts=str(bar.get("ts") or ""), recv_ts=time.time(),
+                               payload=_ev_payload)
+                    sig = strategy.process_event(ev)
+                _need_mf = {tok for tok in _needed
+                            if tok in ("bar_5min", "bar_15min", "bar_1h", "bar_4h")}
+                if _need_mf:
+                    try:
+                        _closed = _mf_agg_worker.on_bar(bar)
+                    except Exception:  # noqa: BLE001
+                        _closed = {}
+                    for out_freq, fbar in _closed.items():
+                        ftoken = "bar_1h" if out_freq == "1H" else f"bar_{out_freq}"
+                        if ftoken in _needed:
+                            _freq_hist.setdefault(ftoken, []).append(fbar)
+                            if len(_freq_hist[ftoken]) > hist_window:
+                                _freq_hist[ftoken].pop(0)
+                            fbp = dict(fbar)
+                            fbp.setdefault("symbol", strategy.symbol)
+                            sig = strategy.process_event(Event(
+                                symbol=strategy.symbol, market=market, account_id=str(account_id),
+                                md_code=str(md_code), source=ftoken,
+                                event_ts=str(fbar.get("ts") or ""), recv_ts=time.time(),
+                                payload=fbp))
+                    for fsym, ffreq, fbar in _mf_agg_worker.pop_day_end():
+                        ft = "bar_1h" if ffreq == "1H" else f"bar_{ffreq}"
+                        if ft in _needed:
+                            _freq_hist.setdefault(ft, []).append(fbar)
+                            fbp = dict(fbar)
+                            fbp.setdefault("symbol", strategy.symbol)
+                            sig = strategy.process_event(Event(
+                                symbol=strategy.symbol, market=market, account_id=str(account_id),
+                                md_code=str(md_code), source=ft,
+                                event_ts=str(fbar.get("ts") or ""), recv_ts=time.time(),
+                                payload=fbp))
+                    try:  # 重启恢复：每次多周期收盘后刷新快照
+                        r.set(_freq_snap_key, json.dumps(_freq_hist, default=str), ex=86400)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("多周期序列视图快照保存跳过: %s", tid)
+            elif _freqs:
                 # 1min 驱动：直接用本 bar + 主 history
                 if any(f in ("bar_1min", "bar_minute", "bar_daily", "bar_1d") for f in _freqs):
                     for f in _freqs:
@@ -753,6 +821,8 @@ def run(ctx: dict) -> None:
                     r.set(_freq_snap_key, json.dumps(_freq_hist, default=str), ex=86400)
                 except Exception:  # noqa: BLE001
                     logger.debug("多周期序列视图快照保存跳过: %s", tid)
+            elif _py_wants_daily_only(strategy):
+                sig = None   # 批231：Python 日线策略由 _daily_feed 收盘事件驱动
             else:
                 sig = strategy.on_bar(bar, list(history))
         finally:
@@ -1128,11 +1198,112 @@ def run(ctx: dict) -> None:
                lambda: _halt_edge_once(adapter, halt_state, sid, account_id, closing))
     loop.every("factor-recalc", 5.0, lambda: trading.recalc_hook(r, _rewarm, history))  # 因子重算+热重载
 
+    # 批231：bar_daily 收盘事件供给（消费 hub:daily:{md_code}:{symbol} 流）
+    _daily_state: dict = {"last_ts": ""}
+
+    def _daily_feed():
+        try:
+            rt = getattr(strategy, "_runtime", None)
+            wants = ("bar_daily" in rt.required_sources()) if rt is not None \
+                else _py_wants_daily_only(strategy)
+            if not wants:
+                return
+            try:
+                entries = r.xrevrange(f"hub:daily:{md_code}:{strategy.symbol}", count=50)
+            except Exception:  # noqa: BLE001
+                entries = []
+            if not entries:
+                return
+            for _mid, fields in reversed(list(entries)):
+                raw = fields.get("event") if isinstance(fields, dict) else None
+                if not raw:
+                    continue
+                try:
+                    dev = json.loads(raw)
+                except Exception:  # noqa: BLE001
+                    continue
+                ts = str(dev.get("ts") or dev.get("event_ts") or "")
+                if not ts or ts <= _daily_state.get("last_ts", ""):
+                    continue
+                _daily_state["last_ts"] = ts
+                if rt is not None:
+                    from src.strategy_framework.event_runtime import Event
+                    payload = {k: dev.get(k) for k in (
+                        "open", "high", "low", "close", "volume", "amount", "day", "symbol", "ts")}
+                    payload.setdefault("symbol", strategy.symbol)
+                    event = Event(symbol=strategy.symbol, market=market,
+                                  account_id=str(account_id), md_code=str(md_code),
+                                  source="bar_daily", event_ts=ts, recv_ts=time.time(),
+                                  payload=payload)
+                    strategy.process_event(event)
+                else:
+                    bar = {"ts": ts, "symbol": strategy.symbol,
+                           "open": float(dev.get("open") or 0),
+                           "high": float(dev.get("high") or 0),
+                           "low": float(dev.get("low") or 0),
+                           "close": float(dev.get("close") or 0),
+                           "volume": float(dev.get("volume") or 0)}
+                    hist_d = _daily_state.setdefault("hist", [])
+                    strategy.on_bar(bar, list(hist_d), freq="bar_daily")
+                    hist_d.append(bar)
+                    if len(hist_d) > hist_window:
+                        hist_d.pop(0)
+        except Exception as e:  # noqa: BLE001
+            _now = time.time()
+            if _now - _daily_state.get("_err_ts", 0) > 60:
+                _daily_state["_err_ts"] = _now
+                logger.warning("日线事件供给/分发异常: %s", e)
+
+    loop.every("daily-feed", 1.0, _daily_feed)
+
     # 批203：tick 事件供给（仅声明订阅 tick / tick_factor 的策略）
     _tick_state: dict = {}
 
     def _tick_feed():
         try:
+            rt = getattr(strategy, "_runtime", None)
+            if rt is not None:
+                from src.quant_common.event_sources import TICK_SOURCES
+                from src.data_platform.factor_data import FactorDataStore
+                from src.strategy_framework.event_runtime import Event
+                needed_tick = sorted(rt.required_sources() & set(TICK_SOURCES))
+                if not needed_tick:
+                    return
+                store = getattr(strategy, "_factor_data", None)
+                if store is None:
+                    store = FactorDataStore()
+                    strategy._factor_data = store
+                store.load_tick_events(strategy.symbol, md_code, 500, kinds=tuple(needed_tick))
+                last_map = _tick_state.setdefault("_last_ts", {})
+                for kind in needed_tick:
+                    series = store.tick_series(kind, 500)
+                    if not series:
+                        continue
+                    if kind not in last_map:
+                        for ev_dict in series:
+                            ets = str(ev_dict.get("ts") or "")
+                            if not ets:
+                                continue
+                            ev = Event(symbol=strategy.symbol, market=market,
+                                       account_id=str(account_id), md_code=str(md_code),
+                                       source=kind, event_ts=ets, recv_ts=time.time(),
+                                       payload=dict(ev_dict))
+                            strategy.process_event(ev, emit=False)   # 首填窗口不发单
+                        last_map[kind] = str(series[-1].get("ts") or "")
+                        continue
+                    cur_last = last_map.get(kind, "")
+                    for ev_dict in series:
+                        ets = str(ev_dict.get("ts") or "")
+                        if not ets or ets <= cur_last:
+                            continue
+                        cur_last = ets
+                        ev = Event(symbol=strategy.symbol, market=market,
+                                   account_id=str(account_id), md_code=str(md_code),
+                                   source=kind, event_ts=ets, recv_ts=time.time(),
+                                   payload=dict(ev_dict))
+                        strategy.process_event(ev)
+                    last_map[kind] = cur_last
+                return
             needs = getattr(strategy, "needs", {}) or {}
             wants_tick = (getattr(strategy, "subscribes_tick", False) or
                           any(str(k).startswith("tick_") for k in needs))

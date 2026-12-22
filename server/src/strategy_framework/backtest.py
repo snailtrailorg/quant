@@ -176,11 +176,19 @@ class BacktestEngine:
         _cfg_eff = _copy.copy(config)
         _cfg_eff.execution_rules = _rules
         strategy = Strategy.from_config(_cfg_eff, adapter)
+        _rt = getattr(strategy, "_runtime", None)
+        from src.quant_common.event_sources import TICK_SOURCES
+        if _rt is not None:
+            _tick_used = sorted(_rt.required_sources() & set(TICK_SOURCES))
+            if _tick_used:
+                return BacktestResult(metrics={
+                    "error": f"TICK_NOT_BACKTESTABLE: tick 策略禁止回测（无历史 tick 回放），sources={_tick_used}"})
 
         # 批 119：daily_bars 供给契约（声明↔传参一致——双向响亮）
         from .factor import aggregate_needs
         _needs = aggregate_needs(strategy)
         _dn = int(_needs.get("bar_daily", 0))
+        _combo_daily_self = bool(_rt is not None and "bar_daily" in _rt.required_sources())
         if _dn > 0 and not daily_bars:
             # 批 119（独立补审 P1-4）：回测当前**只有日线驱动**（tasks/web 恒拉 kind=bar_daily）
             # ⇒ daily_history 天然=驱动序列自身（builder 按 bar_ts 日界沿裁「严格昨日往前 N 根」），
@@ -190,6 +198,8 @@ class BacktestEngine:
             if str(_bf).lower() in ("1d", "1dutc", "day"):
                 daily_bars = bars
                 logger.info("needs bar_daily=%d：回测日线驱动 ⇒ daily_history 取驱动序列自身", _dn)
+            elif _combo_daily_self:
+                pass   # 批231：combo bar_daily 槽由分钟 bar 按交易日聚合派生，不强制另传
             else:
                 raise ValueError(
                     f"needs 声明 bar_daily={_dn} 但回测是 {_bf} 驱动且未传 daily_bars——"
@@ -202,7 +212,8 @@ class BacktestEngine:
 
         # 批197：因子数据能力门面（ctx.data）。underlying_bars 可显式传入；未传则按
         # needs 自动预取，as_of=回测最后一根 bar 时间（不是 now），逐 bar 由门面裁窗。
-        if _needs.get("static_list") or "bar_daily" in _needs:
+        # 批231：combo 事件运行时只读绑定源窗口，不依赖 ctx.data 预取。
+        if _rt is None and (_needs.get("static_list") or "bar_daily" in _needs):
             from src.data_platform.factor_data import prefetch_factor_data
             from datetime import datetime as _dt
             _last_ts = bars[-1].get("ts") if bars else None
@@ -287,9 +298,57 @@ class BacktestEngine:
                 freqs=("5min", "15min", "30min", "1H", "4h"),
                 session_anchor=None if _bars_market == "crypto" else 570)
             _fhist: dict[str, list[dict]] = {}
+            # 批231：combo 事件运行时回测分支
+            _rt_sources = _rt.required_sources() if _rt is not None else set()
+            _mf_map = {"bar_5min": "5min", "bar_15min": "15min", "bar_1h": "1H", "bar_4h": "4h"}
+            _need_mf = {tok: of for tok, of in _mf_map.items() if tok in _rt_sources}
+            _mf_rt = None
+            if _need_mf:
+                _mf_rt = MultiFreqAggregator(freqs=tuple(_need_mf.values()),
+                                             session_anchor=None if _bars_market == "crypto" else 570)
+            _bars_freq_tag = str(bars[0].get("freq", "")).lower() if bars else ""
+            _daily_driven = (str(getattr(config, "drive_freq", "") or "").lower() in ("bar_daily", "bar_1d")
+                             or _bars_freq_tag in ("1d", "1dutc", "day"))
+            _daily_acc = None
+            if _rt is not None and "bar_daily" in _rt_sources and not _daily_driven:
+                from src.data_platform.daily_events import DailyBarAccumulator
+                _daily_acc = DailyBarAccumulator(
+                    market=_bars_market or "astock", account_id="backtest", md_code="backtest")
+            if _rt is not None:
+                strategy.market = _bars_market or None
+                strategy.md_code = "backtest"
             for i, bar in enumerate(bars):
                 adapter.set_bar(bar)
-                if _freqs:
+                if _rt is not None:
+                    _payload = dict(bar)
+                    _payload.setdefault("symbol", config.symbol)
+                    _ets = str(bar.get("ts") or "")
+                    if _bars_driven_ev := _daily_driven:
+                        if "bar_daily" in _rt_sources:
+                            strategy.process_event(strategy._make_event("bar_daily", _ets, _payload))
+                    else:
+                        if _daily_acc is not None:
+                            for dev in _daily_acc.on_bar(_payload):
+                                strategy.process_event(
+                                    strategy._make_event("bar_daily", str(dev.get("ts") or ""), dev))
+                        if "bar_1min" in _rt_sources:
+                            strategy.process_event(strategy._make_event("bar_1min", _ets, _payload))
+                        if _mf_rt is not None:
+                            for of, fbar in _mf_rt.on_bar(bar).items():
+                                ft = "bar_1h" if of == "1H" else f"bar_{of}"
+                                if ft in _rt_sources:
+                                    fbp = dict(fbar)
+                                    fbp.setdefault("symbol", config.symbol)
+                                    strategy.process_event(
+                                        strategy._make_event(ft, str(fbar.get("ts") or ""), fbp))
+                            for _sf, _ff, _fb in _mf_rt.pop_day_end():
+                                ft = "bar_1h" if _ff == "1H" else f"bar_{_ff}"
+                                if ft in _rt_sources:
+                                    fbp = dict(_fb)
+                                    fbp.setdefault("symbol", config.symbol)
+                                    strategy.process_event(
+                                        strategy._make_event(ft, str(_fb.get("ts") or ""), fbp))
+                elif _freqs:
                     for f in _freqs:
                         if f in ("bar_1min", "bar_minute"):
                             strategy.dispatch_bar(bar, f, list(history))
@@ -372,6 +431,11 @@ class BacktestEngine:
                                      "pct": round((i + 1) / len(bars) * 100, 1)},
                     })
 
+            # 批231：combo bar_daily 尾日收口（最后一根 bar 收盘后）
+            if _rt is not None and _daily_acc is not None:
+                for dev in _daily_acc.flush():
+                    strategy.process_event(
+                        strategy._make_event("bar_daily", str(dev.get("ts") or ""), dev))
             # 清仓
             if position > 0 and bars:
                 last_close = bars[-1].get("close", 0)

@@ -346,7 +346,7 @@ def td_terminal_for_task(tid: int) -> int:
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
                   account_id=None, owner_username=None, is_paper=False, drive_freq=None,
                   signal_freq=None, exec_freq=None, signal_trigger=None, intent_ttl_min=None,
-                  freqs=None, subscribes_tick=None, execution_rules=None):
+                  freqs=None, subscribes_tick=None, execution_rules=None, trigger_on=None):
     """ST7 hub 模式 worker（设计 14 v2 §3）：TD-only 接入 + 流消费，SA/SB/SC 机制全复用。
 
     owner_username（批15）：live_task 归属人 → strategy.operator 实例属性 → order["operator"]
@@ -489,8 +489,10 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                          params=params or {}, drive_freq=drive_freq,
                          signal_freq=signal_freq or "", exec_freq=exec_freq or "",
                          freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick),
-                         execution_rules=execution_rules)
+                         execution_rules=execution_rules, trigger_on=trigger_on)
     strategy = Strategy.from_config(cfg, adapter)
+    strategy.market = iface.get("market")
+    strategy.task_id = tid
     # 批15：owner 经实例属性注入（不动构造签名——from_config 调用点含 backtest.py，
     # 改签名会炸回测）；place_order 读 getattr(self, "operator", "")
     strategy.operator = owner_username or ""
@@ -538,8 +540,9 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     # 批197：按 needs 一次预取因子数据能力（ctx.data）；raw BarContext/StrategyContext 共用
     from src.data_platform.factor_data import prefetch_factor_data
     from datetime import datetime as _dt197
+    _need_factor_data = bool(needs) and (getattr(strategy, "_runtime", None) is None or "static_list" in needs)
     strategy._factor_data = prefetch_factor_data(
-        symbol, needs, as_of=_dt197.now(), own_daily=_daily_rows) if needs else None
+        symbol, needs, as_of=_dt197.now(), own_daily=_daily_rows) if _need_factor_data else None
 
     _data_actual = None
     if strategy._factor_data is not None:
@@ -581,6 +584,23 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
         _md_code = _maps[0]["md_code"] if _maps else account_id
     except Exception:
         _md_code = account_id
+    strategy.md_code = _md_code
+    # 批231/228：启动事件源能力校验（按实际接口/市场 fail-closed，不静默降级）
+    try:
+        from src.data_platform.capabilities import assert_event_sources_supported
+        _req_sources = strategy.required_event_sources()
+        if _req_sources:
+            assert_event_sources_supported(_req_sources, md_code=_md_code, account_code=account_id)
+    except Exception as e:
+        logger.error("事件源能力校验失败，拒绝启动: %s", e)
+        sys.exit(EX_CONFIG)
+    # 批231：combo 多事件源运行时历史预热（emit=False，重启重建；tick 等实时事件填充）
+    try:
+        strategy.warmup_from_history(
+            history=history, daily_rows=_daily_rows, account_id=account_id,
+            md_code=_md_code, market=iface.get("market"))
+    except Exception as e:
+        logger.warning("事件源运行时预热失败（继续启动，首事件前不交易）: %s", e)
     _orig_send = adapter.send_order
     ctx: dict = {}   # hub_worker.run 的上下文（buy_ok 在 run 内注入）
 
@@ -754,6 +774,7 @@ def main():
     intent_ttl_min = snapshot.get("intent_ttl_min", 240)
     freqs = snapshot.get("freqs", []) or []          # 批203
     subscribes_tick = bool(snapshot.get("subscribes_tick", False))
+    trigger_on = snapshot.get("trigger_on") or None   # 批231
     factors = snapshot.get("factors", [])
     aggregator = snapshot.get("aggregator", {})
     # params：策略快照的 params（含 python_code 等）+ 任务级参数覆盖
@@ -797,7 +818,8 @@ def main():
                   owner_username=owner_username, is_paper=is_paper,
                   drive_freq=drive_freq, signal_freq=signal_freq, exec_freq=exec_freq,
                   signal_trigger=signal_trigger, intent_ttl_min=intent_ttl_min,
-                  freqs=freqs, subscribes_tick=subscribes_tick, execution_rules=execution_rules)
+                  freqs=freqs, subscribes_tick=subscribes_tick, execution_rules=execution_rules,
+                  trigger_on=trigger_on)
     return
 
 

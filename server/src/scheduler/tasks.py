@@ -1751,7 +1751,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             (run_id,))
         rr = cur.fetchone()
         if rr:
-            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, type, adapter, freqs, subscribes_tick FROM strategy_config WHERE id=%s", (rr[0],))
+            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, type, adapter, freqs, subscribes_tick, trigger_on FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
         _msg = "策略/run 不存在"
@@ -1833,7 +1833,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
         freqs=(json.loads(sc[10]) if sc and len(sc) > 10 and sc[10] else []),
         subscribes_tick=bool(sc[11]) if sc and len(sc) > 11 else False,
-        execution_rules=(json.loads(rr[3]) if rr[3] else None))
+        execution_rules=(json.loads(rr[3]) if rr[3] else None),
+        trigger_on=(sc[12] if sc and len(sc) > 12 else None))
 
     # 预置策略回测：按 aggregate_needs（因子 needs + 策略级 needs）预取日线段
     from types import SimpleNamespace

@@ -7,6 +7,7 @@ Python 代码模式（#15）允许用户写自定义 on_bar 逻辑，替代 DSL 
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -90,6 +91,7 @@ class StrategyConfig:
     # 批203 通用多周期：策略声明要哪些 freq（空=单频走 drive_freq）+ tick 订阅
     freqs: list[str] = field(default_factory=list)   # 如 ["bar_1min","bar_5min"]
     subscribes_tick: bool = False                     # 是否订阅 tick 流
+    trigger_on: str | None = None                     # 批231：多事件源 combo 显式触发源（事件源 token 或 any）
     # 批202 旧配置兼容（DB 存量行仍读这两列，构造后映射为 freqs）
     signal_freq: str = ""
     exec_freq: str = ""
@@ -248,6 +250,9 @@ class Strategy:
             threshold_sell=config.aggregator.get("threshold_sell", -0.3),
         )
         self._init_factors(config.factors)
+        self._runtime = None
+        if config.type == "combo" and config.factors:
+            self._build_event_runtime(config)
         self._log_fn = None   # ptrade 批 1：回测引擎 run 期间注入的显式日志收集器（无则 fallback 模块 logger）
 
     def log(self, msg: str, level: str = "info") -> None:
@@ -279,6 +284,216 @@ class Strategy:
                 factor.params = {**entry["params"], **fc.get("params", {})}
             self._factors.append(factor)
 
+    # ——— 批231：组合策略多事件源运行时 ———
+
+    def _build_event_runtime(self, config: "StrategyConfig") -> None:
+        from src.quant_common.event_sources import (
+            STRATEGY_BAR_SOURCES, TICK_SOURCES, is_tick_source, normalize_source,
+        )
+        from .event_runtime import SlotSpec, StrategyRuntime
+        if not isinstance(getattr(config, "trigger_on", None), (str, type(None))):
+            raise ValueError("STRATEGY_TRIGGER_INVALID: trigger_on 必须为字符串或空")
+        slots: list[SlotSpec] = []
+        sources: set[str] = set()
+        for fc in config.factors:
+            name = fc.get("name", "")
+            if name.startswith("dsl:"):
+                from .factor import validate_dsl_expr
+                expr = fc.get("expr") or name[4:]
+                finput, fwindow = "bar", int(validate_dsl_expr(expr))
+            else:
+                entry = get_factor(name)
+                if entry is None:
+                    raise ValueError(f"未知因子: {name}")
+                finput = entry.get("input") or "bar"
+                fwindow = int(entry.get("window") or 0)
+                if fwindow <= 0:
+                    raise ValueError(f"FACTOR_WINDOW_INVALID: 因子 {name} window 非法")
+            explicit = fc.get("source")
+            if explicit:
+                try:
+                    source = normalize_source(str(explicit))
+                except ValueError as e:
+                    raise ValueError(f"FACTOR_SOURCE_INVALID: {name}: {e}") from e
+            elif finput in TICK_SOURCES:
+                source = finput
+            else:
+                try:
+                    source = normalize_source(getattr(config, "drive_freq", None) or "bar_minute")
+                except ValueError:
+                    source = "bar_1min"
+                if is_tick_source(source):
+                    source = "bar_1min"
+            if finput in TICK_SOURCES and source != finput:
+                raise ValueError(f"FACTOR_SOURCE_INVALID: 因子 {name} 绑定 {finput}，source={source} 不匹配")
+            if finput not in TICK_SOURCES and is_tick_source(source):
+                raise ValueError(f"FACTOR_SOURCE_INVALID: bar 因子 {name} 不可绑定 tick 源 {source}")
+            if source not in STRATEGY_BAR_SOURCES and source not in TICK_SOURCES:
+                raise ValueError(f"FACTOR_SOURCE_INVALID: 非法事件源 {source}")
+            max_age = fc.get("max_age_ms")
+            if max_age is not None and (isinstance(max_age, bool) or not isinstance(max_age, int) or max_age <= 0):
+                raise ValueError(f"FACTOR_SOURCE_INVALID: 因子 {name} max_age_ms 必须为正整数")
+            slots.append(SlotSpec(name=name, source=source, weight=float(fc["weight"]),
+                                  params=dict(fc.get("params") or {}), max_age_ms=max_age))
+            sources.add(source)
+        trigger_on = getattr(config, "trigger_on", None) or None
+        if trigger_on == "any":
+            pass
+        elif trigger_on:
+            try:
+                trigger_on = normalize_source(trigger_on)
+            except ValueError as e:
+                raise ValueError(f"STRATEGY_TRIGGER_INVALID: {e}") from e
+            if trigger_on not in sources:
+                raise ValueError(
+                    f"STRATEGY_TRIGGER_INVALID: trigger_on={trigger_on} 不在策略事件源集合 {sorted(sources)}")
+        elif len(sources) > 1:
+            raise ValueError(
+                f"STRATEGY_TRIGGER_REQUIRED: 多事件源策略 {config.id} 必须显式指定 trigger_on（sources={sorted(sources)}）")
+        self._runtime = StrategyRuntime(
+            slots, get_factor,
+            threshold_buy=config.aggregator.get("threshold_buy", 0.3),
+            threshold_sell=config.aggregator.get("threshold_sell", -0.3),
+            trigger_on=trigger_on,
+        )
+
+    def _event_identity(self) -> tuple:
+        market = getattr(self, "market", None) or ""
+        if not market:
+            try:
+                from src.quant_common.markets import market_of_symbol
+                market = market_of_symbol(self.symbol)
+            except Exception:
+                market = ""
+        return (
+            str(getattr(self, "tid", None) or getattr(self, "task_id", None) or ""),
+            str(self.id), str(self.symbol), str(market),
+            str(getattr(self, "account_id", "") or ""),
+            str(getattr(self, "md_code", "") or ""),
+        )
+
+    def _make_event(self, source: str, event_ts: str, payload: dict):
+        from .event_runtime import Event
+        return Event(
+            symbol=self.symbol, market=self._event_identity()[3],
+            account_id=str(getattr(self, "account_id", "") or ""),
+            md_code=str(getattr(self, "md_code", "") or ""),
+            source=source, event_ts=str(event_ts or ""), recv_ts=time.time(),
+            payload=dict(payload or {}),
+        )
+
+    def process_event(self, event, *, emit: bool = True):
+        """事件入口（combo runtime）：路由->求值->缓存->门控->聚合->edge->统一发单。"""
+        rt = getattr(self, "_runtime", None)
+        if rt is None:
+            return None
+        rt.identity = self._event_identity()
+        sig = rt.apply(event, emit=emit)
+        if emit and sig is not None and getattr(sig, "action", None) != Action.HOLD:
+            payload = dict(event.payload or {})
+            price = payload.get("close") or payload.get("last_price") or 0.0
+            self.emit_signal(sig, price)
+        return sig
+
+    def warmup_events(self, events) -> None:
+        """无发单预热：重置缓存并按事件时序回放直到槽位 READY。"""
+        rt = getattr(self, "_runtime", None)
+        if rt is None:
+            return
+        rt.identity = self._event_identity()
+        rt.warmup(list(events))
+
+    def warmup_from_history(self, history: list[dict] | None = None,
+                            daily_rows: list[dict] | None = None, *,
+                            account_id=None, md_code: str | None = None,
+                            market: str | None = None) -> None:
+        """用历史 bar（分钟聚合各频率 + 日线）构建事件并 emit=False 预热 combo 缓存。"""
+        rt = getattr(self, "_runtime", None)
+        if rt is None:
+            return
+        if account_id is not None:
+            self.account_id = account_id
+        if md_code is not None:
+            self.md_code = md_code
+        if market:
+            self.market = market
+        sources = rt.required_sources()
+        from src.quant_common.event_sources import normalize_source, STRATEGY_BAR_SOURCES
+        events = []
+        bars = [dict(b) for b in (history or [])]
+        for b in bars:
+            b.setdefault("symbol", self.symbol)
+        if bars and any(s in sources for s in STRATEGY_BAR_SOURCES if s != "bar_daily"):
+            if "bar_1min" in sources:
+                for b in bars:
+                    events.append(self._make_event("bar_1min", str(b.get("ts") or ""), b))
+            mf_map = {"bar_5min": "5min", "bar_15min": "15min", "bar_1h": "1H", "bar_4h": "4h"}
+            want_mf = {tok: of for tok, of in mf_map.items() if tok in sources}
+            if want_mf:
+                from src.quant_common.multifreq import MultiFreqAggregator
+                try:
+                    mk = market or getattr(self, "market", None) or "astock"
+                except Exception:
+                    mk = "astock"
+                agg = MultiFreqAggregator(freqs=tuple(want_mf.values()),
+                                          session_anchor=None if mk == "crypto" else 570)
+                for b in bars:
+                    closed = agg.on_bar(b)
+                    for out_freq, fbar in closed.items():
+                        tok = "bar_1h" if out_freq == "1H" else f"bar_{out_freq}"
+                        if tok in sources:
+                            events.append(self._make_event(tok, str(fbar.get("ts") or ""), fbar))
+                for fsym, ffreq, fbar in agg.pop_day_end():
+                    tok = "bar_1h" if ffreq == "1H" else f"bar_{ffreq}"
+                    if tok in sources:
+                        events.append(self._make_event(tok, str(fbar.get("ts") or ""), fbar))
+        if "bar_daily" in sources and daily_rows:
+            from src.data_platform.daily_events import daily_events_from_history
+            mk = market or getattr(self, "market", None) or "astock"
+            devs = daily_events_from_history(
+                list(daily_rows), symbol=self.symbol, market=mk,
+                account_id=str(account_id or getattr(self, "account_id", "") or ""),
+                md_code=str(md_code or getattr(self, "md_code", "") or ""), freq="1D")
+            for d in devs:
+                events.append(self._make_event("bar_daily", str(d.get("ts") or ""), d))
+        events.sort(key=lambda e: str(e.event_ts))
+        if events:
+            self.warmup_events(events)
+
+    def required_event_sources(self) -> set[str]:
+        """策略所需事件源集合（combo slots/trigger；Python 策略 needs/drive/tick 推导）。"""
+        rt = getattr(self, "_runtime", None)
+        if rt is not None:
+            return set(rt.required_sources())
+        from src.quant_common.event_sources import TICK_SOURCES, normalize_source
+        out: set[str] = set()
+        cfg = getattr(self, "config", None)
+        params = getattr(cfg, "params", None) or {}
+        needs = params.get("needs") if isinstance(params, dict) else None
+        if isinstance(needs, dict):
+            for k in needs:
+                if k in TICK_SOURCES:
+                    out.add(k)
+                else:
+                    try:
+                        out.add(normalize_source(k))
+                    except ValueError:
+                        pass
+        drive = getattr(cfg, "drive_freq", None)
+        if drive:
+            try:
+                out.add(normalize_source(drive))
+            except ValueError:
+                pass
+        for f in (getattr(cfg, "freqs", None) or []):
+            try:
+                out.add(normalize_source(f))
+            except ValueError:
+                pass
+        if getattr(cfg, "subscribes_tick", False) or getattr(self, "subscribes_tick", False):
+            out.add("tick_orderbook")
+        return out
+
     # ——— 批200：驱动频率按标的解析 ———
 
     def _resolve_drive_freq(self, symbol: str, symbol_params: dict | None = None) -> str:
@@ -305,6 +520,14 @@ class Strategy:
         """
         drive = freq or self._drive_freq
         self._last_bar = dict(bar)
+        if getattr(self, "_runtime", None) is not None:
+            from src.quant_common.event_sources import normalize_source
+            try:
+                source = normalize_source(str(drive))
+            except ValueError as e:
+                raise ValueError(f"FACTOR_SOURCE_INVALID: {e}") from e
+            ev = self._make_event(source, str(bar.get("ts") or ""), bar)
+            return self.process_event(ev)
         ctx = build_bar_ctx(bar, history or [],
                             daily_history=self._daily_history,
                             daily_n=getattr(self, "_daily_n", 0) or 0,
@@ -977,7 +1200,7 @@ class StrategyContext:
     # ——— 因子调用（双通道：Python 策略也可调注册因子） ———
 
     def get_factor(self, name: str, **kwargs) -> float:
-        """调用注册因子，返回因子值。
+        """调用注册因子，返回因子值（批231：按因子 input/window 绑定单源上下文）。
 
         用于 Python 模式策略中调用预置或自定义因子：
             ma_dev = ctx.get_factor("preset_ma_dev", n=20)
@@ -987,7 +1210,32 @@ class StrategyContext:
             raise ValueError(f"未知因子: {name}")
         factor = entry["cls"]()
         factor.params = {**entry.get("params", {}), **kwargs}
-        return factor.compute(self._bar_ctx)
+        from src.quant_common.event_sources import TICK_SOURCES, normalize_source
+        finput = entry.get("input") or "bar"
+        fwindow = int(entry.get("window") or 0) or None
+        if finput in TICK_SOURCES:
+            from .factor import BarContext
+            bar = self._bar
+            px = float(bar.get("close") or bar.get("last_price") or 0.0)
+            fctx = BarContext(close=px, high=px, low=px, open=px,
+                              volume=float(bar.get("volume") or 0.0),
+                              data=self.data, bound_input=finput, bound_window=fwindow)
+        else:
+            try:
+                src = normalize_source(str(self._drive_freq or "bar_minute"))
+            except ValueError:
+                src = "bar_1min"
+            if src in TICK_SOURCES:
+                src = "bar_1min"
+            fctx = build_bar_ctx(
+                self._bar, self._history,
+                daily_history=self._daily_history,
+                daily_n=getattr(self, "_daily_n", 0) or 0,
+                static=self._static,
+                supply_degraded=self._supply_degraded, data=self.data,
+                drive_freq=src,
+                bound_input=src, bound_window=fwindow)
+        return factor.compute(fctx)
 
 
 class PythonStrategy(Strategy):

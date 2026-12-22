@@ -455,14 +455,15 @@ def aggregate_needs(strategy) -> dict[str, int]:
     except ValueError:
         drive_src = "bar_1min"
     bar_need_key = "bar_daily" if drive_src == "bar_daily" else "bar_minute"
-    names: list[str] = []
+    is_combo = getattr(cfg, "type", None) == "combo"
+    factor_items: list[tuple[str, str | None]] = []
     for fc in getattr(cfg, "factors", None) or []:
         if isinstance(fc, dict) and fc.get("name"):
-            names.append(fc["name"])
+            factor_items.append((fc["name"], fc.get("source") if is_combo else None))
     for fn in _python_factor_names(strategy):
-        if fn not in names:
-            names.append(fn)
-    for name in names:
+        if all(fn != n for n, _ in factor_items):
+            factor_items.append((fn, None))
+    for name, slot_source in factor_items:
         if name.startswith("dsl:"):
             continue
         entry = _FACTOR_REGISTRY.get(name)
@@ -470,6 +471,18 @@ def aggregate_needs(strategy) -> dict[str, int]:
             continue
         inp = entry.get("input")
         win = int(entry.get("window") or 0)
+        if slot_source:
+            try:
+                src = _normalize_event_source(slot_source)
+            except ValueError:
+                src = None
+            if src in TICK_SOURCES:
+                agg[src] = max(agg.get(src, 0), win)
+            elif src == "bar_daily":
+                agg["bar_daily"] = max(agg.get("bar_daily", 0), win)
+            elif src:
+                agg["bar_minute"] = max(agg.get("bar_minute", 0), win)
+            continue
         if inp in TICK_SOURCES:
             agg[inp] = max(agg.get(inp, 0), win)
         elif inp == "bar":
