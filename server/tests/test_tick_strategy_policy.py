@@ -149,3 +149,15 @@ def test_live_task_create_rejects_tick_live_but_allows_paper():
          patch("src.data_platform.perms.account_allows", return_value=True):
         res = Tr.create_live_task(body_paper, {"username": "u", "role": "admin"})
     assert res["id"] == 101 and res["mode"] == "paper"
+
+
+def test_backtest_jsonb_decode_native_and_string():
+    """回归：strategy_config jsonb 列经 psycopg3 解码为 dict/list，旧 json.loads 假设 str 会 TypeError。"""
+    from src.scheduler.tasks import _jsonb
+
+    native = [{"name": "preset_ma_dev", "source": "bar_1min"}]
+    assert _jsonb(native, []) == native
+    assert _jsonb(json.dumps(native), []) == native
+    assert _jsonb({"a": 1}, {}) == {"a": 1}
+    assert _jsonb(None, []) == []
+    assert _jsonb("", {}) == {}

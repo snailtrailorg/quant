@@ -16,6 +16,15 @@ from src.quant_common.redis_client import business_redis
 logger = logging.getLogger("scheduler")
 
 
+def _jsonb(value, default):
+    """jsonb 列经 psycopg3 解码为 dict/list；兼容历史 JSON 字符串写法。"""
+    if value is None or value == "":
+        return default
+    if isinstance(value, (dict, list)):
+        return value
+    return json.loads(value)
+
+
 def _resolve_backtest_drive_freq(sc_drive_freq, per_symbol):
     """回测驱动频率解析（纯函数）：逐标的覆盖优先，策略级配置兜底，缺省 bar_minute。
     数据层 kind/freq 与 StrategyConfig.drive_freq 共用本函数，保证数据/ctx 不错位。"""
@@ -1771,11 +1780,11 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
     # 批233：tick 策略禁止回测（提交侧与执行侧双闸，防旧 job/直调绕过）
     from src.strategy_framework.tick_policy import assert_backtest_allowed
     try:
-        _probe_factors = json.loads(sc[0]) if sc[0] else []
+        _probe_factors = _jsonb(sc[0], [])
     except (ValueError, TypeError):
         _probe_factors = []
     try:
-        _probe_params = json.loads(sc[2]) if sc[2] else {}
+        _probe_params = _jsonb(sc[2], {})
     except (ValueError, TypeError):
         _probe_params = {}
     try:
@@ -1848,7 +1857,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
 
     # 合并参数（链条打磨#14）：parameter_defs 默认值 → 策略级 params → per-symbol 覆盖。
     # 此前不合并默认值——同一策略缺省参数下回测与实盘（live_task 走 build_default_params）行为不同
-    strategy_params = json.loads(sc[2]) if sc[2] else {}
+    strategy_params = _jsonb(sc[2], {})
     from src.strategy_framework.strategy import build_default_params
     defs = strategy_params.get("parameter_defs") or []
     merged_params = {**build_default_params(defs), **strategy_params, **per_symbol}
@@ -1859,13 +1868,13 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         type=(sc[8] if sc and len(sc) > 8 and sc[8] else "combo"),
         symbol=symbol,
         adapter=(sc[9] if sc and len(sc) > 9 and sc[9] else "xtp"),
-        factors=json.loads(sc[0]) if sc[0] else [],
-        aggregator=json.loads(sc[1]) if sc[1] else {},
+        factors=_jsonb(sc[0], []),
+        aggregator=_jsonb(sc[1], {}),
         params=merged_params,
         drive_freq=_drive_freq,
         signal_freq=(sc[4] if sc and len(sc) > 4 else "") or "",
         exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
-        freqs=(json.loads(sc[10]) if sc and len(sc) > 10 and sc[10] else []),
+        freqs=(_jsonb(sc[10], []) if sc and len(sc) > 10 else []),
         subscribes_tick=bool(sc[11]) if sc and len(sc) > 11 else False,
         execution_rules=(json.loads(rr[3]) if rr[3] else None),
         trigger_on=(sc[12] if sc and len(sc) > 12 else None))

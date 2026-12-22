@@ -767,7 +767,7 @@ def delete_factor_api(name: str,
         used_by = []
         for sid_, fjson in cur.fetchall():
             try:
-                fl = json.loads(fjson) if fjson else []
+                fl = fjson if isinstance(fjson, list) else (json.loads(fjson) if fjson else [])
                 if any(f.get("name") == name for f in fl):
                     used_by.append(sid_)
             except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S112
