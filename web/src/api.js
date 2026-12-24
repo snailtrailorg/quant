@@ -139,7 +139,9 @@ export const setRateLimitOverride = (provider, data) => api.post(`/datasource/${
 
 export const getTasks = (status) => api.get('/tasks', { params: status ? { status } : {} })
 export const getBacktests = () => api.get('/backtest')
-export const getExecutionRuleDefaults = (symbol) => api.get('/execution-rule-defaults', { params: symbol ? { symbol } : {} })
+export const getExecutionRuleDefaults = (symbol, strategyId) => api.get('/execution-rule-defaults', {
+  params: { ...(symbol ? { symbol } : {}), ...(strategyId ? { strategy_id: strategyId } : {}) },
+})
 export const createBacktest = (data) => api.post('/backtest', data)
 export const getBacktestRun = (runId) => api.get(`/backtest/${runId}`)
 export const getPools = () => api.get('/pool')

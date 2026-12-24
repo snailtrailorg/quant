@@ -19,7 +19,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from src.data_platform.db import get_conn
-from src.quant_common.markets import ASSET_CATEGORIES, MARKETS
+from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, MARKETS
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,9 @@ _TICK_DEFAULT_MAX_AGE_MS: dict[str, dict[str, int]] = {
 DEFAULT_MAX_AGE_FALLBACK_MS = 60_000
 
 _ACTIVE_SESSION_PHASES = frozenset({"auction", "open", "close_auct"})
+# 执行策略只认连续竞价段（批235：竞价/午休/收盘固定价/盘后固定价均不可即时成交）
+_EXECUTABLE_SESSION_PHASES = frozenset({"open"})
+_MAX_SESSION_SEARCH_DAYS = 30
 
 
 def build_default_max_age_ms(market: str) -> dict[str, int]:
@@ -156,6 +159,8 @@ class MarketSpec:
     channels: list[str]
     default_max_age_ms: dict[str, int] = field(default_factory=dict)
     bar_period_ms: dict[str, int] = field(default_factory=dict)
+    deferred_exec_policy: str = "immediate"
+    default_vwap_minutes: int = 0
 
     @classmethod
     def of(cls, market: str, phase: str | None = None) -> "MarketSpec":
@@ -229,6 +234,125 @@ class MarketSpec:
             if o <= hm <= c:
                 return True
         return False
+
+    def default_exec_vwap_minutes(self) -> int:
+        return int(self.default_vwap_minutes or 0)
+
+    def _open_segments(self, day) -> list[tuple[datetime, datetime]]:
+        """某交易日所有连续竞价段（绝对时间，按起始升序；忽略单板块 scope 空洞）。"""
+        tz = self.tzinfo()
+        hm_pairs: list[tuple[int, int]] = []
+        sessions = self.sessions
+        if not sessions:
+            sk = (MARKETS.get(self.market) or {}).get("sessions_skeleton")
+            if sk == "24x7":
+                hm_pairs = [(0, 1440)]
+            elif isinstance(sk, list):
+                for op, cl in sk:
+                    hm_pairs.append((int(op.split(":")[0]) * 60 + int(op.split(":")[1]),
+                                     int(cl.split(":")[0]) * 60 + int(cl.split(":")[1])))
+            else:
+                hm_pairs = [(0, 1440)]
+        else:
+            for s in sessions:
+                if s.get("phase") not in _EXECUTABLE_SESSION_PHASES:
+                    continue
+                try:
+                    st = str(s.get("start", "")).split(":")
+                    en = str(s.get("end", "")).split(":")
+                    hm_pairs.append((int(st[0]) * 60 + int(st[1]),
+                                     int(en[0]) * 60 + int(en[1])))
+                except (ValueError, IndexError):
+                    continue
+        out: list[tuple[datetime, datetime]] = []
+        for o, c in hm_pairs:
+            c = min(c, 24 * 60)
+            if c <= o:
+                continue
+            start = datetime.combine(day, time(0, 0), tzinfo=tz) + timedelta(minutes=o)
+            end = datetime.combine(day, time(0, 0), tzinfo=tz) + timedelta(minutes=c)
+            out.append((start, end))
+        return sorted(out)
+
+    def is_executable_at(self, ts=None) -> bool:
+        """知识时刻是否处于连续竞价可成交时段（段结束排他；竞价/午休/收盘竞价均 False）。"""
+        tz = self.tzinfo()
+        if ts is None:
+            dt = datetime.now(timezone.utc).astimezone(tz)
+        elif isinstance(ts, (int, float)):
+            dt = datetime.fromtimestamp(float(ts), tz=timezone.utc).astimezone(tz)
+        else:
+            dt = _to_dt(ts, tz)
+            if dt is None:
+                return False
+        if not self.is_trading_day(dt.date()):
+            return False
+        return any(o <= dt < c for o, c in self._open_segments(dt.date()))
+
+    def next_session_windows(self, ts, minutes: int = 5) -> list[tuple[str, str]]:
+        """严格晚于 ts 的下一交易日连续竞价开盘起前 minutes 分钟窗口（可跨午休多段；无法判定→[]）。"""
+        n = int(minutes or 0)
+        if n <= 0:
+            return []
+        tz = self.tzinfo()
+        dt = _to_dt(ts, tz)
+        if dt is None:
+            return []
+        base_day = dt.date()
+        for offset in range(1, _MAX_SESSION_SEARCH_DAYS + 1):
+            day = base_day + timedelta(days=offset)
+            if not self.is_trading_day(day):
+                continue
+            segs = self._open_segments(day)
+            if not segs:
+                continue
+            out: list[tuple[str, str]] = []
+            remaining = n
+            for o, c in segs:
+                if remaining <= 0:
+                    break
+                end = min(c, o + timedelta(minutes=remaining))
+                out.append((o.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")))
+                remaining -= int((end - o).total_seconds() // 60)
+            return out
+        return []
+
+    def next_open_window(self, ts) -> tuple[str, str] | None:
+        """下一交易日集合竞价挂单窗（A股 09:15-09:25）；无竞价则用连续竞价首段起点起 1 分钟窗。"""
+        tz = self.tzinfo()
+        dt = _to_dt(ts, tz)
+        if dt is None:
+            return None
+        base_day = dt.date()
+        for offset in range(1, _MAX_SESSION_SEARCH_DAYS + 1):
+            day = base_day + timedelta(days=offset)
+            if not self.is_trading_day(day):
+                continue
+            segs = [(s.get("phase"), str(s.get("start", "")), str(s.get("end", "")))
+                    for s in (self.sessions or [])]
+            def _mins(txt: str) -> int | None:
+                try:
+                    p = txt.split(":")
+                    return int(p[0]) * 60 + int(p[1])
+                except (ValueError, IndexError):
+                    return None
+            day_start = datetime.combine(day, time(0, 0), tzinfo=tz)
+            auction = next(((_mins(a), _mins(b)) for p, a, b in segs
+                            if p == "auction" and _mins(a) is not None and _mins(b) is not None), None)
+            if auction is not None:
+                a, b = auction
+                pre = next((_mins(pa) for p, pa, _pb in segs
+                            if p == "pre" and _mins(pa) is not None and _mins(pa) < a
+                            and (a - _mins(pa)) <= 10), None)
+                start_m = pre if pre is not None else a
+                return ((day_start + timedelta(minutes=start_m)).isoformat(timespec="seconds"),
+                        (day_start + timedelta(minutes=b)).isoformat(timespec="seconds"))
+            opens = self._open_segments(day)
+            if opens:
+                o, c = opens[0]
+                end = min(c, o + timedelta(minutes=1))
+                return (o.isoformat(timespec="seconds"), end.isoformat(timespec="seconds"))
+        return None
 
     def get_default_max_age_ms(self, source: str) -> int:
         tok = str(source or "")
@@ -338,9 +462,12 @@ def _load_market(market: str) -> MarketSpec:
     except Exception:
         pass
     channels = list((sk.get("channels") or {}).keys())
+    execution = MARKET_EXECUTION_DEFAULTS.get(market, {})
     return MarketSpec(market, tz, calendar, anchor, sessions, channels,
                       default_max_age_ms=build_default_max_age_ms(market),
-                      bar_period_ms=dict(BAR_PERIOD_MS))
+                      bar_period_ms=dict(BAR_PERIOD_MS),
+                      deferred_exec_policy=str(execution.get("deferred_policy") or "immediate"),
+                      default_vwap_minutes=int(execution.get("vwap_minutes") or 0))
 
 
 def _parse_t_plus(trade_phase: str | None) -> int:

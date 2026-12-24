@@ -143,7 +143,7 @@ def create_live_task(body: dict = Body(...),
     with get_conn() as conn:
         cur = conn.execute(
             "SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, "
-            "drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, "
+            "drive_freq, signal_freq, exec_freq, exec_timing, exec_vwap_min, freqs, subscribes_tick, "
             "backtest_verified, trigger_on FROM strategy_config WHERE id=%s", (strategy_id,))
         row = cur.fetchone()
     if not row:
@@ -180,16 +180,21 @@ def create_live_task(body: dict = Body(...),
     if err:
         raise ApiError(400, "PARAM_INVALID", f"参数值错误: {err}")
 
-    # 执行规则（任务级）：未传按标的市场默认；创建时固化，后续改策略/改规则须重建/重启生效
-    from src.strategy_framework.execution_rules import default_execution_rules, normalize_execution_rules
-    _raw_rules = body.get("execution_rules")
-    if _raw_rules is None:
-        execution_rules = default_execution_rules(symbol)
-    else:
-        try:
-            execution_rules = normalize_execution_rules(_raw_rules)
-        except ValueError as _e:
-            raise ApiError(400, "EXECUTION_RULES_INVALID", str(_e))
+    # 执行规则（任务级）：逐键叠加 市场默认 < 策略配置 < 请求显式覆盖；创建时固化
+    from src.strategy_framework.execution_rules import effective_execution_rules
+    from src.strategy_framework.tick_policy import uses_tick
+    _strategy_cfg = {"exec_timing": row[13], "exec_vwap_min": row[14]}
+    try:
+        execution_rules = effective_execution_rules(body.get("execution_rules"),
+                                                    strategy_cfg=_strategy_cfg, symbol=symbol)
+    except ValueError as _e:
+        raise ApiError(400, "EXEC_POLICY_INVALID", str(_e))
+    if execution_rules["exec_timing"] in ("next_open", "next_vwap") and uses_tick({
+            "type": row[2], "factors": _sc_factors, "params": sc_params,
+            "trigger_on": row[18] if len(row) > 18 else None,
+            "subscribes_tick": bool(row[16])}):
+        raise ApiError(400, "EXEC_POLICY_UNSUPPORTED",
+                       "tick 策略不支持显式延迟执行策略（next_open/next_vwap）")
 
     # 构建策略快照（创建时固化，后续改策略不影响）
     strategy_snapshot = {
@@ -200,7 +205,7 @@ def create_live_task(body: dict = Body(...),
         "params": sc_params,  # 含 python_code/parameter_defs
         "drive_freq": row[10] or "bar_minute",   # 批200：快照固化驱动频率
         "signal_freq": row[11] or "", "exec_freq": row[12] or "",
-        "signal_trigger": row[13] or "pre_open", "intent_ttl_min": row[14] or 240,
+        "exec_timing": execution_rules["exec_timing"], "exec_vwap_min": execution_rules["exec_vwap_min"],
         "freqs": row[15] or [], "subscribes_tick": bool(row[16]),
         "trigger_on": row[18] if len(row) > 18 else None,
     }

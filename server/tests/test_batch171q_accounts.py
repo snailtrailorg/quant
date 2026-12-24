@@ -65,7 +65,7 @@ class TestCreatePathRejectsVirtual:
         from src.web_api.errors import ApiError
         from src.web_api.routes import trading as T
 
-        strat = ("1", "s", "py", "600000.XSHG", "xtp", True, "[]", "{}", "{}", "{}", "bar_minute", "", "", "pre_open", 240, [], False, True)  # 批200/202/203
+        strat = ("1", "s", "py", "600000.XSHG", "xtp", True, "[]", "{}", "{}", "{}", "bar_minute", "", "", "", 5, [], False, True)  # 批200/202/203/235
         acct = ("td-virt", True)      # 虚拟账户（code 身份）
 
         def _cur(val):

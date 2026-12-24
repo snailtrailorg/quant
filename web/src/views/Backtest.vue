@@ -192,7 +192,7 @@ const feePreset = ref('5')   // wd-20 §2.6：万 N 预设（'5'=万5 默认档�
 const onFeePreset = (v) => { if (v !== 'custom') form.value.commissionRate = Number(v) }
 const showForm = ref(false)
 const parameterDefs = ref([])
-const DEFAULT_EXEC_RULES = { volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
+const DEFAULT_EXEC_RULES = { exec_timing: '', exec_vwap_min: 5, volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
 const form = ref({
   strategyId: '', poolId: '', symbolsStr: '', dateRange: null, mode: 'parallel', capital: 1000000,
   params: {}, useSymbolParams: false, symbolParamsStr: '', commissionRate: 5,
@@ -203,7 +203,7 @@ const loadDefaultRules = async (force = false) => {
   if (!force && form.value.rulesTouched) return
   const syms = (form.value.symbolsStr || '').split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
   try {
-    const res = await getExecutionRuleDefaults(syms[0] || '')
+    const res = await getExecutionRuleDefaults(syms[0] || '', form.value.strategyId || '')
     if (res?.rules) form.value.executionRules = res.rules
     form.value.ruleMarket = res?.market || ''
     if (force) form.value.rulesTouched = false
@@ -219,6 +219,7 @@ const onStrategyChange = (sid) => {
   const s = strategies.value.find(x => x.id === sid)
   parameterDefs.value = s?.params?.parameter_defs || []
   form.value.params = {}
+  loadDefaultRules(false)
 }
 
 

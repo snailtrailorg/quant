@@ -28,8 +28,8 @@ class StrategyConfig(BaseModel):
     drive_freq: str = "bar_minute"   # 批200：on_bar 驱动频率
     signal_freq: str = ""            # 批202 MTF：决策频率（空=单频）
     exec_freq: str = ""              # 批202 MTF：执行频率（空=单频）
-    signal_trigger: str = "pre_open"
-    intent_ttl_min: int = 240
+    exec_timing: str = ""    # 批235：''=auto(按市场默认)/immediate/next_open/next_vwap
+    exec_vwap_min: int = 5   # 批235：1..60，仅 next_vwap 生效
     # 批203 通用多周期（前端实际写入这两字段）
     freqs: list = []
     subscribes_tick: bool = False

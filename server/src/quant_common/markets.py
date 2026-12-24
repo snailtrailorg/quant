@@ -32,6 +32,15 @@ MARKETS: dict[str, dict] = {
 }
 
 
+# 执行策略默认声明（批235 / 方案 §3.1；执行策略解析单源，不在策略/引擎写市场名分支）：
+#   deferred_policy：auto 判定闭市时采用的市场默认延迟策略
+#   vwap_minutes：默认 N（1..60，仅 next_vwap 生效）
+MARKET_EXECUTION_DEFAULTS: dict[str, dict] = {
+    "astock": {"deferred_policy": "next_vwap", "vwap_minutes": 5},
+    "crypto": {"deferred_policy": "immediate", "vwap_minutes": 0},
+}
+
+
 def market_of_symbol(symbol: str) -> str:
     """symbol 后缀（.SHSE/.BINANCE 等）→ 市场域（EXCHANGES 单源派生；未知后缀=astock 缺省）。"""
     suffix = symbol.rsplit(".", 1)[-1] if "." in symbol else ""

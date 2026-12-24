@@ -201,16 +201,7 @@ def create_backtest_api(body: dict = Body(...),
             symbols = [r[0] for r in cur.fetchall()]
     if not symbols or not strategy_id:
         raise ApiError(400, "MISSING_FIELDS", "需 strategy_config_id + symbols/pool_id")
-    from src.strategy_framework.execution_rules import (
-        default_execution_rules_for_symbols, normalize_execution_rules)
     _raw_rules = body.get("execution_rules")
-    if _raw_rules is None:
-        execution_rules = default_execution_rules_for_symbols(symbols)
-    else:
-        try:
-            execution_rules = normalize_execution_rules(_raw_rules)
-        except ValueError as e:
-            raise ApiError(400, "EXECUTION_RULES_INVALID", str(e))
     params = body.get("params", {})
     symbol_params = body.get("symbol_params", {})  # per-symbol 参数覆盖
     mode = body.get("mode", "single")
@@ -247,11 +238,21 @@ def create_backtest_api(body: dict = Body(...),
     # 批36a-4：validate_params_against_defs 接线（现状唯一未接的写端点——strategy/live-task 已接）
     with get_conn() as conn:
         cur = conn.execute(
-            "SELECT params, factors, type, trigger_on, subscribes_tick "
+            "SELECT params, factors, type, trigger_on, subscribes_tick, exec_timing, exec_vwap_min "
             "FROM strategy_config WHERE id=%s", (strategy_id,))
         srow = cur.fetchone()
         if not srow:
             raise ApiError(404, "STRATEGY_NOT_FOUND", f"策略 {strategy_id} 不存在")
+    from src.strategy_framework.execution_rules import (
+        default_execution_rules_for_symbols, effective_execution_rules)
+    try:
+        execution_rules = effective_execution_rules(
+            _raw_rules,
+            strategy_cfg={"exec_timing": srow[5] if len(srow) > 5 else None,
+                          "exec_vwap_min": srow[6] if len(srow) > 6 else None},
+            defaults=default_execution_rules_for_symbols(symbols))
+    except ValueError as e:
+        raise ApiError(400, "EXEC_POLICY_INVALID", str(e))
     try:
         import json as _json
         sparams = srow[0] if isinstance(srow[0], dict) else _json.loads(srow[0] or "{}")

@@ -288,13 +288,14 @@ const onStrategyChange = (sid) => {
   const s = strategies.value.find(x => x.id === sid)
   parameterDefs.value = s?.params?.parameter_defs || []
   form.value.params = {}
+  loadDefaultRules(false)
 }
 
 // ---- 创建（paper）----
 const dialogVisible = ref(false)
 const saving = ref(false)
 const parameterDefs = ref([])
-const DEFAULT_EXEC_RULES = { volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
+const DEFAULT_EXEC_RULES = { exec_timing: '', exec_vwap_min: 5, volume_type: 'SHARES', volume: 100, volume_pct: 10, price_type: 'LIMIT', order_validity: 'DAY' }
 const form = ref({
   name: '', strategy_id: '', symbol: '', params: {}, initial_capital: 1000000,
   executionRules: { ...DEFAULT_EXEC_RULES }, rulesTouched: false, ruleMarket: '',
@@ -304,7 +305,7 @@ const onRulesUpdate = (v) => { form.value.executionRules = v; form.value.rulesTo
 const loadDefaultRules = async (force = false) => {
   if (!force && form.value.rulesTouched) return
   try {
-    const res = await getExecutionRuleDefaults(form.value.symbol || '')
+    const res = await getExecutionRuleDefaults(form.value.symbol || '', form.value.strategy_id || '')
     if (res?.rules) form.value.executionRules = res.rules
     form.value.ruleMarket = res?.market || ''
     if (force) form.value.rulesTouched = false

@@ -345,7 +345,7 @@ def td_terminal_for_task(tid: int) -> int:
 
 def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, initial_capital,
                   account_id=None, owner_username=None, is_paper=False, drive_freq=None,
-                  signal_freq=None, exec_freq=None, signal_trigger=None, intent_ttl_min=None,
+                  signal_freq=None, exec_freq=None, exec_timing=None, exec_vwap_min=None,
                   freqs=None, subscribes_tick=None, execution_rules=None, trigger_on=None):
     """ST7 hub 模式 worker（设计 14 v2 §3）：TD-only 接入 + 流消费，SA/SB/SC 机制全复用。
 
@@ -489,6 +489,7 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                          params=params or {}, drive_freq=drive_freq,
                          signal_freq=signal_freq or "", exec_freq=exec_freq or "",
                          freqs=list(freqs or []), subscribes_tick=bool(subscribes_tick),
+                         exec_timing=exec_timing or "", exec_vwap_min=exec_vwap_min or 5,
                          execution_rules=execution_rules, trigger_on=trigger_on)
     from src.strategy_framework.tick_policy import assert_live_allowed
     try:
@@ -776,8 +777,8 @@ def main():
         drive_freq = "bar_minute"
     signal_freq = snapshot.get("signal_freq", "") or ""       # 批202 MTF
     exec_freq = snapshot.get("exec_freq", "") or ""
-    signal_trigger = snapshot.get("signal_trigger", "pre_open") or "pre_open"
-    intent_ttl_min = snapshot.get("intent_ttl_min", 240)
+    exec_timing = snapshot.get("exec_timing", "") or ""
+    exec_vwap_min = snapshot.get("exec_vwap_min", 5) or 5
     freqs = snapshot.get("freqs", []) or []          # 批203
     subscribes_tick = bool(snapshot.get("subscribes_tick", False))
     trigger_on = snapshot.get("trigger_on") or None   # 批231
@@ -834,7 +835,7 @@ def main():
                   initial_capital=initial_capital, account_id=account_id,
                   owner_username=owner_username, is_paper=is_paper,
                   drive_freq=drive_freq, signal_freq=signal_freq, exec_freq=exec_freq,
-                  signal_trigger=signal_trigger, intent_ttl_min=intent_ttl_min,
+                  exec_timing=exec_timing, exec_vwap_min=exec_vwap_min,
                   freqs=freqs, subscribes_tick=subscribes_tick, execution_rules=execution_rules,
                   trigger_on=trigger_on)
     return

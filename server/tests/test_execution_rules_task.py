@@ -10,7 +10,8 @@ class TestNormalizeAndDefaults:
     def test_market_defaults(self):
         from src.strategy_framework.execution_rules import default_execution_rules
         a = default_execution_rules("600000.XSHG")
-        assert a == {"volume_type": "SHARES", "volume": 100, "volume_pct": 10.0,
+        assert a == {"exec_timing": "", "exec_vwap_min": 5,
+                     "volume_type": "SHARES", "volume": 100, "volume_pct": 10.0,
                      "price_type": "LIMIT", "order_validity": "DAY"}
         c = default_execution_rules("BTCUSDT.XBIN")
         assert c["volume_type"] == "PERCENT" and c["order_validity"] == "GTC"

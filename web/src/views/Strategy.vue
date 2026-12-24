@@ -116,6 +116,22 @@
             <el-switch v-model="editForm.subscribes_tick" />
           </el-form-item>
         </el-form>
+
+        <div class="ws-section-title" style="margin-top: var(--sp-4)">{{ t('execRules.execTiming') }}</div>
+        <div class="ws-hint">{{ t('execRules.timingHint') }}</div>
+        <el-form :model="editForm" label-position="top">
+          <el-form-item :label="t('execRules.execTiming')">
+            <el-select v-model="editForm.exec_timing" style="width: 100%">
+              <el-option :label="t('execRules.timingAuto')" value="" />
+              <el-option :label="t('execRules.timingImmediate')" value="immediate" />
+              <el-option :label="t('execRules.timingNextOpen')" value="next_open" />
+              <el-option :label="t('execRules.timingNextVwap')" value="next_vwap" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="editForm.exec_timing === 'next_vwap'" :label="t('execRules.minutesUnit')">
+            <el-input-number v-model="editForm.exec_vwap_min" :min="1" :max="60" :step="1" />
+          </el-form-item>
+        </el-form>
       </div>
 
       <!-- 右栏：当前逻辑写法对应配置 -->
@@ -350,6 +366,7 @@ const EMPTY_FORM = () => ({
   id: '', name: '', description: '', type: 'combo', adapter: 'xtp', enabled: true, derived_from: '',
   factors: [], aggregator: { threshold_buy: 0.3, threshold_sell: -0.3 },
   drive_freq: 'bar_minute',
+  exec_timing: '', exec_vwap_min: 5,
   freqs: [], subscribes_tick: false, trigger_on: null,
   pythonCode: DEFAULT_PYTHON_TEMPLATE,
   parameterDefs: [],
@@ -364,6 +381,7 @@ const snapshotOf = () => JSON.stringify({
   derived_from: editForm.value.derived_from,
   factors: editForm.value.factors, aggregator: editForm.value.aggregator,
   drive_freq: editForm.value.drive_freq, freqs: editForm.value.freqs,
+  exec_timing: editForm.value.exec_timing, exec_vwap_min: editForm.value.exec_vwap_min,
   subscribes_tick: editForm.value.subscribes_tick, trigger_on: editForm.value.trigger_on,
   pythonCode: editForm.value.pythonCode,
   parameterDefs: editForm.value.parameterDefs, needsRows: editForm.value.needsRows,
@@ -452,6 +470,7 @@ const onCopy = (row) => {
     factors: cfg,
     aggregator: { ...(row.aggregator || { threshold_buy: 0.3, threshold_sell: -0.3 }) },
     drive_freq: row.drive_freq || 'bar_minute',
+    exec_timing: row.exec_timing || '', exec_vwap_min: row.exec_vwap_min || 5,
     freqs: [...(row.freqs || [])],
     subscribes_tick: !!row.subscribes_tick,
     pythonCode: row.params?.python_code || DEFAULT_PYTHON_TEMPLATE,
@@ -524,6 +543,7 @@ const openEdit = (row) => {
     parameterDefs: JSON.parse(JSON.stringify(row.params?.parameter_defs || [])),
     needsRows: needsFromParams(row.params),
     drive_freq: row.drive_freq || 'bar_minute',
+    exec_timing: row.exec_timing || '', exec_vwap_min: row.exec_vwap_min || 5,
     freqs: [...(row.freqs || [])],
     subscribes_tick: !!row.subscribes_tick,
     isNew: false,
@@ -645,6 +665,8 @@ const saveEdit = async () => {
       aggregator: isPython ? {} : editForm.value.aggregator,
       params,
       drive_freq: editForm.value.drive_freq || 'bar_minute',
+      exec_timing: editForm.value.exec_timing || '',
+      exec_vwap_min: Number(editForm.value.exec_vwap_min) || 5,
       freqs: editForm.value.freqs || [],
       subscribes_tick: !!editForm.value.subscribes_tick,
       trigger_on: isPython ? null : (editForm.value.trigger_on || null),

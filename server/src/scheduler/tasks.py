@@ -1760,7 +1760,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             (run_id,))
         rr = cur.fetchone()
         if rr:
-            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, type, adapter, freqs, subscribes_tick, trigger_on FROM strategy_config WHERE id=%s", (rr[0],))
+            cur = conn.execute("SELECT factors, aggregator, params, drive_freq, signal_freq, exec_freq, exec_timing, exec_vwap_min, type, adapter, freqs, subscribes_tick, trigger_on FROM strategy_config WHERE id=%s", (rr[0],))
             sc = cur.fetchone()
     if not rr or not sc:
         _msg = "策略/run 不存在"
@@ -1876,6 +1876,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         exec_freq=(sc[5] if sc and len(sc) > 5 else "") or "",
         freqs=(_jsonb(sc[10], []) if sc and len(sc) > 10 else []),
         subscribes_tick=bool(sc[11]) if sc and len(sc) > 11 else False,
+        exec_timing=(sc[6] if sc and len(sc) > 6 else "") or "",
+        exec_vwap_min=(sc[7] if sc and len(sc) > 7 else 5) or 5,
         execution_rules=(json.loads(rr[3]) if rr[3] else None),
         trigger_on=(sc[12] if sc and len(sc) > 12 else None))
 

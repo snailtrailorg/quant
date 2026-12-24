@@ -107,8 +107,8 @@ def test_backtest_api_rejects_tick_strategy_submission():
 def test_backtest_task_execution_gate_rejects_tick_strategy():
     from src.scheduler import tasks as T
     rr = ("s1", "{}", None, None)
-    sc = (json.dumps(TICK_COMBO["factors"]), "{}", "{}", "bar_minute", "", "", "pre_open",
-          240, "combo", "xtp", "[]", False, "tick_orderbook")
+    sc = (json.dumps(TICK_COMBO["factors"]), "{}", "{}", "bar_minute", "", "", "",
+          5, "combo", "xtp", "[]", False, "tick_orderbook")
     conn = _conn([_cur(rr), _cur(sc), MagicMock()])
     fake_r = MagicMock()
     with patch.object(T, "get_conn", MagicMock(return_value=conn)), \
@@ -124,7 +124,7 @@ def test_live_task_create_rejects_tick_live_but_allows_paper():
     from src.web_api.routes import trading as Tr
     strat = ("s1", "s", "combo", "600000.XSHG", "xtp", True,
              TICK_COMBO["factors"], {"threshold_buy": 0.1, "threshold_sell": -0.1},
-             {}, {}, "bar_minute", "", "", "pre_open", 240, [], False, True,
+             {}, {}, "bar_minute", "", "", "", 5, [], False, True,
              "tick_orderbook")
     # live：即使 backtest_verified=True 也拒
     conn = _conn([_cur(strat)])

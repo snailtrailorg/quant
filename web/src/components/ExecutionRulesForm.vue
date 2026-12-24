@@ -1,5 +1,19 @@
 <template>
   <div>
+    <el-form-item :label="t('execRules.execTiming')">
+      <el-select :model-value="modelValue.exec_timing ?? ''" @update:model-value="v => set('exec_timing', v)" style="width: 230px">
+        <el-option :label="t('execRules.timingAuto')" value="" />
+        <el-option :label="t('execRules.timingImmediate')" value="immediate" />
+        <el-option :label="t('execRules.timingNextOpen')" value="next_open" />
+        <el-option :label="t('execRules.timingNextVwap')" value="next_vwap" />
+      </el-select>
+      <template v-if="modelValue.exec_timing === 'next_vwap'">
+        <el-input-number :model-value="modelValue.exec_vwap_min ?? 5" @update:model-value="v => set('exec_vwap_min', v)"
+                         :min="1" :max="60" :step="1" style="width: 130px; margin-left: var(--sp-2)" />
+        <span style="margin-left: var(--sp-15); color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('execRules.minutesUnit') }}</span>
+      </template>
+      <span style="margin-left: var(--sp-2); color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('execRules.timingHint') }}</span>
+    </el-form-item>
     <el-form-item :label="t('execRules.volumeType')">
       <el-select :model-value="modelValue.volume_type" @update:model-value="v => set('volume_type', v)" style="width: 230px">
         <el-option :label="t('execRules.shares')" value="SHARES" />

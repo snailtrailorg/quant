@@ -183,6 +183,7 @@ OFFLINE_ATOMIC_FROZEN: frozenset[str] = frozenset({
     "0201_b201_open_naming.py",       # 批201：离线原子窗——open_→open 命名统一，无重叠窗
     "0228_strategy_type_and_drop_domain.py",  # 批222：策略类型重定义 + 删除因子 domain
     "0229_factor_def_input_window.py",  # 批223：FactorDef input/window + 退役 needs 列
+    "0232_execution_policy_and_intent.py",  # 批235：执行策略声明层 + 退役死列 signal_trigger/intent_ttl_min
 })
 
 _DECL_RE = re.compile(r"^#\s*EXPAND-CONTRACT:\s*(.*)$")

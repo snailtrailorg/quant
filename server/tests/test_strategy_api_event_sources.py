@@ -160,7 +160,7 @@ def test_create_live_task_snapshot_carries_trigger_on_and_sources():
     strat = ("s1", "s", "combo", "600000.XSHG", "xtp", True,
              [{"name": "preset_ma_dev", "source": "bar_1min", "weight": 1.0}],
              {"threshold_buy": 0.1, "threshold_sell": -0.1},
-             {}, {}, "bar_minute", "", "", "pre_open", 240, [], False, True,
+             {}, {}, "bar_minute", "", "", "", 5, [], False, True,
              "bar_1min")   # 19 列含 trigger_on
     acct = ("td-xtp", False)
     conn = _conn()

@@ -109,6 +109,9 @@ class StrategyConfig:
     # 批202 旧配置兼容（DB 存量行仍读这两列，构造后映射为 freqs）
     signal_freq: str = ""
     exec_freq: str = ""
+    # 批235：执行时点声明（''=auto 按市场默认；immediate/next_open/next_vwap）；N=1..60 仅 next_vwap 生效
+    exec_timing: str = ""
+    exec_vwap_min: int = 5
     # 任务级执行规则（数量方式/价格类型/有效期）；缺省时回退旧 params 字段（兼容旧配置/测试）
     execution_rules: dict | None = None
 

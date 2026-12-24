@@ -9,5 +9,9 @@ export function formatExecutionRules(r, t) {
     : r.price_type === 'LIMIT' ? t('execRules.limit') : (r.price_type || '—')
   const validity = r.order_validity === 'GTC' ? t('execRules.gtc')
     : r.order_validity === 'DAY' ? t('execRules.day') : (r.order_validity || '—')
-  return `${size} · ${price} · ${validity}`
+  const timing = r.exec_timing === 'immediate' ? t('execRules.timingImmediate')
+    : r.exec_timing === 'next_open' ? t('execRules.timingNextOpen')
+    : r.exec_timing === 'next_vwap' ? t('execRules.timingVwap', { n: r.exec_vwap_min ?? 5 })
+    : t('execRules.timingAuto')
+  return `${timing} · ${size} · ${price} · ${validity}`
 }

@@ -17,6 +17,8 @@ from src.data_platform.config_store import (
 from src.data_platform.db import get_conn
 from src.data_platform.factor_store import factor_clone_source, factor_exists, factor_read_only
 from src.data_platform.jsonb import jsonb
+from src.strategy_framework.execution_policy import normalize_exec_timing, normalize_exec_vwap_min
+from src.strategy_framework.execution_rules import effective_execution_rules
 from src.strategy_framework.strategy import MAX_FREQS
 
 from ..auth import audit_log, require_perm
@@ -298,7 +300,7 @@ def _validate_strategy_event_sources(factors, trigger_on, stype: str):
 def list_strategies(payload: dict = Depends(require_perm("read"))):
     """列策略配置（从 DB 读）。"""
     with get_conn() as conn:
-        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from, trigger_on FROM strategy_config ORDER BY read_only DESC, id")
+        cur = conn.execute("SELECT id, name, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, signal_freq, exec_freq, exec_timing, exec_vwap_min, freqs, subscribes_tick, backtest_verified, factor_ids, last_backtest_run_id, last_backtest_return_pct, last_backtest_at, description, template_key, read_only, derived_from, trigger_on FROM strategy_config ORDER BY read_only DESC, id")
         rows = cur.fetchall()
     refs_map = strategy_reference_counts()
     out = []
@@ -307,8 +309,8 @@ def list_strategies(payload: dict = Depends(require_perm("read"))):
         out.append({
             "id": r[0], "name": r[1], "type": r[2], "symbol": r[3], "adapter": r[4],
             "enabled": r[5], "factors": r[6], "aggregator": r[7], "risk": r[8], "params": r[9],
-            "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "signal_trigger": r[13],
-            "intent_ttl_min": r[14], "freqs": r[15], "subscribes_tick": r[16], "backtest_verified": r[17],
+            "drive_freq": r[10], "signal_freq": r[11], "exec_freq": r[12], "exec_timing": r[13],
+            "exec_vwap_min": r[14], "freqs": r[15], "subscribes_tick": r[16], "backtest_verified": r[17],
             "factor_ids": fid_text,
             "last_backtest_run_id": r[19], "last_backtest_return_pct": r[20],
             "last_backtest_at": r[21],
@@ -358,21 +360,25 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
     _factors_clean, _trigger_on = _validate_strategy_event_sources(
         req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
+    try:
+        _exec_timing = normalize_exec_timing(req.exec_timing)
+        _exec_vwap_min = normalize_exec_vwap_min(req.exec_vwap_min)
+    except ValueError as e:
+        raise ApiError(400, "EXEC_POLICY_INVALID", str(e)) from e
     if req.type == "python":
         _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean, req.drive_freq)
     with get_conn() as conn:
         try:
             conn.execute(
                 "INSERT INTO strategy_config (id, name, description, type, symbol, adapter, enabled, factors, aggregator, risk, params, drive_freq, "
-                "signal_freq, exec_freq, signal_trigger, intent_ttl_min, freqs, subscribes_tick, trigger_on, factor_ids, derived_from) "
+                "signal_freq, exec_freq, exec_timing, exec_vwap_min, freqs, subscribes_tick, trigger_on, factor_ids, derived_from) "
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (req.id, req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
                  jsonb(_factors_clean), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
                  req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
                  req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
                  req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
-                 req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
-                 int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
+                 _exec_timing, _exec_vwap_min,
                  jsonb(_valid_freqs(req.freqs)),
                  bool(req.subscribes_tick),
                  _trigger_on,
@@ -430,6 +436,11 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
     _factors_clean, _trigger_on = _validate_strategy_event_sources(
         req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
+    try:
+        _exec_timing = normalize_exec_timing(req.exec_timing)
+        _exec_vwap_min = normalize_exec_vwap_min(req.exec_vwap_min)
+    except ValueError as e:
+        raise ApiError(400, "EXEC_POLICY_INVALID", str(e)) from e
     if req.type == "python":
         _validate_python_strategy(req.params.get("python_code", ""), _params_clean, req.drive_freq)
     with get_conn() as conn:
@@ -438,14 +449,13 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         conn.execute(
             "UPDATE strategy_config SET name=%s, description=%s, type=%s, symbol=%s, adapter=%s, enabled=%s, "
             "factors=%s, aggregator=%s, risk=%s, params=%s, drive_freq=%s, signal_freq=%s, exec_freq=%s, "
-            "signal_trigger=%s, intent_ttl_min=%s, freqs=%s, subscribes_tick=%s, trigger_on=%s, factor_ids=%s, updated_at=now() WHERE id=%s",
+            "exec_timing=%s, exec_vwap_min=%s, freqs=%s, subscribes_tick=%s, trigger_on=%s, factor_ids=%s, updated_at=now() WHERE id=%s",
             (req.name, (req.description or "")[:2000], req.type, req.symbol, req.adapter, req.enabled,
              jsonb(_factors_clean), jsonb(req.aggregator), jsonb(req.risk), jsonb(_params_clean),
              req.drive_freq if req.drive_freq in ("bar_minute", "bar_daily") else "bar_minute",
              req.signal_freq if req.signal_freq in ("", "bar_daily") else "",
              req.exec_freq if req.exec_freq in ("", "bar_minute") else "",
-             req.signal_trigger if req.signal_trigger == "pre_open" else "pre_open",
-             int(req.intent_ttl_min) if isinstance(req.intent_ttl_min, int) and 1 <= req.intent_ttl_min <= 10080 else 240,
+             _exec_timing, _exec_vwap_min,
              jsonb(_valid_freqs(req.freqs)),
              bool(req.subscribes_tick),
              _trigger_on,
@@ -528,12 +538,20 @@ def verify_strategy(sid: str, body: dict = Body(default={}), payload: dict = Dep
 
 @router.get("/api/execution-rule-defaults")
 def execution_rule_defaults_api(symbol: str = Query(""),
+                                strategy_id: str = Query(""),
                                 payload: dict = Depends(require_perm("read"))):
-    """按标的/市场返回默认执行规则（任务创建表单预填用）。"""
+    """按标的/市场 + 策略配置返回生效执行规则（任务/回测创建表单预填用）。"""
     from src.quant_common.markets import market_of_symbol
-    from src.strategy_framework.execution_rules import default_execution_rules
     sym = symbol or ""
-    return {"rules": default_execution_rules(sym),
+    cfg = None
+    if strategy_id:
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT exec_timing, exec_vwap_min FROM strategy_config WHERE id=%s",
+                (strategy_id,)).fetchone()
+        if row:
+            cfg = {"exec_timing": row[0], "exec_vwap_min": row[1]}
+    return {"rules": effective_execution_rules(None, strategy_cfg=cfg, symbol=sym),
             "market": market_of_symbol(sym) if sym else "astock"}
 
 

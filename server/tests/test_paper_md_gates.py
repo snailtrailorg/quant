@@ -55,7 +55,7 @@ def test_resolve_md_real_uses_mapping_first_else_fallback():
 
 _STRAT_UNVERIFIED = ("s1", "s", "python", "600000.XSHG", "xtp", True,
                      [], {}, {}, {"python_code": "def on_bar(ctx):\n    return ctx.hold()"},
-                     "bar_daily", "", "", "pre_open", 240, [], False, False, None)
+                     "bar_daily", "", "", "", 5, [], False, False, None)
 
 
 def test_create_live_task_paper_allows_unverified_but_live_rejects():
