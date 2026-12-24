@@ -146,6 +146,7 @@ def test_live_task_create_rejects_tick_live_but_allows_paper():
          patch("src.web_api.auth.load_effective_permissions", return_value=({"paper_trade"}, {})), \
          patch.object(Tr, "get_virtual_account_id", return_value="td-virt"), \
          patch.object(Tr, "audit_log"), \
+         patch("src.data_platform.iface_store.resolve_task_md_code", return_value="md-xtp"), \
          patch("src.data_platform.perms.account_allows", return_value=True):
         res = Tr.create_live_task(body_paper, {"username": "u", "role": "admin"})
     assert res["id"] == 101 and res["mode"] == "paper"

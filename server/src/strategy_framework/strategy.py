@@ -20,6 +20,20 @@ logger = logging.getLogger("strategy")
 
 MAX_FREQS = 5   # 批203 §4.4 事件风暴防护：单策略声明的多周期 freq 数上限
 
+# Python 策略沙箱唯一 builtins 白名单（on_bar / on_tick 共用；不含 import/open/__builtins__）
+_PY_SAFE_BUILTINS: dict = {
+    "abs": abs, "max": max, "min": min, "sum": sum,
+    "round": round, "float": float, "int": int,
+    "len": len, "range": range, "list": list, "dict": dict,
+    "str": str, "bool": bool, "True": True, "False": False, "None": None,
+    "print": print,  # print 无害（stdout 到 journal）
+    # 标准异常类：ctx.get_factor 暖机前抛 SeriesUnavailable(ValueError)，用户代码需可捕获
+    "Exception": Exception, "ValueError": ValueError, "TypeError": TypeError,
+    "KeyError": KeyError, "IndexError": IndexError, "RuntimeError": RuntimeError,
+    "TimeoutError": TimeoutError, "ZeroDivisionError": ZeroDivisionError,
+    "ArithmeticError": ArithmeticError, "LookupError": LookupError,
+}
+
 
 # ——— 信号定义 ———
 
@@ -1286,14 +1300,7 @@ class PythonStrategy(Strategy):
         self._ctx.data = self._factor_data
         self._ctx._update(bar, history or [], self.config.params)
         # 受限 namespace：只暴露 ctx + on_bar + 安全 builtins 子集
-        safe_builtins = {
-            "abs": abs, "max": max, "min": min, "sum": sum,
-            "round": round, "float": float, "int": int,
-            "len": len, "range": range, "list": list, "dict": dict,
-            "str": str, "bool": bool, "True": True, "False": False, "None": None,
-            "print": print,  # print 无害（stdout 到 journal）
-        }
-        namespace = {"ctx": self._ctx, "on_bar": None, "__builtins__": safe_builtins}
+        namespace = {"ctx": self._ctx, "on_bar": None, "__builtins__": dict(_PY_SAFE_BUILTINS)}
         if self._compiled:
             exec(self._compiled, namespace)
         user_on_bar = namespace.get("on_bar")
@@ -1317,14 +1324,7 @@ class PythonStrategy(Strategy):
         self._ctx._drive_freq = getattr(self, "_drive_freq", "bar_minute")
         self._ctx.data = self._factor_data
         self._ctx._update_tick(tick, self.config.params)
-        safe_builtins = {
-            "abs": abs, "max": max, "min": min, "sum": sum,
-            "round": round, "float": float, "int": int,
-            "len": len, "range": range, "list": list, "dict": dict,
-            "str": str, "bool": bool, "True": True, "False": False, "None": None,
-            "print": print,
-        }
-        namespace = {"ctx": self._ctx, "on_bar": None, "on_tick": None, "__builtins__": safe_builtins}
+        namespace = {"ctx": self._ctx, "on_bar": None, "on_tick": None, "__builtins__": dict(_PY_SAFE_BUILTINS)}
         if self._compiled:
             exec(self._compiled, namespace)
         user_on_tick = namespace.get("on_tick")

@@ -123,14 +123,15 @@ def _build_factor_ids(factors, python_code: str | None = None) -> str:
     return ", ".join(idents)
 
 
-def _validate_python_strategy(code: str, clean_params: dict) -> None:
+def _validate_python_strategy(code: str, clean_params: dict, drive_freq: str | None = "bar_minute") -> None:
     """Python 策略代码写侧校验：AST 黑名单 + ctx.series/ctx.calc/ctx.get_factor needs 覆盖。"""
     from src.strategy_framework.strategy import _check_ast_blacklist
     _forbidden = _check_ast_blacklist(code or "")
     if _forbidden:
         raise ApiError(400, "CODE_FORBIDDEN", f"策略代码安全校验失败: {_forbidden}")
     from src.strategy_framework.factor import (
-        _enforce_calc_needs, _enforce_series_needs, get_factor, validate_supplied_needs)
+        _enforce_calc_needs, _enforce_series_needs, factor_input_need_key, get_factor,
+        validate_supplied_needs)
     _needs = (clean_params or {}).get("needs") or {}
     try:
         _enforce_series_needs(code or "", _needs)
@@ -153,10 +154,9 @@ def _validate_python_strategy(code: str, clean_params: dict) -> None:
                 raise ValueError(f"FACTOR_NEEDS_MISMATCH: 未知因子 {fn}")
             inp = ent.get("input")
             win = int(ent.get("window") or 0)
-            if inp in ("tick_orderbook", "tick_trade"):
-                req[inp] = max(req.get(inp, 0), win)
-            elif inp == "bar":
-                req["bar_minute"] = max(req.get("bar_minute", 0), win)
+            need_key = factor_input_need_key(inp, drive_freq)
+            if need_key:
+                req[need_key] = max(req.get(need_key, 0), win)
             validate_supplied_needs(req)
         for k, v in req.items():
             if int(_needs.get(k, 0)) < v:
@@ -359,7 +359,7 @@ def create_strategy(req: StrategyConfig, payload: dict = Depends(require_perm("s
         req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
     if req.type == "python":
-        _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean)
+        _validate_python_strategy((req.params or {}).get("python_code", ""), _params_clean, req.drive_freq)
     with get_conn() as conn:
         try:
             conn.execute(
@@ -431,7 +431,7 @@ def update_strategy(sid: str, req: StrategyConfig, payload: dict = Depends(requi
         req.factors, req.trigger_on, req.type)
     _params_clean = _clean_strategy_params(req.params)
     if req.type == "python":
-        _validate_python_strategy(req.params.get("python_code", ""), _params_clean)
+        _validate_python_strategy(req.params.get("python_code", ""), _params_clean, req.drive_freq)
     with get_conn() as conn:
         cur = conn.execute("SELECT factors, aggregator FROM strategy_config WHERE id=%s", (sid,))
         old = cur.fetchone()

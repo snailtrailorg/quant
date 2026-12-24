@@ -431,6 +431,23 @@ def _python_factor_names(strategy) -> list[str]:
     return out
 
 
+def factor_input_need_key(input_kind: str | None, drive_freq: str | None) -> str | None:
+    """因子 input 折算 needs 键的单源（写侧校验与运行期聚合共用）。
+
+    tick 源原样；bar 因子按驱动频率归 bar_daily/bar_minute（bar_daily 驱动不再要分钟窗）；
+    未知 input 返回 None。
+    """
+    if input_kind in TICK_SOURCES:
+        return input_kind
+    if input_kind == "bar":
+        try:
+            drive_src = _normalize_event_source(drive_freq or "bar_minute")
+        except ValueError:
+            drive_src = "bar_1min"
+        return "bar_daily" if drive_src == "bar_daily" else "bar_minute"
+    return None
+
+
 def aggregate_needs(strategy) -> dict[str, int]:
     """策略装载/暖机需求聚合：策略级 params.needs + 被引用因子派生的 input/window 需求。
 
@@ -450,11 +467,7 @@ def aggregate_needs(strategy) -> dict[str, int]:
         except NeedsError as _e:
             _logger.warning("策略级 needs 非法（忽略）: %s", _e)
     cfg = getattr(strategy, "config", None)
-    try:
-        drive_src = _normalize_event_source(getattr(cfg, "drive_freq", "") or "bar_minute")
-    except ValueError:
-        drive_src = "bar_1min"
-    bar_need_key = "bar_daily" if drive_src == "bar_daily" else "bar_minute"
+    drive_freq = getattr(cfg, "drive_freq", "") or "bar_minute"
     is_combo = getattr(cfg, "type", None) == "combo"
     factor_items: list[tuple[str, str | None]] = []
     for fc in getattr(cfg, "factors", None) or []:
@@ -483,10 +496,9 @@ def aggregate_needs(strategy) -> dict[str, int]:
             elif src:
                 agg["bar_minute"] = max(agg.get("bar_minute", 0), win)
             continue
-        if inp in TICK_SOURCES:
-            agg[inp] = max(agg.get(inp, 0), win)
-        elif inp == "bar":
-            agg[bar_need_key] = max(agg.get(bar_need_key, 0), win)
+        need_key = factor_input_need_key(inp, drive_freq)
+        if need_key:
+            agg[need_key] = max(agg.get(need_key, 0), win)
     return agg
 
 

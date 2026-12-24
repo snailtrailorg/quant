@@ -348,3 +348,24 @@ def list_mappings(kind: str, code: str) -> list[dict]:
         rows = conn.execute("SELECT td_code,priority FROM td_md_map WHERE md_code=%s ORDER BY priority, td_code",
                             (code,)).fetchall()
         return [{"td_code": r[0], "priority": r[1]} for r in rows]
+
+
+def resolve_task_md_code(account_id: str, symbol: str = "") -> str:
+    """任务行情接口解析（唯一入口：runner / worker / 建任务 API 共用）。
+
+    - 虚拟账户（paper，trade_interface.is_virtual=true）：虚拟账户无券商载体、无 td_md_map
+      映射（0127/0192 设计），按标的所属市场选 enabled market_interface（position, code 首条）；
+      无可用行情接口 → fail-closed 抛 MD_INTERFACE_MISSING。
+    - 实盘账户：td_md_map 首条（I6 语义不变）；无映射沿用 account_id（兼容单账号）。
+    """
+    from src.quant_common.markets import market_of_symbol
+    ident = get_td_identity(account_id)
+    if ident and ident.get("is_virtual"):
+        market = market_of_symbol(symbol) if symbol else None
+        rows = list_interfaces("md", enabled=True, market=market)
+        if not rows:
+            raise IfaceError("MD_INTERFACE_MISSING", 400,
+                             f"虚拟账户 {account_id} 无可用行情接口（market={market}）")
+        return rows[0]["code"]
+    maps = list_mappings("td", account_id)
+    return maps[0]["md_code"] if maps else account_id

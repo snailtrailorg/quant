@@ -1075,8 +1075,8 @@ def run(ctx: dict) -> None:
     _map_seen = {"d": None}   # M6b：取价映射摘要（变化→exit 9 重启，任务侧 ≤2s+重启窗生效）
 
     def _mapping_digest():
-        from src.data_platform.iface_store import list_mappings
-        return tuple((m["md_code"], m["priority"]) for m in list_mappings("td", account_id))
+        from src.data_platform.iface_store import resolve_task_md_code
+        return resolve_task_md_code(account_id, symbol)
 
     def _cfg_version_hook():
         """P2b：配置版本轮询（≤2s）——变化即清规格缓存，全进程读到新规格。"""

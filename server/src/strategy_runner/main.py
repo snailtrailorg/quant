@@ -583,13 +583,13 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     # 批 76（F2）：新增 sticky_cause 成因键——"ts_gap"/"seq_gap"/"untrusted"，决定自动化档位
     # （仅 seq_gap 走衔接自动解；真坏两类人工解）。判据仍是 sticky 布尔（frozen_allows 零改动）。
     frozen: dict = {"now": False, "sticky": False, "sticky_cause": None}
-    # M4：本任务消费的行情键 = td_md_map 主 md_code（I6 映射反查）；无映射回落 td_code（兼容/单账号）
+    # M4：本任务消费的行情键 = 统一解析入口（实盘走 td_md_map，paper 按市场选 enabled MD）
     try:
-        from src.data_platform.iface_store import list_mappings
-        _maps = list_mappings("td", account_id)
-        _md_code = _maps[0]["md_code"] if _maps else account_id
-    except Exception:
-        _md_code = account_id
+        from src.data_platform.iface_store import resolve_task_md_code
+        _md_code = resolve_task_md_code(account_id, symbol)
+    except Exception as e:
+        logger.error("行情接口解析失败（account=%s symbol=%s），拒绝启动: %s", account_id, symbol, e)
+        sys.exit(EX_CONFIG)
     strategy.md_code = _md_code
     # 批231/228：启动事件源能力校验（按实际接口/市场 fail-closed，不静默降级）
     try:

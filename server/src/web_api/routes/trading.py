@@ -132,6 +132,13 @@ def create_live_task(body: dict = Body(...),
     if not isinstance(account_id, str) or not account_id:
         raise ApiError(400, "ACCOUNT_ID_INVALID", "account_id 须为接口 code（如 td-xtp）")
 
+    # 任务行情接口预检（统一解析入口：paper 按市场选 enabled MD，实盘走 td_md_map）
+    from src.data_platform.iface_store import IfaceError, resolve_task_md_code
+    try:
+        resolve_task_md_code(account_id, symbol)
+    except IfaceError as _e:
+        raise ApiError(400, _e.code, _e.detail or str(_e)) from _e
+
     # 读策略配置
     with get_conn() as conn:
         cur = conn.execute(
@@ -156,7 +163,8 @@ def create_live_task(body: dict = Body(...),
         }, "paper" if is_paper else "live")
     except ValueError as e:
         raise ApiError(400, "TICK_LIVE_REQUIRES_HISTORICAL_REPLAY", str(e)) from e
-    if not row[17]:
+    # backtest_verified 是实盘三级开关的策略级（A01/A02）；paper 是验证场，不要求回测
+    if not is_paper and not row[17]:
         raise ApiError(403, "STRATEGY_NOT_VERIFIED", "策略未通过回测验证，禁止实盘")
 
     defs = sc_params.get("parameter_defs", [])
