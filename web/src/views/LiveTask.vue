@@ -12,44 +12,8 @@
     <!-- 批17 17A：列宽拖拽+持久化 -->
     <!-- 批113：row-key + expand-row-keys 受控展开（Pool.vue 同款）——支持 query.freeze 深链程序化展开该任务行 -->
     <TableShell :data="tasks" storage-key="live-tasks" :row-key="r => r.id" :expand-row-keys="expanded" @expand-change="onExpand">
-      <el-table-column v-if="colOn('id')" prop="id" label="ID" width="80" />
-      <!-- 批86-UI：「个股」从操作列移入名称列（router-link）——原样是个 6 字文本按钮摆在启停之间，
-           语义是「跳到标的详情」而非「对任务做什么」，混在动作组里既挤又容易被误读成任务动作。 -->
-      <el-table-column :label="t('common.name')" min-width="140" show-overflow-tooltip>
-        <template #default="{ row }">
-          <router-link v-if="row.symbol" :to="`/stock/${row.symbol}`">{{ row.name }}</router-link>
-          <span v-else>{{ row.name }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="colOn('strategy_id')" prop="strategy_id" :label="t('liveTask.strategy')" min-width="120" show-overflow-tooltip />
-      <el-table-column v-if="colOn('symbol')" prop="symbol" :label="t('common.symbol')" min-width="100" show-overflow-tooltip />
-      <!-- P1-5（06 B#5）：md_mode/行情 lag/bars 消费/frozen——活着吗/新鲜吗/冻没冻直答 -->
-      <el-table-column v-if="colOn('md_mode')" prop="md_mode" :label="t('liveTask.mdMode')" width="90">
-        <template #default="{ row }">
-          <el-tag size="small" :type="row.md_mode === 'hub' ? 'primary' : 'info'">{{ row.md_mode }}</el-tag>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="colOn('lag')" prop="lag" :label="t('liveTask.lag')" width="90" class-name="num">
-        <template #default="{ row }">
-          <span :style="{ color: (row.lag ?? 999) > 5 ? 'var(--warn)' : 'var(--success)' }">{{ row.lag != null ? row.lag.toFixed(1) + 's' : '—' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="colOn('bars')" prop="bars" :label="t('liveTask.bars')" width="90" class-name="num" />
-      <el-table-column v-if="colOn('status')" prop="status" :label="t('common.status')" width="110">
-        <template #default="{ row }">
-          <span style="display:inline-flex; align-items:center; gap:4px"><StatusTag :value="row.status" />{{ row.frozen ? '❄' : '' }}</span>
-        </template>
-      </el-table-column>
-      <el-table-column v-if="colOn('account_id')" prop="account_name" :label="t('liveTask.account')" min-width="120" show-overflow-tooltip />
-      <el-table-column v-if="colOn('initial_capital')" prop="initial_capital" :label="t('liveTask.capital')" min-width="120" />
-      <!-- 批16：+创建时间/心跳年龄（后端已返回未显示） -->
-      <el-table-column v-if="colOn('created_at')" prop="created_at" :label="t('common.createdAt')" min-width="220">
-        <template #default="{ row }">{{ fmtTime.full(row.created_at) }}</template>
-      </el-table-column>
-      <el-table-column v-if="colOn('hb_age')" prop="hb_age" :label="t('cols.heartbeatAge')" min-width="147" class-name="num">
-        <template #default="{ row }">{{ fmtAge(row.hb_age_s) }}</template>
-      </el-table-column>
-            <el-table-column type="expand">
+      <!-- 批238：展开列置首——原位置在 Heartbeat Age 之后（x≈1248），被 fixed="right" 操作列（x=1199..1399）覆盖而点不到 -->
+      <el-table-column type="expand">
         <template #default="{ row }">
           <div style="padding: var(--sp-2) var(--sp-4)">
             <!-- wd-20 §1.5 方案 A：自愈时间线（task_logs 过滤渲染 + 行内事实字段） -->
@@ -60,6 +24,34 @@
             </div>
             <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-top: var(--sp-1)">
               {{ t('execRules.title') }}: {{ fmtExecutionRules(row.execution_rules) }}
+            </div>
+            <!-- 批238：执行意图排障（只读 GET /api/live-task/{tid}/intents） -->
+            <div data-test="exec-intents" style="margin-top: var(--sp-2); border-top: 1px solid var(--border-light); padding-top: var(--sp-2)">
+              <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-bottom: var(--sp-15)">
+                {{ t('execIntent.title') }}
+                <span v-if="row._intents?.metrics" style="font-family: var(--font-num)">
+                  — {{ t('execIntent.metrics', row._intents.metrics) }}
+                </span>
+              </div>
+              <div v-if="row._intents === null" style="font-size: var(--fs-foot); color: var(--text-secondary)" data-test="exec-intents-noperm">{{ t('execIntent.noPerm') }}</div>
+              <div v-else-if="!row._intents" style="font-size: var(--fs-foot); color: var(--text-secondary)">…</div>
+              <div v-else-if="row._intents.error" style="font-size: var(--fs-foot); color: var(--warn)" data-test="exec-intents-error">{{ t('execIntent.loadFailed') }}</div>
+              <div v-else-if="!row._intents.intents?.length" style="font-size: var(--fs-foot); color: var(--text-secondary)" data-test="exec-intents-empty">
+                {{ t('execIntent.empty') }}
+              </div>
+              <div v-else data-test="exec-intents-rows">
+                <div v-for="it in row._intents.intents.slice(0, 8)" :key="it.id"
+                     style="font-size: var(--fs-foot); font-family: var(--font-num); display: flex; gap: 10px; padding: var(--sp-1) 0; flex-wrap: wrap">
+                  <span style="min-width: 48px">#{{ it.id }}</span>
+                  <span style="min-width: 64px">{{ it.action }}</span>
+                  <span style="min-width: 64px">{{ t('execIntent.status.' + it.status) }}</span>
+                  <span style="min-width: 72px">{{ it.exec_policy }}</span>
+                  <span style="min-width: 150px">{{ fmtTime.s(it.execute_after) }} → {{ fmtTime.s(it.execute_by) }}</span>
+                  <span style="min-width: 90px">{{ t('execIntent.planned') }} {{ it.planned_volume ?? it.volume_explicit ?? '—' }}</span>
+                  <span style="min-width: 90px">{{ t('execIntent.filled') }} {{ it.filled_volume ?? '—' }} @ {{ it.avg_fill_price ?? '—' }}</span>
+                  <span v-if="it.expire_reason" style="color: var(--warn)">{{ t('execIntent.expireReason') }}: {{ it.expire_reason }}</span>
+                </div>
+              </div>
             </div>
             <div v-if="row._timeline?.length" style="margin-top: var(--sp-2)">
               <div style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('liveTask.recentLogs') }}:</div>
@@ -108,7 +100,44 @@
           </div>
         </template>
       </el-table-column>
-<el-table-column prop="actions" :label="t('common.action')" width="200" fixed="right">
+      <el-table-column v-if="colOn('id')" prop="id" label="ID" width="80" />
+      <!-- 批86-UI：「个股」从操作列移入名称列（router-link）——原样是个 6 字文本按钮摆在启停之间，
+           语义是「跳到标的详情」而非「对任务做什么」，混在动作组里既挤又容易被误读成任务动作。 -->
+      <el-table-column :label="t('common.name')" min-width="140" show-overflow-tooltip>
+        <template #default="{ row }">
+          <router-link v-if="row.symbol" :to="`/stock/${row.symbol}`">{{ row.name }}</router-link>
+          <span v-else>{{ row.name }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="colOn('strategy_id')" prop="strategy_id" :label="t('liveTask.strategy')" min-width="120" show-overflow-tooltip />
+      <el-table-column v-if="colOn('symbol')" prop="symbol" :label="t('common.symbol')" min-width="100" show-overflow-tooltip />
+      <!-- P1-5（06 B#5）：md_mode/行情 lag/bars 消费/frozen——活着吗/新鲜吗/冻没冻直答 -->
+      <el-table-column v-if="colOn('md_mode')" prop="md_mode" :label="t('liveTask.mdMode')" width="90">
+        <template #default="{ row }">
+          <el-tag size="small" :type="row.md_mode === 'hub' ? 'primary' : 'info'">{{ row.md_mode }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="colOn('lag')" prop="lag" :label="t('liveTask.lag')" width="90" class-name="num">
+        <template #default="{ row }">
+          <span :style="{ color: (row.lag ?? 999) > 5 ? 'var(--warn)' : 'var(--success)' }">{{ row.lag != null ? row.lag.toFixed(1) + 's' : '—' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="colOn('bars')" prop="bars" :label="t('liveTask.bars')" width="90" class-name="num" />
+      <el-table-column v-if="colOn('status')" prop="status" :label="t('common.status')" width="110">
+        <template #default="{ row }">
+          <span style="display:inline-flex; align-items:center; gap:4px"><StatusTag :value="row.status" />{{ row.frozen ? '❄' : '' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column v-if="colOn('account_id')" prop="account_name" :label="t('liveTask.account')" min-width="120" show-overflow-tooltip />
+      <el-table-column v-if="colOn('initial_capital')" prop="initial_capital" :label="t('liveTask.capital')" min-width="120" />
+      <!-- 批16：+创建时间/心跳年龄（后端已返回未显示） -->
+      <el-table-column v-if="colOn('created_at')" prop="created_at" :label="t('common.createdAt')" min-width="220">
+        <template #default="{ row }">{{ fmtTime.full(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column v-if="colOn('hb_age')" prop="hb_age" :label="t('cols.heartbeatAge')" min-width="147" class-name="num">
+        <template #default="{ row }">{{ fmtAge(row.hb_age_s) }}</template>
+      </el-table-column>
+      <el-table-column prop="actions" :label="t('common.action')" width="200" fixed="right">
         <template #default="{ row }">
           <!-- 批86-UI：操作列全量对齐批21「全站圆形图标按钮」（Backtest 为同类样板）。
                改前是一半图标一半文本：解冻钮批76b 已按 IconBtn 做，启/停/个股/更多仍是批16 原生的
@@ -327,8 +356,20 @@ const taskVisible = ref([])
 const colOn = k => taskVisible.value.includes(k)
 
 
+const INTENTS_TTL_MS = 10_000   // 批238：展开意图 TTL 刷新，避免长驻页看到旧状态
 const load = async () => {
-  try { tasks.value = await getLiveTasks(); enrichTasks(); preloadFreeze() } catch { ElMessage.error(t('common.loadFailed')) }
+  try {
+    const cached = new Map(tasks.value.map(x => [x.id, { data: x._intents, at: x._intents_at }]))
+    tasks.value = await getLiveTasks()
+    tasks.value.forEach(x => {
+      const c = cached.get(x.id)
+      if (c && x._intents === undefined) { x._intents = c.data; x._intents_at = c.at }
+    })
+    enrichTasks(); preloadFreeze()
+    tasks.value.filter(x => expanded.value.includes(x.id) && x._intents !== null &&
+      (x._intents === undefined || x._intents.error || Date.now() - (x._intents_at || 0) > INTENTS_TTL_MS))
+      .forEach(x => loadIntents(x.id))
+  } catch { ElMessage.error(t('common.loadFailed')) }
 }   // 盲审A-P2-8：load 后 enrich（start/stop 重建 tasks 后重启数不回落）
 const loadStrategies = async () => {
   try {
@@ -403,6 +444,21 @@ const loadFreeze = async (tid) => {
 const freezing = row => (row._freeze || []).filter(e => !e.unfrozen_at)
 // 批 76b：展开时惰性拉冻结史。EP `expand-change` 双重重载：多列展开表=`(row, T[])`，
 // 树/单列=`(row, boolean)`。两种都要认（boolean=true 即「本行刚展开」，目标就是 row 自身）。
+// 批238：执行意图惰性拉取（403=null 无权限 / error=true 加载失败 / 正常空态三分）
+// await 后按 id 回写当前 tasks 行，避免 30s load() 替换数组导致的在途请求丢失
+const loadIntents = async (tid) => {
+  try {
+    const r = await api.get(`/live-task/${tid}/intents`)
+    const cur = tasks.value.find(x => x.id === tid)
+    if (cur) { cur._intents = { intents: r?.intents || [], metrics: r?.metrics || null }; cur._intents_at = Date.now() }
+  } catch (e) {
+    const cur = tasks.value.find(x => x.id === tid)
+    if (cur) {
+      cur._intents = e?.response?.status === 403 ? null : { intents: [], metrics: null, error: true }
+      cur._intents_at = Date.now()
+    }
+  }
+}
 const onExpand = (row, expandedRows) => {
   let open
   if (Array.isArray(expandedRows)) open = expandedRows.some(r => r?.id === row?.id)
@@ -410,7 +466,11 @@ const onExpand = (row, expandedRows) => {
   // 批113：受控 expand-row-keys 需回写展开 id 集（Pool.vue 同款），深链/手点展开都走这里
   if (Array.isArray(expandedRows)) expanded.value = expandedRows.map(r => r.id)
   else if (open) expanded.value = [row.id]
-  if (open && row._freeze === undefined) loadFreeze(row.id)
+  if (open) {
+    if (row._freeze === undefined) loadFreeze(row.id)
+    if (row._intents === undefined || row._intents?.error ||
+        Date.now() - (row._intents_at || 0) > INTENTS_TTL_MS) loadIntents(row.id)
+  }
 }
 // 已冻结时长（秒）——进行中行显示；只算「现在还在冻」的那条
 const frozenFor = (row) => {
@@ -529,6 +589,7 @@ onMounted(async () => {
     if (row) {
       expanded.value = [row.id]
       if (row._freeze === undefined) loadFreeze(row.id)
+      if (row._intents === undefined) loadIntents(row.id)
     }
   }
 })

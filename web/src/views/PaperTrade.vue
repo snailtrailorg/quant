@@ -17,7 +17,7 @@
       <template #title>{{ t('paperTrade.boundary') }}</template>
     </el-alert>
 
-    <TableShell :data="tasks" storage-key="paper-tasks" @expand-change="onExpand">
+    <TableShell :data="tasks" storage-key="paper-tasks" :row-key="r => r.id" @expand-change="onExpand">
       <el-table-column v-if="colOn('id')" prop="id" label="ID" width="80" />
       <el-table-column :label="t('common.name')" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
@@ -56,6 +56,34 @@
             </div>
             <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-top: var(--sp-1)">
               {{ t('execRules.title') }}: {{ fmtExecutionRules(row.execution_rules) }}
+            </div>
+            <!-- 批238：执行意图排障（只读 GET /api/live-task/{tid}/intents） -->
+            <div data-test="exec-intents" style="margin-top: var(--sp-2); border-top: 1px solid var(--border-light); padding-top: var(--sp-2)">
+              <div style="font-size: var(--fs-foot); color: var(--text-secondary); margin-bottom: var(--sp-15)">
+                {{ t('execIntent.title') }}
+                <span v-if="row._intents?.metrics" style="font-family: var(--font-num)">
+                  — {{ t('execIntent.metrics', row._intents.metrics) }}
+                </span>
+              </div>
+              <div v-if="row._intents === null" style="font-size: var(--fs-foot); color: var(--text-secondary)" data-test="exec-intents-noperm">{{ t('execIntent.noPerm') }}</div>
+              <div v-else-if="!row._intents" style="font-size: var(--fs-foot); color: var(--text-secondary)">…</div>
+              <div v-else-if="row._intents.error" style="font-size: var(--fs-foot); color: var(--warn)" data-test="exec-intents-error">{{ t('execIntent.loadFailed') }}</div>
+              <div v-else-if="!row._intents.intents?.length" style="font-size: var(--fs-foot); color: var(--text-secondary)" data-test="exec-intents-empty">
+                {{ t('execIntent.empty') }}
+              </div>
+              <div v-else data-test="exec-intents-rows">
+                <div v-for="it in row._intents.intents.slice(0, 8)" :key="it.id"
+                     style="font-size: var(--fs-foot); font-family: var(--font-num); display: flex; gap: 10px; padding: var(--sp-1) 0; flex-wrap: wrap">
+                  <span style="min-width: 48px">#{{ it.id }}</span>
+                  <span style="min-width: 64px">{{ it.action }}</span>
+                  <span style="min-width: 64px">{{ t('execIntent.status.' + it.status) }}</span>
+                  <span style="min-width: 72px">{{ it.exec_policy }}</span>
+                  <span style="min-width: 150px">{{ fmtTime.s(it.execute_after) }} → {{ fmtTime.s(it.execute_by) }}</span>
+                  <span style="min-width: 90px">{{ t('execIntent.planned') }} {{ it.planned_volume ?? it.volume_explicit ?? '—' }}</span>
+                  <span style="min-width: 90px">{{ t('execIntent.filled') }} {{ it.filled_volume ?? '—' }} @ {{ it.avg_fill_price ?? '—' }}</span>
+                  <span v-if="it.expire_reason" style="color: var(--warn)">{{ t('execIntent.expireReason') }}: {{ it.expire_reason }}</span>
+                </div>
+              </div>
             </div>
             <div v-if="row._timeline?.length" style="margin-top: var(--sp-2)">
               <div style="color: var(--text-secondary); font-size: var(--fs-foot)">{{ t('liveTask.recentLogs') }}:</div>
@@ -273,8 +301,22 @@ const taskColDefs = computed(() => [
 const taskVisible = ref([])
 const colOn = k => taskVisible.value.includes(k)
 
+const INTENTS_TTL_MS = 10_000   // 批238：展开意图 TTL 刷新，避免长驻页看到旧状态
+const expandedIds = new Set()   // 非响应式：仅记录当前展开行 id，避免写集合触发表格重渲染
 const load = async () => {
-  try { tasks.value = await getPaperTasks(); enrichTasks(); preloadFreeze() } catch { ElMessage.error(t('common.loadFailed')) }
+  try {
+    const cached = new Map(tasks.value.map(x => [x.id, { data: x._intents, at: x._intents_at }]))
+    tasks.value = await getPaperTasks()
+    tasks.value.forEach(x => {
+      const c = cached.get(x.id)
+      if (c && x._intents === undefined) { x._intents = c.data; x._intents_at = c.at }
+    })
+    enrichTasks(); preloadFreeze()
+    // 展开行缓存在重载后按 TTL 刷新；403 无权限不反复请求
+    tasks.value.filter(x => expandedIds.has(x.id) && x._intents !== null &&
+      (x._intents === undefined || x._intents.error || Date.now() - (x._intents_at || 0) > INTENTS_TTL_MS))
+      .forEach(x => loadIntents(x.id))
+  } catch { ElMessage.error(t('common.loadFailed')) }
 }
 const loadStrategies = async () => {
   try {
@@ -427,11 +469,33 @@ const loadFreeze = async (tid) => {
   } catch (e) { row._freeze = e?.response?.status === 403 ? null : [] }
 }
 const freezing = row => (row._freeze || []).filter(e => !e.unfrozen_at)
+// 批238：执行意图惰性拉取（403=null 无权限 / error=true 加载失败 / 正常空态三分）
+// await 后按 id 回写当前 tasks 行，避免 30s load() 替换数组导致的在途请求丢失
+const loadIntents = async (tid) => {
+  try {
+    const r = await api.get(`/live-task/${tid}/intents`)
+    const cur = tasks.value.find(x => x.id === tid)
+    if (cur) { cur._intents = { intents: r?.intents || [], metrics: r?.metrics || null }; cur._intents_at = Date.now() }
+  } catch (e) {
+    const cur = tasks.value.find(x => x.id === tid)
+    if (cur) {
+      cur._intents = e?.response?.status === 403 ? null : { intents: [], metrics: null, error: true }
+      cur._intents_at = Date.now()
+    }
+  }
+}
 const onExpand = (row, expandedRows) => {
   let open
   if (Array.isArray(expandedRows)) open = expandedRows.some(r => r?.id === row?.id)
   else open = expandedRows === true
-  if (open && row._freeze === undefined) loadFreeze(row.id)
+  if (open) {
+    expandedIds.add(row.id)
+    if (row._freeze === undefined) loadFreeze(row.id)
+    if (row._intents === undefined || row._intents?.error ||
+        Date.now() - (row._intents_at || 0) > INTENTS_TTL_MS) loadIntents(row.id)
+  } else {
+    expandedIds.delete(row.id)
+  }
 }
 const FT = { ts_gap: 'liveTask.ftTsGap', seq_gap: 'liveTask.ftSeqGap', untrusted: 'liveTask.ftUntrusted' }
 const preloadFreeze = () => {
