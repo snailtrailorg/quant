@@ -509,6 +509,19 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     # 批 86-B：paper 标记注入（同 operator/account_id 模式）——place_order 读它决定
     # 是否让 check_order 跳过「实盘开关」一级。**未注入时 getattr 默认 False=实盘语义**（fail-safe）。
     strategy.paper_mode = is_paper
+    # 批237：注入执行网关（即时直通 / 延迟落 exec_intent）；paper 组合回放注入账户口径
+    from src.data_platform.specs import MarketSpec
+    from src.strategy_framework.execution_gateway import ExecutionGateway
+    _mkt = iface.get("market")
+    strategy.execution_gateway = ExecutionGateway(
+        task_id=tid, strategy_id=sid, symbol=symbol, market=_mkt,
+        execution_rules=execution_rules or {},
+        spec=MarketSpec.of(_mkt) if _mkt else None,
+        source_default=drive_freq or "bar_1min")
+    if is_paper and tid is not None:
+        from src.strategy_runner.exec_planner import paper_portfolio
+        strategy._bt_portfolio_provider = lambda: paper_portfolio(
+            tid, initial_capital, symbol, _mkt, spec=MarketSpec.of(_mkt) if _mkt else None)
 
     # ——— 批 118：needs 声明真源 → 暖机自适应 + 判定三分支（装载后、暖机前）———
     from src.strategy_framework.factor import NeedsError, aggregate_needs, validate_needs
@@ -619,6 +632,9 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
                    code="frozen.intercept")
             return None
         _buy_ok = ctx.get("buy_ok")
+        if ctx.get("exec_planner_active"):
+            # 批237：延迟意图执行窗以窗口 bar 新鲜度判定——日线 paper 无持续分钟流不误拒
+            _buy_ok = ctx.get("exec_buy_ok") or _buy_ok
         if str(order.action).upper() == "BUY" and not (_buy_ok and _buy_ok()):
             # 检查器缺失时保守拒（fail-closed）；非交易时段天然无信号，误拒方向安全
             logger.warning("下单时刻拒 BUY（bar 过期/hub 心跳丢失）: %s", order.symbol)
@@ -629,6 +645,28 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
         return _orig_send(order)
 
     adapter.send_order = _gated_send
+
+    def _exec_buy_ok() -> bool:
+        """批237：延迟意图执行窗的 BUY 事实检查（不绕过 S6 心跳/时段/bar 新鲜度）。"""
+        import time as _t237
+        from datetime import datetime as _dt237, timezone as _tz237
+        if not is_paper:
+            fn = ctx.get("buy_ok")
+            return bool(fn and fn())
+        mkt = ctx.get("market_spec")
+        if mkt is None or not mkt.is_open_at(_dt237.now(_tz237.utc)):
+            return False
+        if ctx.get("exec_basis_fallback"):
+            # 分钟 bar 全缺、降级日线 open（window_basis 已实证有价），不因无分钟流误拒
+            return True
+        last_ts = float(ctx.get("exec_last_bar_ts") or 0)
+        if last_ts <= 0:
+            return False
+        try:
+            max_age = max(60.0, mkt.get_default_max_age_ms("bar_1min") / 1000.0)
+        except Exception:
+            max_age = 300.0
+        return (_t237.time() - last_ts) <= max_age
 
     def _stop_check() -> bool:
         # 4a 单源化：停止判定收口 trading.stop_due（worker 5s 节奏在 hub_worker.run 调用侧保持）
@@ -653,6 +691,11 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
         "td_connect": (lambda: gw.connect(setting)) if gw is not None else (lambda: None),   # 窗开沿建连（XTP 专属）
         "td_window": (_lead, _lag) if _lead is not None else None,   # 非 XTP=None（_td_connect_due 首行短路）
         "needs": needs,   # 批 118：聚合声明（worker hist_window/rewarm degraded 消费）
+        # 批237：exec-planner 钩子上下文
+        "exec_is_paper": bool(is_paper),
+        "market_spec": MarketSpec.of(iface.get("market")) if iface.get("market") else None,
+        "exec_buy_ok": _exec_buy_ok,
+        "alert": lambda title, body, code="": _alert(title, body, code=code),
     })
     try:
         hub_worker_run(ctx)

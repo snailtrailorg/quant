@@ -349,6 +349,18 @@ def list_freeze_events(tid: int, limit: int = 50,
     return {"events": _fe.list_events(task_id=tid, limit=min(max(limit, 1), 200))}
 
 
+@router.get("/api/live-task/{tid}/intents")
+def list_task_intents(tid: int, limit: int = 100,
+                      payload: dict = Depends(require_perm_any("paper_trade", "live_control"))):
+    """批237：任务执行意图只读排障（与任务模式同档权限）。"""
+    from datetime import datetime, timezone
+    from src.data_platform import exec_intent as _ei
+    assert_task_perm(payload, tid, action="查看执行意图")
+    now = datetime.now(timezone.utc)
+    return {"intents": _ei.list_intents(tid, limit=min(max(limit, 1), 200)),
+            "metrics": _ei.intent_metrics(tid, now=now)}
+
+
 @router.get("/api/freeze-events")
 def list_all_freeze_events(open_only: bool = False, limit: int = 50,
                            payload: dict = Depends(require_perm("read"))):

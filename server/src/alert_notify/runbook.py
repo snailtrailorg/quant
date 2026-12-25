@@ -33,6 +33,10 @@ RUNBOOK: dict[str, dict] = {
     "frozen.manual":    {"label": "人工解冻", "guide": "管理员已确认当前数据状态（Web 或 IM→Web 确认链）——冻结解除、BUY 恢复；非预期则查风控/审计。"},
     "frozen.intercept": {"label": "冻结期拦截 BUY", "guide": "不可信 bar/流 gap（数据污染事实）——流衔接自动解或人工解冻（Web/IM→Web 确认）；SELL 不受限。"},
     "buy.blocked":      {"label": "BUY 拦截(数据不新鲜)", "guide": "bar 停更>300s 或 hub 心跳丢失——查 hub 状态与行情流；恢复后自动放行。"},
+    # 批237：执行意图（exec_intent）运行时告警码
+    "intent.expired":      {"label": "执行意图过期", "guide": "执行窗结束无成交——不隔日补单；查窗口分钟 bar/停牌/一字板与 td_exec 成交回报。"},
+    "intent.rejected":     {"label": "执行意图拒单", "guide": "paper 风控或 WAL 拒绝——查 risk_log/order_log 与账户资金可卖仓；不伪报成交。"},
+    "intent.planner_error": {"label": "执行计划器异常", "guide": "单条意图或游标写入异常——查 exec-planner 日志与 Valkey exec:intent:signals:*；防重复切片。"},
     "buy.blind":        {"label": "任务盲视", "guide": "hub 心跳丢失或 bar 停更——数据面不驱动决策中；查 hub 与流消费。"},
     "hub.xadd-fail":    {"label": "hub XADD 失败", "guide": "bar 写流失败即丢当根——查 Valkey 流。"},
     "hub.lease-lost":   {"label": "hub 租约丢失", "guide": "另一实例在位或存储异常，实例已退出——systemd 接管；持续出现查是否双实例。"},

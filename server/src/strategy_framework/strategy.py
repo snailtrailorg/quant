@@ -405,6 +405,11 @@ class Strategy:
         rt = getattr(self, "_runtime", None)
         if rt is None:
             return None
+        _origin_ts = self._exec_aware_iso(getattr(event, "event_ts", ""))
+        self._exec_event_source = getattr(event, "source", "") or getattr(self, "_exec_event_source", "")
+        self._exec_event_ts = _origin_ts or getattr(self, "_exec_event_ts", "")
+        self._exec_knowledge_ts = _origin_ts or getattr(self, "_exec_knowledge_ts", "")
+        self._exec_origin_from_event = True
         rt.identity = self._event_identity()
         sig = rt.apply(event, emit=emit)
         if emit and sig is not None and getattr(sig, "action", None) != Action.HOLD:
@@ -414,9 +419,16 @@ class Strategy:
         return sig
 
     def runtime_metrics(self) -> dict:
-        """批234：combo 运行时指标快照（无 combo 运行时返回空 dict）。"""
+        """批234：combo 运行时指标快照；批237 合并 exec_intent 指标。"""
         rt = getattr(self, "_runtime", None)
-        return rt.metrics_snapshot() if rt is not None else {}
+        out = dict(rt.metrics_snapshot()) if rt is not None else {}
+        _im = getattr(self, "_exec_intent_metrics", None)
+        if callable(_im):
+            try:
+                out["execution_intents"] = _im()
+            except Exception as e:
+                logger.warning("执行意图指标读取失败: %s", e)
+        return out
 
     def warmup_events(self, events) -> None:
         """无发单预热：重置缓存并按事件时序回放直到槽位 READY。"""
@@ -572,8 +584,36 @@ class Strategy:
             return
         sig.symbol = getattr(sig, "symbol", "") or self.symbol
         sig.price = sig.price or price
+        lb = getattr(self, "_last_bar", None) or {}
+        _ts = self._exec_aware_iso(lb.get("ts")) or getattr(self, "_exec_event_ts", "")
+        if getattr(self, "_exec_origin_from_event", False):
+            # combo process_event 已绑定真实事件源（bar_daily/tick），不覆写
+            self._exec_origin_from_event = False
+        else:
+            self._exec_event_source = getattr(self, "_exec_event_freq", None) or self.config.drive_freq
+            self._exec_event_ts = _ts
+            self._exec_knowledge_ts = _ts
         self._apply_execution_rules(sig, price, respect_explicit=bool(getattr(sig, "_ctx_explicit", False)))
         self.place_order(sig)
+
+    def _exec_aware_iso(self, ts) -> str:
+        """批237：naive 事件/bar 时间按品种市场时区解释（不按 UTC），aware 转 UTC ISO。"""
+        from .execution_gateway import aware_iso
+        tz = getattr(self, "_exec_tzinfo", None)
+        if tz is None:
+            from ..data_platform.specs import MarketSpec
+            from ..quant_common.markets import market_of_symbol
+            _mkt = getattr(self, "market", "") or market_of_symbol(self.symbol)
+            tz = MarketSpec.of(_mkt).tzinfo()
+            self._exec_tzinfo = tz
+        return aware_iso(ts, tz)
+
+    def _bind_py_origin(self, ts, source: str) -> None:
+        """Python 代码模式直调 place_order 前绑定事件来源/时刻（幂等键稳定，重放不漂移）。"""
+        _ts = self._exec_aware_iso(ts) or getattr(self, "_exec_event_ts", "")
+        self._exec_event_source = source
+        self._exec_event_ts = _ts
+        self._exec_knowledge_ts = _ts
 
     def _apply_execution_rules(self, sig, price: float, *, respect_explicit: bool = True):
         """用任务级执行规则补齐信号（数量/价格类型/有效期）。
@@ -755,12 +795,17 @@ class Strategy:
 
     # ——— 下单 ———
 
-    def place_order(self, sig: Signal) -> None:
+    def place_order(self, sig: Signal, *, _exec_gateway_bypass: bool = False) -> int | None:
         """下单：本地校验 → 前置风控 → WAL 记账 → 发单 → 状态流转（SC1，F-4/F-27/F-28）。
 
         时序铁律：submitting 先落库再发单——崩溃窗口内残留 submitting 可被启动对账认领，
         绝不允许"交易所有单、系统无痕"（F-4）。记账失败则放弃下单（fail-closed）。
+        批237：注入 execution_gateway 且非 bypass 时，延迟策略只落 exec_intent。
         """
+        gateway = getattr(self, "execution_gateway", None)
+        if gateway is not None and not _exec_gateway_bypass:
+            return gateway.submit(self, sig, price=float(sig.price or 0),
+                                  trigger_on=getattr(self.config, "trigger_on", None))
         from ..risk_control.risk import RiskControl  # 延迟导入
         # SC3（F-28）源头拦截：无效数量/价格的信号直接丢弃（0 值废单洪水根除）
         volume = sig.volume if sig.volume else 0
@@ -774,7 +819,12 @@ class Strategy:
         # T+1 当日买入冻结仓计入 → 超卖 → 交易所拒单 → 止损失效。
         if sig.action.name == "SELL":
             try:
-                sellable = self._held_volume()
+                provider = getattr(self, "_bt_portfolio_provider", None)
+                if provider is not None:
+                    s = provider()[1]
+                    sellable = s if self._is_crypto() else int(s)
+                else:
+                    sellable = self._held_volume()
                 if sellable < volume:   # 复审边界a：sellable==0 也截断（当日买入当日止损场景零可卖不发废单）
                     logger.warning("SELL 截断到可卖仓 %d（请求 %d，T+1 冻结/持仓不足）",
                                    sellable, volume)
@@ -799,8 +849,7 @@ class Strategy:
         # 批188 形态X：live 走 td_exec 命令通道（策略只写 signal_log + 投命令 + 等回执）；
         # paper/回测保留本地路径（paper 无 td_exec）。
         if not getattr(self, "paper_mode", False):
-            self._place_order_via_cmd(sig, order)
-            return
+            return self._place_order_via_cmd(sig, order)
         # 批 86-B：paper 模式随实例属性注入（同 operator/account_id 模式）——
         # 走完整风控链但跳过「实盘开关」一级（见 RiskControl.check_order 的 paper 形参说明）。
         decision = RiskControl.get().check_order(
@@ -846,6 +895,7 @@ class Strategy:
                 volume=final.get("volume", volume),
                 price=final.get("price", price),
                 order_type="market" if sig.price_type == "MARKET" else "limit",
+                exec_audit=str(getattr(sig, "_exec_audit", "") or ""),
             ))
         except Exception as e:
             record_broker_usage(self.config.adapter, sig.action.name, self.symbol,
@@ -865,8 +915,9 @@ class Strategy:
         vt_orderid = self.adapter.get_vt_orderid(client_id)
         self._update_order_status(order_row_id, "submitted", client_order_id=client_id,
                                   vt_orderid=vt_orderid)
+        return order_row_id
 
-    def _place_order_via_cmd(self, sig, order) -> None:
+    def _place_order_via_cmd(self, sig, order):
         """批188 形态X：live 下单经 td_exec 命令通道（策略只写 signal_log + 投命令 + 等回执）。
 
         风控/合规/WAL(order_log)/send_order 全在 td_exec 共同路径完成（唯一咽喉，禁第二真源）。
@@ -884,13 +935,16 @@ class Strategy:
             logger.error("signal_log 写入失败，放弃下单（fail-closed）: %s %s",
                          self.symbol, sig.action.name)
             return
+        # 批237：live 无 paper_trade_log，审计串随 order.reason 落入 order_log（无 schema 变更）
+        _audit = str(getattr(sig, "_exec_audit", "") or "")
+        _reason = order.get("reason", "") + (f" | {_audit}" if _audit else "")
         req_id = _uuid.uuid4().hex[:12]
         cmd = {
             "id": req_id, "verb": "place-order",
             "order": {"symbol": order["symbol"], "action": order["action"],
                       "volume": order["volume"], "price": order["price"],
                       "order_type": "limit", "strategy_id": order.get("strategy_id"),
-                      "reason": order.get("reason", "")},
+                      "reason": _reason},
             "signal_id": sig_id,
             "bar_fingerprint": self._bar_fingerprint(),
             "operator": getattr(self, "operator", ""),
@@ -904,7 +958,7 @@ class Strategy:
             r.expire(f"td:cmd:{aid}", 10 * 60)
         except Exception as e:
             logger.error("下单命令入队失败: %s %s: %s", self.symbol, sig.action.name, e)
-            return
+            return None   # 未入队→允许下轮重试，不占用切片游标
         deadline = _t.time() + 2.0
         while _t.time() < deadline:
             try:
@@ -923,9 +977,10 @@ class Strategy:
                 if not doc.get("accepted"):
                     logger.warning("td_exec 拒绝下单 %s %s: %s",
                                    self.symbol, sig.action.name, doc.get("reason"))
-                return
+                return sig_id
             _t.sleep(0.05)
         logger.warning("下单回执超时（命令已入队，td_exec 稍后处理）: %s req=%s", self.symbol, req_id)
+        return sig_id
 
     def _bar_fingerprint(self):
         from math import isfinite
@@ -1193,6 +1248,7 @@ class StrategyContext:
             order_validity=None, reason="Python 策略买入",
         )
         self._signal._ctx_explicit = True
+        self._signal._vol_explicit = volume is not None
         return self._signal
 
     def sell(self, volume: float | None = None, price_type: str | None = None) -> Signal:
@@ -1203,6 +1259,7 @@ class StrategyContext:
             order_validity=None, reason="Python 策略卖出",
         )
         self._signal._ctx_explicit = True
+        self._signal._vol_explicit = volume is not None
         return self._signal
 
     def hold(self, reason: str = "") -> Signal:
@@ -1313,6 +1370,8 @@ class PythonStrategy(Strategy):
             if sig is None:
                 sig = self._ctx._signal
             if sig and sig.action != Action.HOLD:
+                self._bind_py_origin(bar.get("ts"),
+                                     getattr(self, "_exec_event_freq", None) or self.config.drive_freq)
                 self._apply_execution_rules(sig, sig.price or bar.get("close", 0), respect_explicit=True)
                 self.place_order(sig)
             return sig
@@ -1336,4 +1395,6 @@ class PythonStrategy(Strategy):
         sig = user_on_tick(self._ctx)
         if sig is None:
             sig = self._ctx._signal
+        if sig and sig.action != Action.HOLD:
+            self._bind_py_origin(tick.get("ts"), "tick")
         return sig

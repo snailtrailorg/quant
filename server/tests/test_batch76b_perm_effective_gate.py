@@ -207,11 +207,10 @@ class TestLiveControlEffectiveInTablePath:
         bindings = _collect_perm_bindings()
         assert bindings.get("live_control"), "无端点挂 live_control——批 77 拆分被回退了？"
         # 数量守卫：批 77 落地 8 处（trading.py 6 + strategy.py 2）；
-        # 批 86-B 后为 **11** 处：strategy.py 2（原样）+ trading.py 9
-        # （list/create/start/stop/unfreeze-preview/unfreeze/freeze-events/delete/PUT）。
+        # 批 86-B 后为 **11** 处；批237 新增 GET /api/live-task/{tid}/intents → **12** 处。
         # ⚠️ 新增/删除须同步本断言——这是**故意的摩擦**，防绑定被静默改走。
-        assert len(bindings["live_control"]) == 11, (
-            f"live_control 绑定数 {len(bindings['live_control'])} ≠ 11："
+        assert len(bindings["live_control"]) == 12, (
+            f"live_control 绑定数 {len(bindings['live_control'])} ≠ 12："
             f"{sorted(bindings['live_control'])}——若是有意增删请同步本断言与迁移注释")
 
     def test_paper_trade_bound_endpoints_are_paper_surface(self):
