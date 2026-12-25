@@ -5,21 +5,94 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from collections import deque
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable
 
 import numpy as np
 
 from .adapters import ExecutionAdapter, Order, Position
-from .strategy import Signal, Strategy, StrategyConfig
-from src.quant_common.markets import market_of_symbol   # 批203：多周期桶锚点市场派生
+from .execution_policy import ExecutionPlan, resolve_execution_plan
+from .strategy import Action, Signal, Strategy, StrategyConfig
+from src.quant_common.event_sources import normalize_source
+from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol   # 批203/236：市场派生与 T+N 兜底声明
+from src.data_platform.specs import InstrumentSpec, MarketSpec
 
 logger = logging.getLogger("backtest")
 _patch_lock = threading.Lock()
+
+
+def _bar_ts_aware(ts, tzinfo):
+    """bar 事件 ts → 市场时区 aware datetime；naive 按市场时区解释（非 UTC）。"""
+    if isinstance(ts, datetime):
+        dt = ts
+    else:
+        s = str(ts or "").strip().replace("Z", "+00:00")
+        if not s:
+            return None
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            dt = None
+            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                try:
+                    dt = datetime.strptime(s, fmt)
+                    break
+                except ValueError:
+                    continue
+            if dt is None:
+                return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=tzinfo)
+    return dt.astimezone(tzinfo)
+
+
+def _iso_ts(dt) -> str:
+    return dt.isoformat(timespec="seconds") if isinstance(dt, datetime) else str(dt or "")
+
+
+def _bar_source_default(config) -> str:
+    try:
+        return normalize_source(str(getattr(config, "drive_freq", "") or "bar_1min"))
+    except ValueError:
+        return "bar_1min"
+
+
+def _close_anchor_ts(bar_ts, spec) -> datetime | None:
+    """日线 bar（ts=交易日 00:00 市场时区）→ 当日收盘知识时刻（spec.anchor，如 15:00+08:00）。"""
+    dt = _bar_ts_aware(bar_ts, spec.tzinfo())
+    if dt is None:
+        return None
+    parts = str(spec.anchor or "15:00").split(":")
+    try:
+        hh, mm = int(parts[0]), int(parts[1])
+    except (ValueError, IndexError):
+        hh, mm = 15, 0
+    return dt.replace(hour=hh, minute=mm, second=0, microsecond=0)
+
+
+@dataclass
+class BacktestIntent:
+    """回测待执行意图（批236；字段与方案 §3.3 exec_intent 同构，批237 可复用）。"""
+    intent_key: str
+    task_id: str
+    source: str
+    event_ts: str
+    knowledge_ts: str
+    seq: int
+    action: str
+    rules: dict
+    reason: str
+    plan: ExecutionPlan
+    status: str = "pending"       # pending | done | expired
+    expire_reason: str = ""
+    planned_volume: float = 0.0
+    filled_volume: float = 0.0
+    signal_ts: str = ""
 
 
 @dataclass
@@ -31,6 +104,9 @@ class Trade:
     volume: int
     price: float
     commission: float = 0.0
+    signal_ts: str = ""       # 批236：信号知识时刻（与成交时刻双记）
+    basis: str = ""           # 批236：vwap | open | current
+    exec_fallback: str = ""   # 批236："" | "open"
 
 
 @dataclass
@@ -95,21 +171,37 @@ class BacktestAdapter(ExecutionAdapter):
         if limit_lock is not None:
             self._limit_lock = limit_lock
 
-    def send_order(self, order: Order) -> str | None:
+    def send_order(self, order: Order, *, exec_ts=None, exec_price=None,
+                   exec_high=None, exec_low=None, exec_ref_close=None,
+                   suspended: bool = False) -> str | None:
         # P0-6 修复（2026-08-20 双盲审计 B1）：slippage 曾是死参数——BUY 按 close*(1+slip)
         # 吃进、SELL 按 close*(1-slip) 出货，负滑点让回测系统性偏乐观
-        base = self._current_bar.get("close", 0)
-        high = self._current_bar.get("high", base)
-        low = self._current_bar.get("low", base)
-        # P2-5 涨跌停不可成交（一字板近似）：BUY 遇一字涨停（high==low 且收在涨停）不成交；
-        # SELL 遇一字跌停不成交——真实世界挂单也排不进。近似口径：当日 high==low（无波动）
-        if self._limit_lock and high == low and high > 0:
-            self.rejected_limit.append({"ts": self._current_bar.get("ts"), "symbol": order.symbol,
-                                        "action": order.action, "reason": "limit_lock"})
+        # 批236：延迟意图在执行窗口传入 exec_price/exec_ts/exec_high/exec_low/suspended；
+        # 均不传时完全沿用既有 _current_bar 收盘口径（零回归）
+        if suspended:
+            self.rejected_limit.append({"ts": exec_ts or self._current_bar.get("ts"),
+                                        "symbol": order.symbol, "action": order.action,
+                                        "reason": "suspended"})
             return None
+        base = exec_price if exec_price is not None else self._current_bar.get("close", 0)
+        high = exec_high if exec_high is not None else self._current_bar.get("high", base)
+        low = exec_low if exec_low is not None else self._current_bar.get("low", base)
+        # P2-5 涨跌停不可成交（一字板近似）：BUY 遇一字涨停、SELL 遇一字跌停不成交。
+        # 既有 immediate 路径保持双向一律拒绝；延迟意图按方向判定（方案 §4.2）
+        if self._limit_lock and high == low and high > 0:
+            directional = (exec_high is not None and exec_low is not None
+                           and exec_ref_close is not None and float(exec_ref_close) > 0)
+            blocked = (not directional) or (
+                (order.action == "BUY" and float(base) > float(exec_ref_close)) or
+                (order.action == "SELL" and float(base) < float(exec_ref_close)))
+            if blocked:
+                self.rejected_limit.append({"ts": exec_ts or self._current_bar.get("ts"),
+                                            "symbol": order.symbol, "action": order.action,
+                                            "reason": "limit_lock"})
+                return None
         slip = self._slippage if self._slippage >= 0 else 0.0
         price = base * (1 + slip) if order.action == "BUY" else base * (1 - slip)
-        ts = self._current_bar.get("ts", datetime.now())
+        ts = exec_ts if exec_ts is not None else self._current_bar.get("ts", datetime.now())
         amount = price * order.volume
         commission = amount * self._commission_rate
         # 过户费双边；印花税仅卖出
@@ -150,7 +242,11 @@ class BacktestEngine:
             on_bar_callback: Callable | None = None,
             benchmark_bars: list | None = None,
             daily_bars: list[dict] | None = None,
-            underlying_bars: list[dict] | None = None) -> BacktestResult:
+            underlying_bars: list[dict] | None = None,
+            *,
+            exec_basis_by_day: dict[str, dict] | None = None,
+            market_spec: MarketSpec | None = None,
+            t_plus_days: int | None = None) -> BacktestResult:
         """运行回测。
 
         Args:
@@ -160,6 +256,10 @@ class BacktestEngine:
             daily_bars: 批 119——needs 声明 bar_daily 时传入日线段（预载全段，逐 bar
                 由 builder/trim_daily 日界沿切片滚动；**未传且 needs 有声明=响亮 error**
                 防「声明了却静默不供给」；无声明传了=忽略+warning）。
+            exec_basis_by_day: 批236——业务日 → 执行窗口基准（bar_1min VWAP/open），
+                由 scheduler 预取；缺省时延迟意图按当日 open 降级并记 exec_fallback。
+            market_spec: 可注入的 MarketSpec（纯内存单测；缺省从声明层读）。
+            t_plus_days: 可注入的 T+N 冻结天数；缺省 InstrumentSpec.t_plus > 市场兜底声明。
         """
         adapter = BacktestAdapter()
         adapter.set_commission(self.commission_rate)
@@ -246,26 +346,115 @@ class BacktestEngine:
         if not v["valid"]:
             return BacktestResult(metrics={"error": "防未来函数校验失败", "details": v["warnings"]})
 
+        # 批236：执行策略声明与市场时区（纯声明读取，新执行路径无市场名分支）
+        _market = market_of_symbol(config.symbol)
+        spec = market_spec or MarketSpec.of(_market)
+        _tz = spec.tzinfo()
+        if t_plus_days is not None:
+            _t_plus = max(0, int(t_plus_days))
+        else:
+            try:
+                _t_plus = max(0, int(InstrumentSpec.of(config.symbol).t_plus))
+            except Exception:
+                _t_plus = max(0, int(MARKET_EXECUTION_DEFAULTS.get(_market, {}).get("t_plus", 0)))
+        _source_default = _bar_source_default(config)
+        intents: list[BacktestIntent] = []
+        intent_seq = 0
+        intent_stats = {"created": 0, "done": 0, "expired": 0,
+                        "vwap_basis": 0, "open_fallback": 0}
+        frozen: list[tuple[str, float]] = []  # [(buy_day_key, volume)]，按业务日冻结
+        day_state = {"day": ""}
+
         # 回测模式：跳过风控（monkey-patch，线程安全）；数量由执行规则在策略层解析（与实盘同口径）
         import src.strategy_framework.strategy as strat_mod
         original_place_order = strat_mod.Strategy.place_order
         cash = self.initial_capital
         position = 0
-        strategy._bt_portfolio_provider = lambda: (cash, position)
+
+        def _frozen_qty(day_key: str) -> float:
+            if _t_plus <= 0 or not day_key:
+                return 0.0
+            try:
+                cur = date.fromisoformat(day_key)
+            except (TypeError, ValueError):
+                return 0.0
+            kept: list[tuple[str, float]] = []
+            total = 0.0
+            for d, qty in frozen:
+                try:
+                    active = (cur - date.fromisoformat(d)).days < _t_plus
+                except (TypeError, ValueError):
+                    continue
+                if active:
+                    kept.append((d, qty))
+                    total += qty
+            frozen[:] = kept   # 剪除已解冻条目，避免长回测 O(N²)
+            return total
+
+        strategy._bt_portfolio_provider = lambda: (cash, max(0, position - _frozen_qty(day_state["day"])))
+
         def _bt_place_order(self, sig: Signal):
+            nonlocal intent_seq
             vol = getattr(sig, "volume", None)
             if vol is None:
                 vol = shares_per_trade
             if not vol or vol <= 0:
                 logger.warning("回测信号数量<=0，丢弃: %s %s (%s)", self.symbol, sig.action.name, sig.reason)
                 return
-            order = Order(
-                symbol=self.symbol,
-                action=sig.action.name,
-                volume=vol,
-                price=sig.price or adapter._current_bar.get("close", 0),
+            src = getattr(self, "_bt_event_source", "") or _source_default
+            cur_bar_dt = _bar_ts_aware(adapter._current_bar.get("ts"), _tz)
+            kts = getattr(self, "_bt_event_knowledge_ts", "") or _iso_ts(cur_bar_dt)
+            # auto：仅 bar_daily 走市场延迟默认；盘中/legacy 源沿用即时成交口径（零回归）
+            # 盘中 auto/immediate 不经 resolve_execution_plan 的「闭市归一 next_open」——
+            # 既有分钟/legacy 回测 bar 常在合成/非连续时段，必须同 bar 收盘成交
+            timing = _rules["exec_timing"]
+            try:
+                if src != "bar_daily" and timing in ("", "immediate"):
+                    plan = ExecutionPlan(
+                        policy="immediate", knowledge_ts=kts, execute_after=kts,
+                        execute_by=kts, sessions=[(kts, kts)], vwap_minutes=0,
+                        price_basis="current", slices=1)
+                else:
+                    plan = resolve_execution_plan(
+                        _market, src, kts, exec_timing=timing,
+                        exec_vwap_min=_rules["exec_vwap_min"], spec=spec)
+            except ValueError as e:
+                _log_fn(f"EXEC_INTENT REJECT {self.symbol} {sig.action.name} source={src} kts={kts}: {e}", "error")
+                return
+            if plan.policy == "immediate":
+                # T+1 业务日冻结：当日买入不可卖（按日冻结，次日释放）
+                if sig.action.name == "SELL" and _t_plus > 0:
+                    sellable = max(0, position - _frozen_qty(day_state["day"]))
+                    if vol > sellable:
+                        _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {vol}，T+{_t_plus} 冻结）",
+                                "warning")
+                        vol = sellable
+                    if vol <= 0:
+                        return
+                order = Order(
+                    symbol=self.symbol,
+                    action=sig.action.name,
+                    volume=vol,
+                    price=sig.price or adapter._current_bar.get("close", 0),
+                )
+                adapter.send_order(order)
+                return
+            intent_seq += 1
+            event_ts = _iso_ts(cur_bar_dt)
+            intent = BacktestIntent(
+                intent_key=hashlib.sha256(
+                    f"{config.id}|{src}|{event_ts}|{sig.action.name}|{intent_seq}".encode()
+                ).hexdigest(),
+                task_id=str(config.id), source=src, event_ts=event_ts, knowledge_ts=kts,
+                seq=intent_seq, action=sig.action.name, rules=dict(_rules),
+                reason=str(sig.reason or ""), plan=plan, signal_ts=kts,
             )
-            adapter.send_order(order)
+            intents.append(intent)
+            intent_stats["created"] += 1
+            _log_fn(f"EXEC_INTENT CREATE key={intent.intent_key[:12]} {self.symbol} "
+                    f"{intent.action} source={src} kts={kts} policy={plan.policy} "
+                    f"execute_after={plan.execute_after} execute_by={plan.execute_by}", "info")
+
         with _patch_lock:
             strat_mod.Strategy.place_order = _bt_place_order
 
@@ -288,6 +477,158 @@ class BacktestEngine:
             wins = 0
             total_closed = 0
             buy_queue = deque()
+            accounted: dict[int, Trade] = {}  # id→Trade 强引用配账（防 id 复用 + deferred ts!=bar.ts）
+
+            def _dispatch_event(source: str, ts: str, payload: dict):
+                """事件入口：同步写 origin（source/knowledge_ts）供 _bt_place_order 消费。"""
+                aware = _bar_ts_aware(ts, _tz)
+                kts = _iso_ts(aware) if aware is not None else str(ts or "")
+                strategy._bt_event_source = source
+                strategy._bt_event_knowledge_ts = kts
+                strategy.process_event(strategy._make_event(source, kts, payload))
+
+            def _expire_intent(intent: BacktestIntent, reason: str):
+                intent.status = "expired"
+                intent.expire_reason = reason
+                intent_stats["expired"] += 1
+                _log_fn(f"EXEC_INTENT EXPIRE key={intent.intent_key[:12]} {config.symbol} "
+                        f"{intent.action} policy={intent.plan.policy} reason={reason} "
+                        f"kts={intent.knowledge_ts} execute_by={intent.plan.execute_by}", "warning")
+
+            def _account_trade(trade, bar_day: str) -> bool:
+                """成交配账（资金/持仓不足剔除、FIFO 胜率、T+1 冻结）；False=剔除未成交。"""
+                nonlocal cash, position, avg_price, wins, total_closed
+                if trade.action == "BUY":
+                    cost = trade.price * trade.volume + trade.commission
+                    if cash >= cost:
+                        cash -= cost
+                        total = position * avg_price + trade.volume * trade.price
+                        position += trade.volume
+                        avg_price = total / position if position > 0 else 0
+                        buy_queue.append((trade.volume, trade.price))
+                        if _t_plus > 0 and bar_day:
+                            frozen.append((bar_day, float(trade.volume)))
+                        return True
+                    adapter.trades.remove(trade)
+                    _log_fn(f"资金不足，BUY 未成交: {trade.symbol} {trade.volume}股 @{trade.price}（现金 {cash:.2f}）",
+                            "warning")
+                    return False
+                if trade.action == "SELL":
+                    if position >= trade.volume:
+                        proceeds = trade.price * trade.volume - trade.commission
+                        cash += proceeds
+                        remaining = trade.volume
+                        while remaining > 0 and buy_queue:
+                            buy_vol, buy_price = buy_queue.popleft()
+                            match_vol = min(remaining, buy_vol)
+                            if trade.price > buy_price:
+                                wins += 1
+                            total_closed += 1
+                            remaining -= match_vol
+                            if buy_vol > match_vol:
+                                buy_queue.appendleft((buy_vol - match_vol, buy_price))
+                        position -= trade.volume
+                        if position == 0:
+                            avg_price = 0.0
+                        return True
+                    adapter.trades.remove(trade)
+                    _log_fn(f"持仓不足，SELL 未成交: {trade.symbol} {trade.volume}股 @{trade.price}（持仓 {position}）",
+                            "warning")
+                    return False
+                return False
+
+            def _execute_due_intents(bar_day: str, bar: dict, ref_close=None, bar_dt=None):
+                """执行目标日<=当前业务日的 pending 意图（窗口基准/T+1/停牌/一字板）。"""
+                for intent in intents:
+                    if intent.status != "pending":
+                        continue
+                    target = spec.day_key(intent.plan.execute_after)
+                    exec_ts = _bar_ts_aware(intent.plan.execute_by, _tz)
+                    if target is None or (bar_day and target < bar_day):
+                        _expire_intent(intent, "window_missed")
+                        continue
+                    if target is None or (bar_day and target > bar_day):
+                        continue
+                    # 分钟驱动：窗口未走完（bar_ts < execute_by）不提前成交
+                    if not _daily_driven and bar_dt is not None and exec_ts is not None and bar_dt < exec_ts:
+                        continue
+                    basis = (exec_basis_by_day or {}).get(bar_day)
+                    if basis is not None and basis.get("suspended"):
+                        _expire_intent(intent, "suspended")
+                        continue
+                    is_vwap = intent.plan.policy == "next_vwap"
+                    fallback_reason = ((basis or {}).get("fallback_reason")
+                                       or ("no_minute_bars" if basis is None else "open_basis"))
+                    if is_vwap and basis and basis.get("basis") == "vwap" and basis.get("vwap"):
+                        exec_price = float(basis["vwap"])
+                        exec_basis = "vwap"
+                        exec_fallback = ""
+                    else:
+                        # open 降级：有分钟基准取分钟 open；无分钟基准取当日日线 open
+                        raw = (basis or {}).get("open")
+                        exec_price = float(raw or 0) or float(bar.get("open") or 0)
+                        exec_basis = "open"
+                        exec_fallback = "open" if is_vwap else ""
+                    if exec_price <= 0:
+                        _expire_intent(intent, "no_price")
+                        continue
+                    sellable = max(0, position - _frozen_qty(bar_day))
+                    tmp_sig = Signal(action=Action.BUY if intent.action == "BUY" else Action.SELL,
+                                     volume=0)
+                    try:
+                        vol = strategy._resolve_volume(tmp_sig, exec_price)
+                    except Exception as e:
+                        _expire_intent(intent, f"volume_resolve_failed:{e}")
+                        continue
+                    raw_vol = vol
+                    if intent.action == "SELL":
+                        vol = min(vol, sellable)
+                        if raw_vol > vol:
+                            _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {raw_vol}，T+{_t_plus} 冻结）",
+                                    "warning")
+                    if not strategy._is_crypto():
+                        vol = int(vol)
+                    if vol <= 0:
+                        _expire_intent(intent, "no_volume_or_sellable")
+                        continue
+                    exec_high = (basis or {}).get("high")
+                    exec_low = (basis or {}).get("low")
+                    exec_high = float(exec_high) if exec_high is not None else bar.get("high")
+                    exec_low = float(exec_low) if exec_low is not None else bar.get("low")
+                    before_rej = len(adapter.rejected_limit)
+                    oid = adapter.send_order(
+                        Order(symbol=config.symbol, action=intent.action, volume=vol, price=exec_price),
+                        exec_ts=exec_ts, exec_price=exec_price,
+                        exec_high=exec_high, exec_low=exec_low,
+                        exec_ref_close=ref_close,
+                        suspended=bool((basis or {}).get("suspended")))
+                    if oid is None:
+                        reason = (adapter.rejected_limit[-1]["reason"]
+                                  if len(adapter.rejected_limit) > before_rej else "rejected")
+                        _expire_intent(intent, reason)
+                        continue
+                    trade = adapter.trades[-1]
+                    trade.signal_ts = intent.knowledge_ts
+                    trade.basis = exec_basis
+                    trade.exec_fallback = exec_fallback
+                    accounted[id(trade)] = trade
+                    if not _account_trade(trade, bar_day):
+                        intent.status = "expired"
+                        intent.expire_reason = "insufficient_funds_or_position"
+                        intent_stats["expired"] += 1
+                        continue
+                    intent.status = "done"
+                    intent.planned_volume = float(vol)
+                    intent.filled_volume = float(vol)
+                    intent_stats["done"] += 1
+                    if exec_basis == "vwap":
+                        intent_stats["vwap_basis"] += 1
+                    elif exec_fallback == "open":
+                        intent_stats["open_fallback"] += 1
+                    _log_fn(f"EXEC_INTENT FILL key={intent.intent_key[:12]} {config.symbol} "
+                            f"{intent.action} volume={vol} price={exec_price:.4f} basis={exec_basis} "
+                            f"exec_fallback={exec_fallback} fallback_reason={fallback_reason} "
+                            f"signal_ts={intent.knowledge_ts} exec_ts={_iso_ts(exec_ts)}", "info")
 
             # 批203 通用多周期：每 freq 用真实聚合 bar + 独立 history（非广播）
             _freqs = list(getattr(config, "freqs", None) or [])
@@ -316,38 +657,57 @@ class BacktestEngine:
             if _rt is not None:
                 strategy.market = _bars_market or None
                 strategy.md_code = "backtest"
+            # 前一业务日末根 close（一字板方向判定；分钟驱动下不能用前一分钟 close）
+            prev_day_close: dict[str, float] = {}
+            _last_day, _last_close = None, None
+            for _b in bars:
+                _d = spec.day_key(_bar_ts_aware(_b.get("ts"), _tz))
+                if _d is None:
+                    continue
+                if _last_day is not None and _d != _last_day and _last_close is not None:
+                    prev_day_close[_d] = float(_last_close)
+                _last_day = _d
+                if _b.get("close") is not None:
+                    _last_close = float(_b["close"])
             for i, bar in enumerate(bars):
+                bar_dt = _bar_ts_aware(bar.get("ts"), _tz)
+                day_state["day"] = spec.day_key(bar_dt) or ""
+                _execute_due_intents(day_state["day"], bar,
+                                     ref_close=prev_day_close.get(day_state["day"]),
+                                     bar_dt=bar_dt)
                 adapter.set_bar(bar)
                 if _rt is not None:
                     _payload = dict(bar)
                     _payload.setdefault("symbol", config.symbol)
-                    _ets = str(bar.get("ts") or "")
+                    _ets = (_iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
+                            else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
                     if _bars_driven_ev := _daily_driven:
                         if "bar_daily" in _rt_sources:
-                            strategy.process_event(strategy._make_event("bar_daily", _ets, _payload))
+                            _dispatch_event("bar_daily", _ets, _payload)
                     else:
                         if _daily_acc is not None:
                             for dev in _daily_acc.on_bar(_payload):
-                                strategy.process_event(
-                                    strategy._make_event("bar_daily", str(dev.get("ts") or ""), dev))
+                                _dispatch_event("bar_daily", str(dev.get("ts") or ""), dev)
                         if "bar_1min" in _rt_sources:
-                            strategy.process_event(strategy._make_event("bar_1min", _ets, _payload))
+                            _dispatch_event("bar_1min", _ets, _payload)
                         if _mf_rt is not None:
                             for of, fbar in _mf_rt.on_bar(bar).items():
                                 ft = "bar_1h" if of == "1H" else f"bar_{of}"
                                 if ft in _rt_sources:
                                     fbp = dict(fbar)
                                     fbp.setdefault("symbol", config.symbol)
-                                    strategy.process_event(
-                                        strategy._make_event(ft, str(fbar.get("ts") or ""), fbp))
+                                    _dispatch_event(ft, str(fbar.get("ts") or ""), fbp)
                             for _sf, _ff, _fb in _mf_rt.pop_day_end():
                                 ft = "bar_1h" if _ff == "1H" else f"bar_{_ff}"
                                 if ft in _rt_sources:
                                     fbp = dict(_fb)
                                     fbp.setdefault("symbol", config.symbol)
-                                    strategy.process_event(
-                                        strategy._make_event(ft, str(_fb.get("ts") or ""), fbp))
+                                    _dispatch_event(ft, str(_fb.get("ts") or ""), fbp)
                 elif _freqs:
+                    strategy._bt_event_source = "bar_daily" if _daily_driven else _source_default
+                    strategy._bt_event_knowledge_ts = (
+                        _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
+                        else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
                     for f in _freqs:
                         if f in ("bar_1min", "bar_minute"):
                             strategy.dispatch_bar(bar, f, list(history))
@@ -362,47 +722,22 @@ class BacktestEngine:
                             _fhist.setdefault(_ft, []).append(_fb)
                             strategy.dispatch_bar(_fb, _ft, list(_fhist[_ft]))
                 else:
+                    strategy._bt_event_source = "bar_daily" if _daily_driven else _source_default
+                    strategy._bt_event_knowledge_ts = (
+                        _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
+                        else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
                     strategy.on_bar(bar, history=history)
                 # 当前 bar 入历史
                 history.append(bar)
 
-                # 处理成交
+                # 处理成交：对象身份识别新增 trade（批236 deferred 成交 ts != bar.ts）
                 # P0-6 修复（双盲审计 B2 幻影成交）：资金不足/持仓不足的 Trade 从明细移除——
                 # 原实现静默跳过配账但 trades/total_trades/胜率照录未成交单
                 for trade in list(adapter.trades):
-                    if trade.ts == bar.get("ts") and trade.symbol == config.symbol:
-                        if trade.action == "BUY":
-                            cost = trade.price * trade.volume + trade.commission
-                            if cash >= cost:
-                                cash -= cost
-                                total = position * avg_price + trade.volume * trade.price
-                                position += trade.volume
-                                avg_price = total / position if position > 0 else 0
-                                buy_queue.append((trade.volume, trade.price))
-                            else:
-                                adapter.trades.remove(trade)   # 未成交不入明细
-                                _log_fn(f"资金不足，BUY 未成交: {trade.symbol} {trade.volume}股 @{trade.price}（现金 {cash:.2f}）", "warning")
-                        elif trade.action == "SELL":
-                            if position >= trade.volume:
-                                proceeds = trade.price * trade.volume - trade.commission
-                                cash += proceeds
-                                # FIFO 逐笔配对胜率判定
-                                remaining = trade.volume
-                                while remaining > 0 and buy_queue:
-                                    buy_vol, buy_price = buy_queue.popleft()
-                                    match_vol = min(remaining, buy_vol)
-                                    if trade.price > buy_price:
-                                        wins += 1
-                                    total_closed += 1
-                                    remaining -= match_vol
-                                    if buy_vol > match_vol:
-                                        buy_queue.appendleft((buy_vol - match_vol, buy_price))
-                                position -= trade.volume
-                                if position == 0:
-                                    avg_price = 0.0
-                            else:
-                                adapter.trades.remove(trade)   # 未成交不入明细
-                                _log_fn(f"持仓不足，SELL 未成交: {trade.symbol} {trade.volume}股 @{trade.price}（持仓 {position}）", "warning")
+                    if accounted.get(id(trade)) is not None or trade.symbol != config.symbol:
+                        continue
+                    accounted[id(trade)] = trade
+                    _account_trade(trade, day_state["day"])
 
                 # 每日净值
                 close = bar.get("close", 0)
@@ -433,8 +768,15 @@ class BacktestEngine:
             # 批231：combo bar_daily 尾日收口（最后一根 bar 收盘后）
             if _rt is not None and _daily_acc is not None:
                 for dev in _daily_acc.flush():
-                    strategy.process_event(
-                        strategy._make_event("bar_daily", str(dev.get("ts") or ""), dev))
+                    _dispatch_event("bar_daily", str(dev.get("ts") or ""), dev)
+            # 结尾未执行意图全部过期（fail-closed，不隔日补单）
+            for intent in intents:
+                if intent.status == "pending":
+                    _expire_intent(intent, "window_missed")
+            # 拒单原因汇入 run_logs
+            for _rej in adapter.rejected_limit:
+                _log_fn(f"ORDER_REJECT reason={_rej.get('reason')} {_rej.get('symbol')} "
+                        f"{_rej.get('action')} ts={_rej.get('ts')}", "warning")
             # 清仓
             if position > 0 and bars:
                 last_close = bars[-1].get("close", 0)
@@ -453,13 +795,15 @@ class BacktestEngine:
             bars[0].get("ts") if bars else "",
             bars[-1].get("ts") if bars else "",
             wins, total_closed, benchmark_bars, run_logs,
+            intent_stats=intent_stats,
         )
 
     def _calculate(self, daily_values: list, trades: list[Trade],
                    final_value: float, start_ts, end_ts,
                    wins: int = 0, total_closed: int = 0,
                    benchmark_bars: list | None = None,
-                   run_logs: list | None = None) -> BacktestResult:
+                   run_logs: list | None = None,
+                   intent_stats: dict | None = None) -> BacktestResult:
         """计算绩效指标。benchmark_bars 为基准指数 bars（[{ts, close}, ...]），可选。"""
         if not daily_values:
             return BacktestResult(logs=run_logs or [])
@@ -535,6 +879,7 @@ class BacktestEngine:
             trades=[{
                 "ts": (t.ts.isoformat() if hasattr(t.ts, "isoformat") else str(t.ts)), "symbol": t.symbol, "action": t.action,
                 "volume": t.volume, "price": t.price, "commission": round(t.commission, 2),
+                "signal_ts": t.signal_ts, "basis": t.basis, "exec_fallback": t.exec_fallback,
             } for t in trades],
             metrics={
                 "initial_capital": initial,
@@ -553,6 +898,7 @@ class BacktestEngine:
                 "total_trades": len(trades),
                 "commission_rate": self.commission_rate,
                 "rolling": rolling,
+                **({"execution_intents": dict(intent_stats)} if intent_stats is not None else {}),
             },
             logs=run_logs or [],
         )

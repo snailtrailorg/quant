@@ -167,7 +167,8 @@ def test_backtest_matches_simulated_events_and_edge_semantics():
     price = 10.0
     for i in range(80):
         price = price * 1.01 if i < 50 else price * 0.97
-        ts = (base + timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M:%S")
+        # 跨 2 个业务日（各 40 根）：验证 T+1 当日冻结、次日解冻
+        ts = (base + timedelta(days=i // 40, minutes=i % 40)).strftime("%Y-%m-%d %H:%M:%S")
         bars.append(_bar(ts, round(price, 4)))
     cfg = _cfg([{"name": "preset_ma_dev", "source": "bar_1min", "weight": 1.0}],
                trigger_on="bar_1min")
@@ -176,14 +177,29 @@ def test_backtest_matches_simulated_events_and_edge_semantics():
     assert (result.metrics or {}).get("error") is None
     assert result.trades, "应产生至少一笔交易"
     # 手工同事件序列回放，action/price 与回测 trade 一致（确定性同源）
+    # 批236：A股 T+1 业务日冻结——当日买入不可卖，次日释放；只过滤 SELL，保留 BUY
     manual = Strategy.from_config(cfg, MagicMock())
     manual._bt_portfolio_provider = lambda: (1_000_000.0, 0)
     orders = []
-    with patch.object(Strategy, "place_order", lambda self, sig: orders.append((sig.action.name, sig.price))):
-        for b in bars:
+    frozen = []  # [(buy_day, qty)]
+    with patch.object(Strategy, "place_order",
+                      lambda self, sig: orders.append([sig.action.name, sig.price])):
+        for i, b in enumerate(bars):
+            day = (base + timedelta(days=i // 40, minutes=i % 40)).date()
+            before = len(orders)
             manual.process_event(manual._make_event("bar_1min", str(b["ts"]), b))
+            kept = []
+            for act, px in orders[before:]:
+                if act == "SELL" and any((day - d).days < 1 for d, _ in frozen):
+                    continue
+                if act == "BUY":
+                    frozen.append((day, 100))
+                kept.append([act, px])
+            orders[before:] = kept
+            frozen = [(d, q) for d, q in frozen if (day - d).days < 1]
     bt_orders = [(t["action"], round(t["price"], 4)) for t in result.trades]
     assert [(a, round(p, 4)) for a, p in orders] == bt_orders
+    assert any(a == "SELL" for a, _ in orders), "次日解冻后应有卖出成交"
 
 
 def test_tick_strategy_backtest_rejected():

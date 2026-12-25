@@ -1740,6 +1740,66 @@ def _finalize_backtest_run_status(conn, run_id: int):
     return run_status
 
 
+def build_exec_basis_by_day(minute_bars: list[dict], plan, *, tzinfo) -> dict[str, dict]:
+    """批236：bar_1min → 按业务日的执行窗口基准（VWAP/open/high/low/suspended）。
+
+    窗口按 plan.sessions 的 (HH:MM, HH:MM) 时钟段逐日求交（跨午休多段）；
+    VWAP=sum(amount)/sum(volume)，金额缺失用 sum(close*volume)/sum(volume)。
+    """
+    from src.strategy_framework.backtest import _bar_ts_aware
+
+    windows: list[tuple[int, int]] = []
+    for s, e in (getattr(plan, "sessions", None) or []):
+        ds, de = _bar_ts_aware(s, tzinfo), _bar_ts_aware(e, tzinfo)
+        if ds is not None and de is not None:
+            windows.append((ds.hour * 60 + ds.minute, de.hour * 60 + de.minute))
+    by_day: dict[str, dict] = {}
+    for b in minute_bars or []:
+        dt = _bar_ts_aware(b.get("ts"), tzinfo)
+        if dt is None:
+            continue
+        day = dt.astimezone(tzinfo).strftime("%Y-%m-%d")
+        item = by_day.setdefault(day, {"open": None, "bars": 0, "positive_bars": 0,
+                                       "volume_sum": 0.0, "amount_sum": 0.0,
+                                       "close_vol_sum": 0.0, "highs": [], "lows": []})
+        item["bars"] += 1
+        vol = float(b.get("volume") or 0)
+        px = float(b.get("close") or 0)
+        if item["open"] is None and px > 0:
+            item["open"] = float(b.get("open") or px)
+        if vol > 0 and px > 0:
+            item["positive_bars"] += 1
+        hm = dt.hour * 60 + dt.minute
+        if windows and not any(o <= hm < c for o, c in windows):
+            continue
+        if vol > 0:
+            item["volume_sum"] += vol
+            item["amount_sum"] += float(b.get("amount") or 0)
+            item["close_vol_sum"] += px * vol
+            item["highs"].append(float(b.get("high") or px))
+            item["lows"].append(float(b.get("low") or px))
+    out: dict[str, dict] = {}
+    for day, item in by_day.items():
+        if item["open"] is None or item["positive_bars"] == 0:
+            # 无正价分钟=停牌（expired）；有正价但零量=no_volume 降级到分钟 open（非停牌）
+            suspended = item["open"] is None
+            out[day] = {"open": item["open"], "vwap": None, "basis": "open",
+                        "fallback_reason": "no_minute_bars" if suspended else "no_volume",
+                        "high": None, "low": None, "suspended": suspended}
+            continue
+        v = item["volume_sum"]
+        vwap = (item["amount_sum"] / v if item["amount_sum"] > 0
+                else item["close_vol_sum"] / v) if v > 0 else None
+        ok = bool(vwap and vwap > 0)
+        out[day] = {"open": item["open"], "vwap": vwap if ok else None,
+                    "basis": "vwap" if ok else "open",
+                    "fallback_reason": "" if ok else "no_volume",
+                    "high": max(item["highs"]) if item["highs"] else None,
+                    "low": min(item["lows"]) if item["lows"] else None,
+                    "suspended": False}
+    return out
+
+
 @app.task(name="src.scheduler.tasks.backtest_symbol_task",
           bind=True, soft_time_limit=3600, time_limit=4200)
 def backtest_symbol_task(self, run_id: int, symbol: str):
@@ -1898,6 +1958,65 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         commission_rate=params.get("commission", 0.0005),
         slippage=params.get("slippage", 0))
 
+    # 批236：延迟执行（next_vwap）回测预取 bar_1min 窗口基准（其余策略零额外拉取）
+    exec_basis_by_day = None
+    if bars:
+        from src.data_platform.specs import MarketSpec
+        from src.quant_common.event_sources import normalize_source
+        from src.quant_common.markets import market_of_symbol
+        from src.strategy_framework.backtest import _bar_ts_aware, _close_anchor_ts
+        from src.strategy_framework.execution_policy import resolve_execution_plan
+        from src.strategy_framework.execution_rules import normalize_execution_rules
+        _market = market_of_symbol(symbol)
+        _spec = MarketSpec.of(_market)
+        _eff_rules = normalize_execution_rules(cfg.execution_rules, strict=False)
+        _daily_driven = _kind == "bar_daily"
+        _trigger_on = sc[12] if len(sc) > 12 and sc[12] and sc[12] != "any" else ""
+        try:
+            _probe_source = ("bar_daily" if _daily_driven else
+                             normalize_source(_trigger_on or _drive_freq))
+        except ValueError:
+            _probe_source = normalize_source(_drive_freq)
+        if _daily_driven:
+            _first_dt = _close_anchor_ts(bars[0].get("ts"), _spec)
+            _last_dt = _close_anchor_ts(bars[-1].get("ts"), _spec)
+        else:
+            _first_dt = _bar_ts_aware(bars[0].get("ts"), _spec.tzinfo())
+            _last_dt = _bar_ts_aware(bars[-1].get("ts"), _spec.tzinfo())
+        if _last_dt is not None:
+            try:
+                _plan_probe = resolve_execution_plan(
+                    _market, _probe_source, _last_dt.isoformat(timespec="seconds"),
+                    exec_timing=_eff_rules["exec_timing"],
+                    exec_vwap_min=_eff_rules["exec_vwap_min"], spec=_spec)
+                if _plan_probe.policy == "next_vwap":
+                    _mreq = DataRequest(
+                        kind="bar_1min", symbols=(symbol,), temporality="historical", freq="1min",
+                        range_=(_dt.fromisoformat(start) - timedelta(days=1),
+                                _dt.fromisoformat(end) + timedelta(days=1)))
+                    _mframe, _ = DataBus().get_bars(_mreq)
+                    _first_day = _spec.day_key(_first_dt)
+                    _last_day = _spec.day_key(_last_dt)
+                    _minute_bars = [
+                        b for b in (dict(zip(BAR_COLUMNS, r)) for r in _mframe.rows)
+                        if (lambda d: d is not None and _first_day <= d <= _last_day)(
+                            _spec.day_key(_bar_ts_aware(b.get("ts"), _spec.tzinfo())))
+                    ]
+                    exec_basis_by_day = build_exec_basis_by_day(
+                        _minute_bars, _plan_probe, tzinfo=_spec.tzinfo())
+                    _expected_days = {
+                        _spec.day_key(_bar_ts_aware(b.get("ts"), _spec.tzinfo())) for b in bars}
+                    _expected_days.discard(None)
+                    _missing = sum(1 for d in _expected_days
+                                   if (exec_basis_by_day.get(d) or {}).get("basis") != "vwap")
+                    if _missing:
+                        logger.warning(
+                            "回测 next_vwap 窗口分钟基准缺失 %d/%d 日，执行时降级 open: %s %s",
+                            _missing, len(_expected_days), run_id, symbol)
+            except Exception as _pe:
+                logger.warning("回测执行计划预检失败（引擎内 fail-closed）: %s %s: %s",
+                               run_id, symbol, _pe)
+
     def on_bar_cb(bar, ctx):
         r.set(pub_key, json.dumps({
             "progress": ctx["progress"],
@@ -1908,7 +2027,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         }), ex=3600)
 
     try:
-        result = engine.run(cfg, bars, on_bar_callback=on_bar_cb, benchmark_bars=benchmark_bars, daily_bars=mtf_daily_bars or None)
+        result = engine.run(cfg, bars, on_bar_callback=on_bar_cb, benchmark_bars=benchmark_bars,
+                            daily_bars=mtf_daily_bars or None, exec_basis_by_day=exec_basis_by_day)
         # 链条打磨#15：预检/防未来失败（engine 返回 metrics.error 而非抛异常）→ 置 failed
         # 此前照常 status='done' + 存全 0 指标——预检形同虚设
         _pc_err = (result.metrics or {}).get("error")
