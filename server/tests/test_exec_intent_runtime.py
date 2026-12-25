@@ -634,3 +634,36 @@ def test_live_reconciliation_defers_while_orders_open(monkeypatch):
     repo.fills[tuple(repo.get_signal_ids(iid))] = (500.0, 10.2)
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:40+00:00"))
     assert repo.rows[iid]["status"] == "done"
+
+
+def test_insert_intent_placeholder_count_matches_columns(monkeypatch):
+    """真 SQL 占位符数量守卫（FakeRepo 会掩盖 len(str) vs len(list) 类错误）。"""
+    seen = {}
+
+    class _Cur:
+        def __init__(self, n):
+            seen["placeholders"] = n
+
+        def fetchone(self):
+            return (1,)
+
+    class _Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, sql, args):
+            seen["args"] = len(args)
+            return _Cur(sql.count("%s"))
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr("src.data_platform.db.get_conn", lambda: _Conn())
+    assert EI.insert_intent({"intent_key": "k", "task_id": 1, "symbol": "X",
+                             "market": "astock", "source": "bar_daily",
+                             "action": "BUY", "exec_policy": "next_vwap",
+                             "status": "pending"}) == 1
+    assert seen["placeholders"] == seen["args"] == len(EI._INSERT_COLS.split(", "))

@@ -80,15 +80,16 @@ def next_seq(task_id: int, source: str, event_ts: str, action: str,
 
 def insert_intent(row: dict) -> int | None:
     """幂等写意图；重复 intent_key 返回 None。"""
-    vals = tuple(row.get(c) for c in _INSERT_COLS.split(", "))
+    cols = _INSERT_COLS.split(", ")
+    vals = tuple(row.get(c) for c in cols)
     with_utc = tuple(_iso_utc(v) if c in (
         "knowledge_ts", "event_ts", "signal_ts", "execute_after", "execute_by") else v
-        for c, v in zip(_INSERT_COLS.split(", "), vals))
+        for c, v in zip(cols, vals))
     from src.data_platform.db import get_conn
     with get_conn() as conn:
         cur = conn.execute(
             f"INSERT INTO exec_intent ({_INSERT_COLS}) VALUES "
-            f"({','.join(['%s'] * len(_INSERT_COLS))}) "
+            f"({','.join(['%s'] * len(cols))}) "
             "ON CONFLICT (intent_key) DO NOTHING RETURNING id",
             with_utc)
         r = cur.fetchone()
