@@ -23,7 +23,7 @@
 - `server/` - 后端（`src/` Python 3.11 代码 + `scripts/init-seed.sql` + `scripts/systemd/`（单元与 polkit 规则）+ `requirements.txt` + `.env` + `venv/`）。本地开发 + 部署源，整体 rsync（P3 回写 2026-08-20：systemd 实际在 `scripts/systemd/`，根下无该目录）
 - `web/` - 前端（Vue3 + Vite，原 `src/web_ui/`）。`npm run build` 后部署 `dist/`
 - `deploy/` - **工件化交付（现行，2026-08-26 起在管生产）**：Ansible playbooks（release/rollback/bootstrap 三剧本八阶段+自动回滚）+ inventory（quant-prod/quant-staging 彩排：同路径/同权限/同 sudoers/真 ssh）+ wrappers（**14 只特权通道**，sudoers 白名单唯一真源）+ collections vendor + 六场景失败注入。**发布=彩排绿后跑 release.yml**（机制全貌详见 `docs/architecture/A06-部署管道架构.md`）
-- `scripts/` - 本地 dev 脚本（`dev-init-db.sh`/`dev-init-valkey.sh`/`dev-start.sh`/`verify.sh`）+ 独立运维工具（`migrate-encryption-key.sh`/`test-live-pipeline.sh`/`test_xtp_connect.py`/**`test-migration-roundtrip.sh`**——破坏性/改写过的迁移在 scratch schema 里真跑 upgrade+downgrade 的往返回归，为什么必须存在见 `flow/任务/批85-破坏性迁移两步走立法.md`）。**不传服务器**。旧 bash 部署链已删除（2026-08-27 git 史可考 40fb5fa，Ansible 接管后回滚周期已过）
+- `scripts/` - 本地 dev 脚本（`dev-init-db.sh`/`dev-init-valkey.sh`/`dev-start.sh`/`verify.sh`）+ 独立运维工具（`migrate-encryption-key.sh`/`test-live-pipeline.sh`/`test_xtp_connect.py`/**`test-migration-roundtrip.sh`**——破坏性/改写过的迁移在 scratch schema 里真跑 upgrade+downgrade 的往返回归，为什么必须存在见 `docs/obsolete/任务归档/批85-破坏性迁移两步走立法.md`）。**不传服务器**。旧 bash 部署链已删除（2026-08-27 git 史可考 40fb5fa，Ansible 接管后回滚周期已过）
 - **判据**：协调/推进项目的 → `flow/`；要交付的内容 → `docs/`（知识/文档）或 `server/src/`（代码）
 
 ## 开工前必读
@@ -107,7 +107,7 @@
 - **数据供给总线蓝图（A03，理想态北极星，双专家三审 9.2/9.0 定稿）**：`docs/architecture/A03-数据供给总线设计.md`——五层供给栈/能力模型（kind×时态×范围）/双注册表（映射住代码·偏好住 DB·例外住属性库）/路由解析（硬过滤+软排序+审计）/流协议与水位线/SecurityMaster+节奏域；实施按 A04《实施模块与契约》（四审冻结后开工）
 - 外部接口与市场维度（A02，批189 修订）：`docs/architecture/A02-外部接口与市场维度设计.md`（行=接口三类/能力派生/页签=类型；配置存放立法——.env 只放密钥）
 - **市场接入架构（D26 v6 接口级修订 + D32 定稿）**：`docs/design/D26-市场接入架构.md`（接口级 hub/exec 拓扑 / M5 退役 / 迁移清单）+ `docs/design/D32-接入插件架构.md`（**接入面目标架构**：端口契约/声明式规格 MarketSpec·InstrumentSpec/注册表/插件 manifest/能力协商；**vnpy 收进插件内部 + 规则声明式数据**；含非结构化研究子域规划）；实施=下次接入面动工触发，按 D32 P1–P5 分批（研究域 P6 另立项）
-- 实盘稳定性：`docs/design/D12-实盘稳定性设计.md`（风险清单/监控/守则）；稳定性检查台账 `flow/稳定性检查矩阵.md`（F-1~F-59）
+- 实盘稳定性：`docs/design/D12-实盘稳定性设计.md`（风险清单/监控/守则）；稳定性检查台账 `flow/稳定性检查/`（F-1~F-59 与批号检查档案）
 - 服务监控（S6 修订）：`docs/design/D15-服务监控设计.md`（断流不自杀/下单时刻判定/health_monitor 内层+Zabbix@NAS 外层//healthz /readyz /metrics=Prometheus）
 - 操作指导书（面向使用者）：`docs/manual/`（索引+因子/策略/回测/实盘/编程手册六册，server/docs 镜像）+ Web 内置 `/help`（`/api/help/{topic}`）
 - 多频率数据（D16 v2.1 定稿，影子门禁后实施）：`docs/design/D16-多频率数据设计.md`（慢路径日线直读+日界沿/快路径分钟；复权逐行因子链；NULL 因子=1.0 降级；盘口 Phase 2）
