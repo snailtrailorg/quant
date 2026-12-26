@@ -832,12 +832,18 @@ def main():
     # 任务级参数覆盖策略级（python_code 等保留策略级，数值参数用任务级）
     params = {**base_params, **task_params}
     # 任务级执行规则（列缺失/旧任务回退旧 params 值）
-    from src.strategy_framework.execution_rules import legacy_execution_rules, normalize_execution_rules
+    from src.quant_common.markets import DEFAULT_MARKET, market_of_symbol_or_none
+    from src.strategy_framework.execution_rules import (
+        default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
+    )
     try:
         _er = _json.loads(execution_rules_raw) if isinstance(execution_rules_raw, str) and execution_rules_raw else execution_rules_raw
     except ValueError:
         _er = None
-    execution_rules = normalize_execution_rules(_er, strict=False) if isinstance(_er, dict) and _er else legacy_execution_rules(base_params)
+    _def_rules = default_execution_rules_for_market(
+        market_of_symbol_or_none(symbol) or DEFAULT_MARKET)
+    execution_rules = (normalize_execution_rules(_er, defaults=_def_rules, strict=False)
+                       if isinstance(_er, dict) and _er else legacy_execution_rules(base_params))
     logger.info("实盘任务 %s (策略 %s, 标的 %s) 启动", tid, sid, symbol)
     _log_timeline(tid, "info", f"任务启动：策略 {sid} 标的 {symbol}（hub 模式，systemd 重启亦走此=重启计数源）")
 

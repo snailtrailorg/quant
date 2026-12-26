@@ -25,15 +25,11 @@ from .execution_rules import resolve_volume_from_rules
 from .strategy import Signal, Strategy, StrategyConfig
 from .tick_policy import assert_backtest_allowed, is_tick_triggered_signal
 from src.quant_common.event_sources import normalize_source
-from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol   # 批203/236：市场派生与 T+N 兜底声明
+from src.quant_common.markets import (   # 批203/236/241：市场派生与 T+N 兜底声明
+    DEFAULT_MARKET, MARKET_EXECUTION_DEFAULTS, market_of_symbol, market_of_symbol_or_none)
 from src.data_platform.specs import InstrumentSpec, MarketSpec, lot_size_of
 
 logger = logging.getLogger("backtest")
-
-
-def _bar_ts_aware(ts, tzinfo):
-    """兼容入口：委托层2纯内核 to_aware_dt（bar 事件 ts → 市场时区 aware datetime）。"""
-    return to_aware_dt(ts, tzinfo)
 
 
 def _iso_ts(dt) -> str:
@@ -49,7 +45,7 @@ def _bar_source_default(config) -> str:
 
 def _close_anchor_ts(bar_ts, spec) -> datetime | None:
     """日线 bar（ts=交易日 00:00 市场时区）→ 当日收盘知识时刻（spec.anchor，如 15:00+08:00）。"""
-    dt = _bar_ts_aware(bar_ts, spec.tzinfo())
+    dt = to_aware_dt(bar_ts, spec.tzinfo())
     if dt is None:
         return None
     parts = str(spec.anchor or "15:00").split(":")
@@ -231,9 +227,14 @@ class BacktestEngine:
         adapter.set_commission(self.commission_rate)
         adapter.set_slippage(self.slippage)   # P0-6：slippage 接线（曾死参）
         # 任务级执行规则（回测 run.execution_rules 注入；旧调用无该字段时回退旧 params/每笔股数）
-        from .execution_rules import legacy_execution_rules, normalize_execution_rules
+        from .execution_rules import (
+            default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
+        )
+        _mkt_default = market_of_symbol_or_none(config.symbol) or DEFAULT_MARKET
         if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
-            _rules = normalize_execution_rules(config.execution_rules, strict=False)
+            _rules = normalize_execution_rules(
+                config.execution_rules, defaults=default_execution_rules_for_market(_mkt_default),
+                strict=False)
         else:
             _rules = legacy_execution_rules(getattr(config, "params", None))
             if shares_per_trade != 100:
@@ -360,7 +361,7 @@ class BacktestEngine:
             """批240：回测实例级下单分派器（替代全局 Strategy.place_order monkey-patch）。"""
             nonlocal intent_seq
             src = sig.origin_source or getattr(st, "_exec_event_source", "") or _source_default
-            cur_bar_dt = _bar_ts_aware(adapter._current_bar.get("ts"), _tz)
+            cur_bar_dt = to_aware_dt(adapter._current_bar.get("ts"), _tz)
             kts = sig.origin_knowledge_ts or getattr(st, "_exec_knowledge_ts", "") or _iso_ts(cur_bar_dt)
             event_ts = sig.origin_event_ts or _iso_ts(cur_bar_dt)
             try:
@@ -447,7 +448,7 @@ class BacktestEngine:
 
             def _dispatch_event(source: str, ts: str, payload: dict):
                 """事件入口：绑定显式 origin（盘中 bar=收盘时刻；日线=收盘锚点）。"""
-                aware = _bar_ts_aware(ts, _tz)
+                aware = to_aware_dt(ts, _tz)
                 kts = _iso_ts(bar_close_ts(ts, source, _tz)) if aware is not None else str(ts or "")
                 strategy.bind_event_origin(source, _iso_ts(aware) or str(ts or ""), kts)
                 strategy.process_event(strategy._make_event(source, kts, payload))
@@ -514,7 +515,7 @@ class BacktestEngine:
                     if intent.status != "pending":
                         continue
                     target = spec.day_key(intent.plan.execute_after)
-                    exec_ts = _bar_ts_aware(intent.plan.execute_by, _tz)
+                    exec_ts = to_aware_dt(intent.plan.execute_by, _tz)
                     if target is None or (bar_day and target < bar_day):
                         _expire_intent(intent, "window_missed")
                         continue
@@ -529,7 +530,7 @@ class BacktestEngine:
                     basis = (exec_basis_by_day or {}).get(bar_day)
                     anchor_open = (basis or {}).get("open")
                     if intent.plan.policy == "next_open" and not anchor_open and not _daily_driven:
-                        _bdt = _bar_ts_aware(bar.get("ts"), _tz)
+                        _bdt = to_aware_dt(bar.get("ts"), _tz)
                         if _bdt is not None:
                             _l = _bdt.astimezone(_tz)
                             _hm = _l.hour * 60 + _l.minute
@@ -615,7 +616,8 @@ class BacktestEngine:
             # 批203 通用多周期：每 freq 用真实聚合 bar + 独立 history（非广播）
             _freqs = list(getattr(config, "freqs", None) or [])
             from src.quant_common.multifreq import MultiFreqAggregator
-            _bars_market = market_of_symbol(str(bars[0].get("symbol", ""))) if bars else ""
+            _bars_market = (market_of_symbol_or_none(str(bars[0].get("symbol", "")))
+                            if bars else None) or _mkt_default
             _mf = MultiFreqAggregator(
                 freqs=("5min", "15min", "30min", "1H", "4h"),
                 session_anchor=None if _bars_market == "crypto" else 570)
@@ -643,7 +645,7 @@ class BacktestEngine:
             prev_day_close: dict[str, float] = {}
             _last_day, _last_close = None, None
             for _b in bars:
-                _d = spec.day_key(_bar_ts_aware(_b.get("ts"), _tz))
+                _d = spec.day_key(to_aware_dt(_b.get("ts"), _tz))
                 if _d is None:
                     continue
                 if _last_day is not None and _d != _last_day and _last_close is not None:
@@ -652,7 +654,7 @@ class BacktestEngine:
                 if _b.get("close") is not None:
                     _last_close = float(_b["close"])
             for i, bar in enumerate(bars):
-                bar_dt = _bar_ts_aware(bar.get("ts"), _tz)
+                bar_dt = to_aware_dt(bar.get("ts"), _tz)
                 day_state["day"] = spec.day_key(bar_dt) or ""
                 _execute_due_intents(day_state["day"], bar,
                                      ref_close=prev_day_close.get(day_state["day"]),
@@ -662,7 +664,7 @@ class BacktestEngine:
                     _payload = dict(bar)
                     _payload.setdefault("symbol", config.symbol)
                     _ets = (_iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
-                            else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
+                            else _iso_ts(to_aware_dt(bar.get("ts"), _tz)))
                     if _bars_driven_ev := _daily_driven:
                         if "bar_daily" in _rt_sources:
                             _dispatch_event("bar_daily", _ets, _payload)
@@ -688,7 +690,7 @@ class BacktestEngine:
                 elif _freqs:
                     strategy.bind_event_origin(
                         "bar_daily" if _daily_driven else _source_default,
-                        _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)),
+                        _iso_ts(to_aware_dt(bar.get("ts"), _tz)),
                         _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
                         else _iso_ts(bar_close_ts(bar.get("ts"), _source_default, _tz)))
                     for f in _freqs:
@@ -707,7 +709,7 @@ class BacktestEngine:
                 else:
                     strategy.bind_event_origin(
                         "bar_daily" if _daily_driven else _source_default,
-                        _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)),
+                        _iso_ts(to_aware_dt(bar.get("ts"), _tz)),
                         _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
                         else _iso_ts(bar_close_ts(bar.get("ts"), _source_default, _tz)))
                     strategy.on_bar(bar, history=history)

@@ -361,6 +361,7 @@ def resolve_task_md_code(account_id: str, symbol: str = "") -> str:
     from src.quant_common.markets import market_of_symbol
     ident = get_td_identity(account_id)
     if ident and ident.get("is_virtual"):
+        # 非空 symbol 必须能解析出市场，否则 list_interfaces(market=None) 会 fail-open 选任意市场 MD
         market = market_of_symbol(symbol) if symbol else None
         rows = list_interfaces("md", enabled=True, market=market)
         if not rows:

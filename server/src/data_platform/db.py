@@ -392,15 +392,11 @@ def get_kline_records(symbol: str, freq: str, start, end) -> list[dict]:
 
 
 def get_trade_calendar(year: int) -> list[date]:
-    """从数据库取 A 股交易日历（来源 Tushare trade_cal）。"""
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT cal_date FROM trade_cal WHERE exchange='SSE' AND is_open=1 AND cal_date >= %s AND cal_date < %s ORDER BY cal_date",
-            (f"{year}0101", f"{year+1}0101"),
-        ).fetchall()
-        if rows:
-            return [r[0] for r in rows]
-    return []
+    """从数据库取 A 股交易日历（声明 exchange 经 calendar_days 单源；批241）。"""
+    from src.quant_common.markets import MARKETS
+    from .calendar_days import load_trading_days
+    return sorted(load_trading_days(
+        MARKETS["astock"]["calendar_exchange"], date(year, 1, 1), date(year + 1, 1, 1)))
 
 
 def is_trading_day(d: date | None = None) -> bool:

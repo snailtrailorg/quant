@@ -19,7 +19,7 @@ from typing import Any
 
 from src.data_platform import exec_intent as EI
 from src.data_platform.specs import MarketSpec
-from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol
+from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol_or_none
 from src.strategy_framework import execution_kernel as EK
 from src.strategy_framework.execution_gateway import aware_iso
 from src.strategy_framework.execution_policy import ExecutionPlan, resolve_execution_plan
@@ -139,16 +139,24 @@ def _reconstruct_plan(intent: dict, spec: MarketSpec) -> ExecutionPlan:
         slices=max(1, int(intent.get("vwap_minutes") or 1)))
 
 
-def _fetch_bars(ctx: dict, kind: str, symbol: str, start: datetime, end: datetime) -> list[dict]:
+def _fetch_bars(ctx: dict, kind: str, symbol: str, start: datetime, end: datetime,
+                *, now: datetime | None = None) -> list[dict]:
     provider = ctx.get("exec_bars_provider")
     if provider is not None:
         return list(provider(kind, symbol, start, end) or [])
-    from src.data_platform.databus import DataBus
-    from src.quant_common.contract import BAR_COLUMNS, DataRequest
-    frame, _ = DataBus().get_bars(DataRequest(
-        kind=kind, symbols=(symbol,), temporality="historical",
-        freq="1D" if kind == "bar_daily" else "1min", range_=(start, end)))
-    return [dict(zip(BAR_COLUMNS, r)) for r in frame.rows]
+    # 15s 桶缓存 + 空结果不缓存：消除 1s 热循环空转 SQL，同时不遮蔽新落库分钟 bar
+    cache = ctx.setdefault("_exec_bars_cache", {})
+    ts_now = (now or datetime.now(timezone.utc)).timestamp()
+    ck = (kind, symbol, start.date(), end.date(), int(ts_now // 15))
+    if ck in cache:
+        return cache[ck]
+    from src.data_platform.exec_bars import load_window_bars
+    rows = load_window_bars(kind, symbol, start, end)
+    if rows:
+        cache[ck] = rows
+        if len(cache) > 64:
+            cache.clear()
+    return rows
 
 
 def _to_epoch(v) -> float:
@@ -166,7 +174,8 @@ def window_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec, ctx: dict,
     sym = intent["symbol"]
     a = _parse_dt(intent["execute_after"]) or now_dt
     b = _parse_dt(intent["execute_by"]) or (a + timedelta(minutes=5))
-    min_bars = _fetch_bars(ctx, "bar_1min", sym, a - timedelta(days=1), b + timedelta(days=1))
+    min_bars = _fetch_bars(ctx, "bar_1min", sym, a - timedelta(days=1), b + timedelta(days=1),
+                           now=now_dt)
     tz = spec.tzinfo()
     day = spec.day_key(a)
     day_min_bars = [x for x in min_bars if _day_key(x.get("ts"), spec) == day]
@@ -175,7 +184,8 @@ def window_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec, ctx: dict,
               if t is not None and t.timestamp() <= now_ts]
     if bar_ts:
         ctx["exec_last_bar_ts"] = max(t.timestamp() for t in bar_ts)
-    daily_bars = _fetch_bars(ctx, "bar_daily", sym, a - timedelta(days=10), b + timedelta(days=1))
+    daily_bars = _fetch_bars(ctx, "bar_daily", sym, a - timedelta(days=10), b + timedelta(days=1),
+                             now=now_dt)
     info = EK.compute_window_basis(
         policy=intent.get("exec_policy") or plan.policy,
         minute_bars=min_bars, day=day or "", daily_bars=daily_bars,
@@ -667,12 +677,14 @@ def run_once(ctx: dict, *, now: datetime | None = None) -> dict:
     strategy = ctx.get("strategy")
     if tid is None or strategy is None:
         return {"scanned": 0, "filled": 0, "expired": 0}
-    market = ctx.get("market") or market_of_symbol(ctx.get("symbol") or "")
+    market = ctx.get("market") or market_of_symbol_or_none(ctx.get("symbol") or "")
+    if not market:
+        logger.warning("执行计划器跳过未知市场 symbol=%r", ctx.get("symbol"))
+        return {"scanned": 0, "filled": 0, "expired": 0, "error": "unknown_market"}
     spec = ctx.get("market_spec") or MarketSpec.of(market)
     is_paper = bool(ctx.get("exec_is_paper"))
     stats = {"scanned": 0, "filled": 0, "expired": 0}
     try:
-        strategy._exec_intent_metrics = lambda: EI.intent_metrics(tid, now=datetime.now(timezone.utc))
         rows = EI.get_pending_intents(tid)
         stats["scanned"] = len(rows)
         now_ts = now.timestamp()

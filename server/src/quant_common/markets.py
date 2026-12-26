@@ -21,31 +21,50 @@ from __future__ import annotations
 MARKETS: dict[str, dict] = {
     "astock": {"name_zh": "A股", "timezone": "+08:00",
                "trading_day_anchor": "natural",
+               "session_id": "astock_main", "calendar": "trade_cal",
+               "calendar_exchange": "SSE", "anchor": "15:00",
                "sessions_skeleton": [("09:31", "11:30"), ("13:01", "15:00")],
                "channels": {"bar": {"stream_maxlen": 5000}},
                "flush_policy": "three_window"},
     "crypto": {"name_zh": "加密", "timezone": "UTC",
                "trading_day_anchor": "utc0",
+               "session_id": "crypto_247", "calendar": "none",
+               "calendar_exchange": "", "anchor": "00:00",
                "sessions_skeleton": "24x7",
                "channels": {"bar": {"stream_maxlen": 5000}},
                "flush_policy": "stale_5min"},
 }
 
 
-# 执行策略默认声明（批235 / 方案 §3.1；执行策略解析单源，不在策略/引擎写市场名分支）：
+# 执行策略默认 5 键声明（批235 / 方案 §3.1、批241 §11.3 B；单源，不在策略/引擎写市场名分支）：
 #   deferred_policy：auto 判定闭市时采用的市场默认延迟策略
-#   vwap_minutes：默认 N（1..60，仅 next_vwap 生效）
+#   vwap_minutes：MarketSpec 声明的默认窗口分钟数（仅喂 MarketSpec.default_vwap_minutes，
+#     与 execution_rules 的规则键 exec_vwap_min 不是同一口径——后者两市场公共默认恒 5）
 #   t_plus：InstrumentSpec.t_plus 不可用时的市场兜底声明（非品种真源；T+0 转债/基金以品种声明为准）
+#   volume_type / order_validity：市场默认下单规则（由 execution_rules._market_defaults 派生）
 MARKET_EXECUTION_DEFAULTS: dict[str, dict] = {
-    "astock": {"deferred_policy": "next_vwap", "vwap_minutes": 5, "t_plus": 1},
-    "crypto": {"deferred_policy": "immediate", "vwap_minutes": 0, "t_plus": 0},
+    "astock": {"deferred_policy": "next_vwap", "vwap_minutes": 5, "t_plus": 1,
+               "volume_type": "SHARES", "order_validity": "DAY"},
+    "crypto": {"deferred_policy": "immediate", "vwap_minutes": 0, "t_plus": 0,
+               "volume_type": "PERCENT", "order_validity": "GTC"},
 }
+DEFAULT_MARKET = "astock"
+
+
+def market_of_symbol_or_none(symbol: str) -> str | None:
+    """symbol 后缀（.XSHG/.XBIN 等）→ 市场域；未知/缺失后缀返回 None（供热路径 fail-closed 跳过）。"""
+    if not isinstance(symbol, str) or "." not in symbol:
+        return None
+    suffix = symbol.rsplit(".", 1)[-1]
+    return EXCHANGES.get(suffix, {}).get("market")
 
 
 def market_of_symbol(symbol: str) -> str:
-    """symbol 后缀（.SHSE/.BINANCE 等）→ 市场域（EXCHANGES 单源派生；未知后缀=astock 缺省）。"""
-    suffix = symbol.rsplit(".", 1)[-1] if "." in symbol else ""
-    return EXCHANGES.get(suffix, {}).get("market", "astock")
+    """严格版：未知/缺失后缀 fail-closed 抛 ValueError（批241 删静默 astock 回退）。"""
+    market = market_of_symbol_or_none(symbol)
+    if market is None:
+        raise ValueError(f"未知 symbol 市场后缀: {symbol!r}")
+    return market
 
 EXCHANGES: dict[str, dict] = {
     # 批177：键 = 内部 canonical venue 码（ISO MIC；crypto 自定义）

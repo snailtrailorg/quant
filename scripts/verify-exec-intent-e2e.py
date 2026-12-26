@@ -133,9 +133,9 @@ def main() -> int:
     from src.data_platform import exec_intent as EI
     from src.data_platform.db import get_conn
     from src.data_platform.specs import MarketSpec
-    from src.scheduler.tasks import build_exec_basis_by_day
     from src.strategy_framework import backtest as BT
     from src.strategy_framework.execution_gateway import ExecutionGateway
+    from src.strategy_framework.execution_kernel import build_window_basis_by_day
     from src.strategy_framework.execution_policy import resolve_execution_plan
     from src.strategy_framework.strategy import Action, Signal, StrategyConfig
     from src.strategy_runner import exec_planner as PL
@@ -170,7 +170,7 @@ def main() -> int:
 
     _plan = resolve_execution_plan("astock", "bar_daily", T_KNOWLEDGE, spec=spec)
     min_bars = _bars("bar_1min", SYMBOL_A, "2026-12-21T01:25:00+00:00", "2026-12-21T01:40:00+00:00")
-    basis_map = build_exec_basis_by_day(min_bars, _plan, tzinfo=spec.tzinfo())
+    basis_map = build_window_basis_by_day(min_bars, _plan.sessions, spec.tzinfo())
     expected_vwap = basis_map["2026-12-21"]["vwap"]
     assert expected_vwap is not None and basis_map["2026-12-21"]["basis"] == "vwap"
     # 注入真实分钟 bar 与窗口末 bar 时间戳，规避窗口_basis 用真实系统时钟截断
@@ -227,7 +227,7 @@ def main() -> int:
                                              "exec_timing": "", "exec_vwap_min": 5})
     engine = BT.BacktestEngine(initial_capital=100_000.0)
     all_minute = _bars("bar_1min", SYMBOL_A, "2026-12-14T00:00:00+00:00", "2026-12-23T00:00:00+00:00")
-    bt_basis = build_exec_basis_by_day(all_minute, _plan, tzinfo=spec.tzinfo())
+    bt_basis = build_window_basis_by_day(all_minute, _plan.sessions, spec.tzinfo())
     res = engine.run(cfg_bt, daily, exec_basis_by_day=bt_basis,
                      market_spec=spec, t_plus_days=1)
     trades = [t for t in res.trades if t.get("symbol") == SYMBOL_A and t.get("action") == "BUY"]
@@ -295,7 +295,7 @@ def main() -> int:
     assert _iso(intent_o["execute_by"]).startswith("2026-12-21T01:31:00")
     plan_o = resolve_execution_plan("astock", "bar_daily", T_KNOWLEDGE,
                                     exec_timing="next_open", spec=spec)
-    basis_o = build_exec_basis_by_day(min_bars, plan_o, tzinfo=spec.tzinfo())["2026-12-21"]
+    basis_o = build_window_basis_by_day(min_bars, plan_o.sessions, spec.tzinfo())["2026-12-21"]
     open_bar = next(b for b in min_bars if b["ts"].startswith("2026-12-21T01:30:00"))
     from src.strategy_framework.execution_kernel import basis_from_aggregates
     info_o = basis_from_aggregates(policy="next_open", agg=basis_o,
@@ -340,7 +340,7 @@ def main() -> int:
                               execution_rules={"volume_type": "SHARES", "volume": 100,
                                                "price_type": "LIMIT", "order_validity": "DAY",
                                                "exec_timing": "next_open", "exec_vwap_min": 5})
-    bt_basis_o = build_exec_basis_by_day(all_minute, plan_o, tzinfo=spec.tzinfo())
+    bt_basis_o = build_window_basis_by_day(all_minute, plan_o.sessions, spec.tzinfo())
     res_o = BT.BacktestEngine(initial_capital=100_000.0).run(
         cfg_bt_o, daily, exec_basis_by_day=bt_basis_o, market_spec=spec, t_plus_days=1)
     trades_o = [t for t in res_o.trades if t.get("symbol") == SYMBOL_A and t.get("action") == "BUY"]

@@ -159,6 +159,43 @@ def build_window_basis_by_day(
     return out
 
 
+def minute_window_for_plan(plan, tzinfo, first_day=None, last_day=None):
+    """把 plan.sessions 日内会话模板展开为多日绝对拉取区间（批241 §11.3 C）。
+
+    `plan.sessions` 存 ISO 会话起止串（亦兼容 HH:MM），仍是 `build_window_basis_by_day`
+    的窗口过滤模板（跨午休不混）；本函数只声明 DataBus/DB 一次批量预取的 [start, end)，
+    按 bar 起始时标 [s, e) 语义取 [最左会话起, 最右会话止+1min]。
+    """
+    if first_day is None or last_day is None:
+        return None, None
+    hms = []
+    for s, e in (getattr(plan, "sessions", None) or []):
+        for t in (s, e):
+            try:
+                dt = datetime.fromisoformat(str(t))
+                if dt.tzinfo is not None:
+                    dt = dt.astimezone(tzinfo)
+                hms.append(dt.hour * 60 + dt.minute)
+            except ValueError:
+                try:
+                    hh, mm = str(t).split(":")[:2]
+                    hms.append(int(hh) * 60 + int(mm))
+                except (ValueError, IndexError):
+                    continue
+    from datetime import time as _time
+    if not hms:
+        return (datetime.combine(first_day, _time(0, 0), tzinfo=tzinfo) - timedelta(days=1),
+                datetime.combine(last_day, _time(0, 0), tzinfo=tzinfo) + timedelta(days=1))
+    lo = min(hms)
+    hi = max(hms) + 1   # 含窗口末根 bar（其 ts 为 e-1min，收盘时刻为 e）
+    start = datetime.combine(first_day, _time(lo // 60, lo % 60), tzinfo=tzinfo)
+    if hi >= 24 * 60:
+        end = datetime.combine(last_day, _time(0, 0), tzinfo=tzinfo) + timedelta(days=1)
+    else:
+        end = datetime.combine(last_day, _time(hi // 60, hi % 60), tzinfo=tzinfo)
+    return start, end
+
+
 def basis_from_aggregates(
     *, policy: str, agg: dict | None, anchor_open: float | None,
     daily_open: float | None, prev_close: float | None,

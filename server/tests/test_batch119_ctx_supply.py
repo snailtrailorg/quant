@@ -127,7 +127,7 @@ class TestSupplyDegradedChannel:
             def compute(self, ctx):
                 raise ValueError("degraded boom")
 
-        cfg = StrategyConfig(id="t", name="t", type="dsl", symbol="X", adapter="paper",
+        cfg = StrategyConfig(id="t", name="t", type="dsl", symbol="600000.XSHG", adapter="paper",
                              factors=[], params={})
         st = Strategy(cfg, adapter=None)
         st._factors = [_Boom()]   # 绕注册表（本测试只测 compute_factors 分流通道）
@@ -178,7 +178,7 @@ class TestIndependentReviewFixes:
         """P1-1：PythonStrategy 首根 bar 即拿到四态（四态赋值必须先于 _update）。
         直接查 self._ctx 的四态（_update 内 build_bar_ctx 读它→写 _bar_ctx）。"""
         from src.strategy_framework.strategy import PythonStrategy, StrategyConfig
-        cfg = StrategyConfig(id="p", name="p", type="python", symbol="X", adapter="paper",
+        cfg = StrategyConfig(id="p", name="p", type="python", symbol="600000.XSHG", adapter="paper",
                              factors=[], params={"code": "def on_bar(ctx):\n    return None\n"})
         st = PythonStrategy(cfg, adapter=None)
         st._daily_history = [{"ts": "2026-10-19", "close": 1.0}]
@@ -194,7 +194,7 @@ class TestIndependentReviewFixes:
     def test_daily_roll_dedup_same_day(self):
         """P1-2：同一交易日只滚一次（原守卫恒真 ⇒ 每 5s 拉一次 DataBus）。"""
         from src.strategy_framework.strategy import Strategy, StrategyConfig
-        cfg = StrategyConfig(id="d", name="d", type="dsl", symbol="X", adapter="paper",
+        cfg = StrategyConfig(id="d", name="d", type="dsl", symbol="600000.XSHG", adapter="paper",
                              factors=[], params={})
         st = Strategy(cfg, adapter=None)
         st._daily_n = 5
@@ -227,7 +227,7 @@ class TestIndependentReviewFixes:
         from src.strategy_framework.backtest import BacktestEngine
         from src.strategy_framework.strategy import StrategyConfig
 
-        cfg = StrategyConfig(id="b", name="b", type="dsl", symbol="X", adapter="paper",
+        cfg = StrategyConfig(id="b", name="b", type="dsl", symbol="600000.XSHG", adapter="paper",
                              factors=[], params={})
         bars = [{"ts": "2026-10-19T00:00:00+00:00", "freq": "1D", "open": 1, "high": 1,
                  "low": 1, "close": 1, "volume": 1}]

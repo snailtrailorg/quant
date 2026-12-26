@@ -541,8 +541,10 @@ def execution_rule_defaults_api(symbol: str = Query(""),
                                 strategy_id: str = Query(""),
                                 payload: dict = Depends(require_perm("read"))):
     """按标的/市场 + 策略配置返回生效执行规则（任务/回测创建表单预填用）。"""
-    from src.quant_common.markets import market_of_symbol
+    from src.quant_common.markets import DEFAULT_MARKET, market_of_symbol_or_none
     sym = symbol or ""
+    if sym and market_of_symbol_or_none(sym) is None:
+        raise ApiError(400, "EXEC_POLICY_INVALID", f"未知 symbol 市场后缀: {sym}")
     cfg = None
     if strategy_id:
         with get_conn() as conn:
@@ -552,7 +554,7 @@ def execution_rule_defaults_api(symbol: str = Query(""),
         if row:
             cfg = {"exec_timing": row[0], "exec_vwap_min": row[1]}
     return {"rules": effective_execution_rules(None, strategy_cfg=cfg, symbol=sym),
-            "market": market_of_symbol(sym) if sym else "astock"}
+            "market": market_of_symbol_or_none(sym) if sym else DEFAULT_MARKET}
 
 
 @router.get("/api/factors")

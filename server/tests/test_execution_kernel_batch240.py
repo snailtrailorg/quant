@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -34,12 +34,34 @@ def _spec(calendar="none", deferred="next_vwap"):
                         deferred_exec_policy=deferred, default_vwap_minutes=5)
 
 
-def _cal_conn():
+def _cal_conn(closed: set[str] | None = None):
+    closed = closed or set()
     conn = MagicMock()
     conn.__enter__.return_value = conn
 
     def _execute(sql, params=None):
         c = MagicMock()
+        if "market_hours" in sql:
+            if params and params[0] != "astock_main":
+                c.fetchone.return_value = None
+            else:
+                c.fetchone.return_value = (
+                    "+08:00", "trade_cal", "15:00",
+                    [{"phase": "auction", "start": "09:15", "end": "09:25"},
+                     {"phase": "open", "start": "09:30", "end": "11:30"},
+                     {"phase": "open", "start": "13:00", "end": "15:00"}])
+            return c
+        if "cal_date>=" in sql:
+            d0, d1 = date.fromisoformat(params[0]), date.fromisoformat(params[1])
+            days = []
+            cur = d0
+            while cur < d1 and len(days) < 20000:
+                if cur.weekday() < 5 and cur.isoformat() not in closed:
+                    days.append((cur.isoformat(),))
+                cur += timedelta(days=1)
+            c.fetchall.return_value = days
+            c.fetchone.return_value = (0,)
+            return c
         d = params[0] if params else ""
         if isinstance(d, datetime):
             d = d.date()
@@ -286,14 +308,14 @@ def test_t05_kernel_pure_invariants_and_layering():
     cvols = EK.slice_volumes(10.0, 3, is_crypto=True, lot_size=1)
     assert sum(cvols) == pytest.approx(10.0)
     # ③ planner 与回测同核：等价聚合输入 → basis 完全一致
-    from src.scheduler.tasks import build_exec_basis_by_day
+    from src.strategy_framework.execution_kernel import build_window_basis_by_day
     plan = EP.ExecutionPlan("next_vwap", "", "2026-12-28T09:30:00+08:00",
                             "2026-12-28T09:35:00+08:00",
                             [("2026-12-28T09:30:00+08:00", "2026-12-28T09:35:00+08:00")],
                             5, "vwap", 5)
     bars = [{"ts": "2026-12-28T09:30:00+08:00", "open": 10.4, "high": 10.8,
              "low": 10.2, "close": 10.6, "volume": 100, "amount": 1060.0}]
-    from_bt = build_exec_basis_by_day(bars, plan, tzinfo=TZ8)["2026-12-28"]
+    from_bt = build_window_basis_by_day(bars, plan.sessions, TZ8)["2026-12-28"]
     from_planner = EK.build_window_basis_by_day(bars, plan.sessions, TZ8)["2026-12-28"]
     assert from_bt == from_planner
     assert EK.basis_from_aggregates(policy="next_open", agg=None, anchor_open=None,

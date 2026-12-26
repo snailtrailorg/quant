@@ -95,12 +95,20 @@ def filter_symbols_by_market(rows: set[str], iface_market: str | None,
     - 单市场且接口 market 在 deploy_markets ⇒ 仅保留 market_of_symbol(s)==iface_market 的标的。
     - 接口 market 缺失/不在部署集 ⇒ 不过滤（保守不误伤）。
     """
-    from src.quant_common.markets import MARKETS, market_of_symbol
+    from src.quant_common.markets import MARKETS, market_of_symbol_or_none
     if not iface_market or len(set(deploy_markets)) >= len(MARKETS):
         return rows
     if iface_market not in deploy_markets:
         return rows
-    return {s for s in rows if market_of_symbol(s) == iface_market}
+    out = set()
+    for s in rows:
+        m = market_of_symbol_or_none(s)
+        if m is None:
+            logger.warning("订阅过滤跳过未知市场后缀标的（fail-closed）: %s", s)
+            continue
+        if m == iface_market:
+            out.add(s)
+    return out
 
 
 def _guard(name):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -42,6 +42,27 @@ def _cal_conn(closed: set[str] | None = None):
 
     def _execute(sql, params=None):
         c = MagicMock()
+        if "market_hours" in sql:
+            if params and params[0] != "astock_main":
+                c.fetchone.return_value = None
+            else:
+                c.fetchone.return_value = (
+                    "+08:00", "trade_cal", "15:00",
+                    [{"phase": "auction", "start": "09:15", "end": "09:25"},
+                     {"phase": "open", "start": "09:30", "end": "11:30"},
+                     {"phase": "open", "start": "13:00", "end": "15:00"}])
+            return c
+        if "cal_date>=" in sql:
+            d0, d1 = date.fromisoformat(params[0]), date.fromisoformat(params[1])
+            days = []
+            cur = d0
+            while cur < d1 and len(days) < 20000:
+                if cur.weekday() < 5 and cur.isoformat() not in closed:
+                    days.append((cur.isoformat(),))
+                cur += timedelta(days=1)
+            c.fetchall.return_value = days
+            c.fetchone.return_value = (0,)
+            return c
         d = params[0] if params else ""
         if isinstance(d, datetime):
             d = d.date()
@@ -214,7 +235,11 @@ class TestEffectiveRules:
             ER.effective_execution_rules(["bad"], symbol="600000.XSHG")
         with pytest.raises(ValueError, match="EXEC_POLICY_INVALID"):
             ER.normalize_execution_rules({"exec_vwap_min": 61})
-        assert ER.normalize_execution_rules({"exec_vwap_min": 61}, strict=False) == ER.default_execution_rules()
+        with pytest.raises(ValueError, match="显式传 defaults"):
+            ER.normalize_execution_rules({"exec_vwap_min": 61}, strict=False)
+        assert ER.normalize_execution_rules(
+            {"exec_vwap_min": 61}, defaults=ER.default_execution_rules(), strict=False
+        ) == ER.default_execution_rules()
 
 
 def _cur(val):

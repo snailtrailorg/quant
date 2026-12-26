@@ -55,10 +55,10 @@ def test_day_key_and_is_trading_day_by_market():
         assert ast.is_trading_day("2026-01-01") is False
     with patch.object(S, "get_conn", return_value=_only_ttl_row((1,))):
         assert ast.is_trading_day("2026-01-02") is True
-    # 无 trade_cal 行 -> weekday 兜底
+    # 无 trade_cal 行 / DB 故障 -> fail-closed（批241 删静默 weekday 兜底）
     with patch.object(S, "get_conn", return_value=_only_ttl_row(None)):
         assert ast.is_trading_day("2026-01-03") is False   # 周六
-        assert ast.is_trading_day("2026-01-02") is True    # 周五
+        assert ast.is_trading_day("2026-01-02") is False   # 周五亦停市（未知日历不猜）
 
 
 def test_is_open_at_sessions_and_market_timezone():

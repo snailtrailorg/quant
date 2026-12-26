@@ -460,7 +460,7 @@ def run(ctx: dict) -> None:
     # 批 66c：时段判定 per-market（原 _in_astock_session 对加密 24/7 误伤——盘外 BUY 误拒+
     # STALE_PUB_S 丢弃误前置；market=ctx 注入真源（接口行），缺省按 symbol 后缀派生）
     from src.quant_common.guard import sd_notify as _sd_notify
-    from src.quant_common.markets import market_of_symbol
+    from src.quant_common.markets import market_of_symbol_or_none
     from src.quant_common.session import in_session, session_edge
 
     r = _valkey()
@@ -468,7 +468,10 @@ def run(ctx: dict) -> None:
     # 生产 ctx 无该键 → 新建，行为不变）。
     closing = ctx.get("closing") or threading.Event()
     tid, sid, symbol = ctx["tid"], ctx["sid"], ctx["symbol"]
-    market = ctx.get("market") or market_of_symbol(symbol)   # 批 66c：ctx 注入真源（接口行），缺省按 symbol 后缀派生
+    market = ctx.get("market") or market_of_symbol_or_none(symbol)   # 批241：未知后缀 fail-closed 跳过
+    if not market:
+        logger.warning("hub_worker 跳过未知市场 symbol=%r", symbol)
+        return
     # 批 118：暖机/运行窗常量真源=src.strategy_runner（WARMUP_BASELINE=100/WARMUP_CAP=5000）。
     # 此处窗长=运行期 history 上限：needs 聚合声明窗与基线取大（needs 随 ctx 注入——
     # runner 装载侧算好；未注入（测试/旧调用方）回退基线窗）。

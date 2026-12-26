@@ -27,11 +27,11 @@ FROZEN_ROUTES = {
 #   端点的数据访问正位，顺手清掉路由层最后 19 处内联 SQL；本测试不扫 data_platform/，无需登记）。
 SQL_BASELINE = {
     "alerts.py": 27, "auth_routes.py": 53, "backtest.py": 27, "chat.py": 14,
-    "events.py": 0, "im_bots.py": 14, "mgmt.py": 0, "quality.py": 3,
-    "risk.py": 20, "routing.py": 4, "stock.py": 8, "strategy.py": 14,
-    "sync.py": 14,
+    "events.py": 0, "im_bots.py": 14, "mgmt.py": 0, "quality.py": 1,
+    "risk.py": 17, "routing.py": 4, "stock.py": 8, "strategy.py": 14,
+    "sync.py": 13,
     # 批 171d-B：+1（retention_days 互斥预检 SELECT——入口 4xx 防御，校验性点查非业务查询面）
-    "system.py": 25, "trading.py": 28,
+    "system.py": 25, "trading.py": 22,
 }
 
 SQL_RE = re.compile(
@@ -77,6 +77,19 @@ def test_new_route_files_have_no_sql():
         assert n == 0, (
             f"{f.name}: 新路由禁止内联 SQL（{n} 处）——SQL 请下沉 "
             f"src/data_platform/<业务>.py（层 1）")
+
+
+def test_frozen_route_coverage():
+    """白名单/基线字典必须与路由文件集精确一致（防漏登记新文件或旧文件改名后静默变绿）。"""
+    actual = {f.name for f in _ROUTES_DIR.glob("*.py") if f.name != "__init__.py"}
+    assert FROZEN_ROUTES <= actual, f"白名单存在已删除文件: {FROZEN_ROUTES - actual}"
+    assert set(SQL_BASELINE) == FROZEN_ROUTES, "SQL_BASELINE 与 FROZEN_ROUTES 不一致"
+    assert actual - FROZEN_ROUTES, "新增无 SQL 路由文件应留在冻结名单外，由 test_new_route_files_have_no_sql 守护"
+
+
+def test_negative_guard_detects_new_sql():
+    """负向自证：向源码注入一句 SELECT 必须被计数捕获。"""
+    assert _sql_count('def f():\n    return "SELECT 1 FROM t"\n') == 1
 
 
 def test_frozen_routes_sql_not_growing():

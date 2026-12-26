@@ -8,7 +8,9 @@ from __future__ import annotations
 import logging
 import math
 
-from src.quant_common.markets import market_of_symbol
+from src.quant_common.markets import (
+    DEFAULT_MARKET, MARKET_EXECUTION_DEFAULTS, market_of_symbol_or_none,
+)
 from src.strategy_framework.execution_policy import (
     EXEC_TIMINGS, normalize_exec_timing, normalize_exec_vwap_min,
 )
@@ -20,16 +22,25 @@ ALLOWED_PRICE_TYPES = ("LIMIT", "MARKET")
 ALLOWED_ORDER_VALIDITY = ("DAY", "GTC")
 ALLOWED_EXEC_TIMINGS = ("",) + EXEC_TIMINGS
 
-_DEFAULT_ASTOCK = {
+_COMMON_DEFAULTS = {
     "exec_timing": "", "exec_vwap_min": 5,
-    "volume_type": "SHARES", "volume": 100, "volume_pct": 10,
-    "price_type": "LIMIT", "order_validity": "DAY",
+    "volume": 100, "volume_pct": 10, "price_type": "LIMIT",
 }
-_DEFAULT_CRYPTO = {
-    "exec_timing": "", "exec_vwap_min": 5,
-    "volume_type": "PERCENT", "volume": 100, "volume_pct": 10,
-    "price_type": "LIMIT", "order_validity": "GTC",
-}
+
+
+def _market_defaults(market: str) -> dict:
+    """从 MARKET_EXECUTION_DEFAULTS 5 键单源派生市场默认规则（vwap_minutes 非规则键）。"""
+    d = MARKET_EXECUTION_DEFAULTS.get(market)
+    if d is None:
+        raise ValueError(f"未知市场执行默认声明: {market!r}")
+    return {**_COMMON_DEFAULTS,
+            "volume_type": d["volume_type"], "order_validity": d["order_validity"]}
+
+
+_DEFAULT_ASTOCK = _market_defaults("astock")
+_DEFAULT_CRYPTO = _market_defaults("crypto")
+# 只供 resolve_volume_from_rules 用（它只读 volume_type/volume/volume_pct，不依赖市场）
+_PUBLIC_DEFAULTS = dict(_DEFAULT_ASTOCK)
 _FIELDS = ("exec_timing", "exec_vwap_min", "volume_type", "volume", "volume_pct",
            "price_type", "order_validity")
 
@@ -50,9 +61,14 @@ def _num(v, name, *, positive=True, allow_zero=False):
 def normalize_execution_rules(raw, *, defaults=None, strict=True):
     """规整并校验执行规则，返回只含 7 个标准键的 dict（所有分支恒 7 键）。
 
-    strict=True：非法值抛 ValueError（API 写路径用）；strict=False：非法回退默认值（读旧数据用）。
+    strict=True：非法值抛 ValueError（API 写路径用）；strict=False：非法回退显式传入的 defaults（读旧数据用，必须显式传）。
     """
-    base = dict(defaults or _DEFAULT_ASTOCK)
+    if defaults is None:
+        if not strict:
+            raise ValueError("normalize_execution_rules(strict=False) 必须显式传 defaults（禁隐式 A 股回退）")
+        base = dict(_market_defaults(DEFAULT_MARKET))
+    else:
+        base = dict(defaults)
     out = {k: base.get(k) for k in _FIELDS}
     if isinstance(raw, dict):
         for k in _FIELDS:
@@ -77,29 +93,38 @@ def normalize_execution_rules(raw, *, defaults=None, strict=True):
         if strict:
             raise
         logger.warning("执行规则非法，回退默认值: %r", raw)
-        out = dict(_DEFAULT_ASTOCK)
+        out = dict(base)
     # 输出规整数值（volume 允许小数——crypto 可拆量）
     out["volume"] = int(out["volume"]) if float(out["volume"]).is_integer() else float(out["volume"])
     out["volume_pct"] = float(out["volume_pct"])
     return out
 
 
+def default_execution_rules_for_market(market: str) -> dict:
+    """按市场域返回默认执行规则（A股=SHARES 100 LIMIT DAY；加密=PERCENT 10 LIMIT GTC）。"""
+    return normalize_execution_rules(_market_defaults(market))
+
+
 def default_execution_rules(symbol=None):
-    """按市场返回默认执行规则（A股/ETF/转债=SHARES 100 LIMIT DAY；加密=PERCENT 10 LIMIT GTC）。"""
+    """按标的后缀返回默认执行规则（无 symbol 显式取 DEFAULT_MARKET，未知后缀 fail-closed）。"""
     sym = ""
     if isinstance(symbol, (list, tuple)):
         sym = next((str(s) for s in symbol if s), "")
     else:
         sym = str(symbol or "")
-    market = market_of_symbol(sym) if sym else "astock"
-    base = _DEFAULT_CRYPTO if market == "crypto" else _DEFAULT_ASTOCK
-    return normalize_execution_rules(base)
+    market = market_of_symbol_or_none(sym) if sym else DEFAULT_MARKET
+    if market is None:
+        raise ValueError(f"未知 symbol 市场后缀: {sym!r}")
+    return default_execution_rules_for_market(market)
 
 
 def default_execution_rules_for_symbols(symbols):
-    """多标的回测默认：全为加密→加密默认；否则按 A 股默认（混合时取首个非空标的）。"""
+    """多标的回测默认：全为加密→加密默认；否则按 A 股默认（未知后缀 fail-closed）。"""
     syms = [str(s) for s in (symbols or []) if s]
-    if syms and all(market_of_symbol(s) == "crypto" for s in syms):
+    markets = [market_of_symbol_or_none(s) for s in syms]
+    if any(m is None for m in markets):
+        raise ValueError(f"未知 symbol 市场后缀: {syms!r}")
+    if syms and all(m == "crypto" for m in markets):
         return default_execution_rules(syms[0])
     return default_execution_rules(syms[0] if syms else None)
 
@@ -139,7 +164,8 @@ def legacy_execution_rules(params):
     return normalize_execution_rules(raw, defaults=_DEFAULT_ASTOCK, strict=False)
 
 
-def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False, lot_size: int = 100):
+def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False, lot_size: int = 100,
+                              *, defaults=None):
     """执行规则 → 下单数量（live Strategy 与 BacktestEngine 唯一同口径实现）。
 
     action: "BUY"/"SELL" 或带 name 的对象；
@@ -148,7 +174,7 @@ def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False,
     act = getattr(action, "name", action)
     is_sell = str(act).upper() == "SELL"
     lot = max(1, int(lot_size or 100))
-    r = normalize_execution_rules(rules, strict=False)
+    r = normalize_execution_rules(rules, defaults=defaults or _PUBLIC_DEFAULTS, strict=False)
     vt = r["volume_type"]
     if vt == "SHARES":
         return float(r["volume"])

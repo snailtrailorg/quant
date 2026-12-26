@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import ast
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from src.data_platform import specs as S
-from src.scheduler.tasks import build_exec_basis_by_day
+from src.strategy_framework.execution_kernel import build_window_basis_by_day
 from src.strategy_framework import execution_policy as EP
 from src.strategy_framework.backtest import BacktestAdapter, BacktestEngine
 from src.strategy_framework.adapters import Order
@@ -43,6 +43,27 @@ def _cal_conn(closed: set[str] | None = None):
 
     def _execute(sql, params=None):
         c = MagicMock()
+        if "market_hours" in sql:
+            if params and params[0] != "astock_main":
+                c.fetchone.return_value = None
+            else:
+                c.fetchone.return_value = (
+                    "+08:00", "trade_cal", "15:00",
+                    [{"phase": "auction", "start": "09:15", "end": "09:25"},
+                     {"phase": "open", "start": "09:30", "end": "11:30"},
+                     {"phase": "open", "start": "13:00", "end": "15:00"}])
+            return c
+        if "cal_date>=" in sql:
+            d0, d1 = date.fromisoformat(params[0]), date.fromisoformat(params[1])
+            days = []
+            cur = d0
+            while cur < d1 and len(days) < 20000:
+                if cur.weekday() < 5 and cur.isoformat() not in closed:
+                    days.append((cur.isoformat(),))
+                cur += timedelta(days=1)
+            c.fetchall.return_value = days
+            c.fetchone.return_value = (0,)
+            return c
         d = params[0] if params else ""
         if isinstance(d, datetime):
             d = d.date()
@@ -265,7 +286,7 @@ def test_build_exec_basis_by_day_window_vwap_cross_lunch():
         {"ts": "2026-12-30T09:30:00+08:00", "open": 0.0, "high": 0.0, "low": 0.0,
          "close": 0.0, "volume": 0.0, "amount": 0.0},          # 无正价→停牌
     ]
-    out = build_exec_basis_by_day(minute_bars, plan, tzinfo=spec.tzinfo())
+    out = build_window_basis_by_day(minute_bars, plan.sessions, spec.tzinfo())
     d28 = out["2026-12-28"]
     assert d28["basis"] == "vwap"
     assert d28["vwap"] == pytest.approx((1010.0 + 2040.0) / 300.0)
@@ -281,7 +302,7 @@ def test_build_exec_basis_by_day_window_vwap_cross_lunch():
 def test_new_exec_path_has_no_market_name_branch():
     src = (Path(__file__).resolve().parents[1] / "src/strategy_framework/backtest.py").read_text()
     tree = ast.parse(src)
-    targets = {"_bar_ts_aware", "_bar_source_default", "_close_anchor_ts",
+    targets = {"_bar_source_default", "_close_anchor_ts",
                "_bt_dispatch_order", "_execute_due_intents"}
     found = set()
     for node in ast.walk(tree):

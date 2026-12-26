@@ -916,7 +916,7 @@ def test_t06f_paper_next_open_timing_and_anchor_open(monkeypatch):
 # ——— T07 窗口基准精确用例 ———
 
 def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
-    from src.scheduler.tasks import build_exec_basis_by_day
+    from src.strategy_framework.execution_kernel import build_window_basis_by_day
 
     plan = EP.ExecutionPlan(
         policy="next_vwap", knowledge_ts="", execute_after="2026-12-28T01:30:00+00:00",
@@ -930,7 +930,7 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
         {"ts": "2026-12-28T09:31:00+08:00", "open": 10.5, "high": 10.7, "low": 10.4, "close": 10.6, "volume": 200, "amount": 2120},
         {"ts": "2026-12-28T09:30:00+08:00", "open": 10.4, "high": 10.6, "low": 10.3, "close": 10.5, "volume": 300, "amount": 3160},
     ]
-    bm = build_exec_basis_by_day(bars, plan, tzinfo=TZ)
+    bm = build_window_basis_by_day(bars, plan.sessions, TZ)
     assert bm["2026-12-28"]["open"] == pytest.approx(10.4)
     assert bm["2026-12-28"]["vwap"] == pytest.approx((3160 + 2120) / (300 + 200))
     assert bm["2026-12-28"]["vwap"] == pytest.approx(10.56)
@@ -988,7 +988,7 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
         {"ts": "2026-12-28T09:30:00+08:00", "open": 10, "high": 10, "low": 10, "close": 10, "volume": 100, "amount": 1000},
         {"ts": "2026-12-28T09:31:00+08:00", "open": 12, "high": 12, "low": 12, "close": 12, "volume": 100, "amount": 0},
     ]
-    bma = build_exec_basis_by_day(am_bars, plan, tzinfo=TZ)
+    bma = build_window_basis_by_day(am_bars, plan.sessions, TZ)
     assert bma["2026-12-28"]["vwap"] == pytest.approx(11.0)
 
 

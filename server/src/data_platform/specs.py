@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -104,11 +105,13 @@ def _to_day(day) -> date | None:
     except ValueError:
         return None
 
-_SESSION_OF_MARKET = {"astock": "astock_main", "crypto": "crypto_247"}
+_SESSION_OF_MARKET = {m: d["session_id"] for m, d in MARKETS.items() if d.get("session_id")}
 _CACHE: dict[tuple, object] = {}
 # 上次成功的规格（DB 抖动时的 stale 兜底；键 (kind,key)，与版本无关）
 _LAST_GOOD: dict[tuple[str, str], object] = {}
 _STALE: set[tuple[str, str]] = set()
+_STALE_AT: dict[tuple[str, str], float] = {}
+_STALE_RETRY_S = 30.0
 
 
 def _cfg_version() -> int:
@@ -122,27 +125,45 @@ def _cfg_version() -> int:
         return 0
 
 
+_CACHE_LOCK = threading.RLock()
+
+
 def _cached(kind: str, key: str, fn):
-    """版本缓存 + 上次成功兜底（读失败 → stale 快照 + 告警，交 RuleSet 按 mode 分流）。"""
-    ver = _cfg_version()
-    k = (kind, key, ver)
-    if k not in _CACHE:
+    """版本缓存 + 上次成功兜底（读失败 → stale 快照 + 告警，30s 退避重试防永冻）。
+
+    锁包住 check-then-act，防多线程到期惊群与并发失败乱序写 stale（审稿 B-P2-4）。
+    """
+    import time as _time
+    with _CACHE_LOCK:
+        ver = _cfg_version()
+        k = (kind, key, ver)
+        sk = (kind, key)
+        if k in _CACHE:
+            return _CACHE[k]
+        # stale 退避窗内不反复打 DB，直接返回上次成功快照
+        if sk in _STALE and _time.monotonic() - _STALE_AT.get(sk, 0.0) < _STALE_RETRY_S:
+            return _LAST_GOOD[sk]
         # 只保留当前版本（防版本刷新增内存）
         for old in [x for x in _CACHE if x[0] == kind]:
             if old[2] != ver:
                 _CACHE.pop(old, None)
         try:
-            _CACHE[k] = fn()
-            _LAST_GOOD[(kind, key)] = _CACHE[k]
-            _STALE.discard((kind, key))
+            val = fn()
         except Exception as e:
-            last = _LAST_GOOD.get((kind, key))
+            last = _LAST_GOOD.get(sk)
             if last is None:
                 raise
-            _STALE.add((kind, key))
-            _CACHE[k] = last
-            logger.warning("规格读取失败，沿用上次快照（stale）%s/%s: %s", kind, key, e)
-    return _CACHE[k]
+            first_fail = sk not in _STALE_AT
+            if first_fail:
+                _STALE_AT[sk] = _time.monotonic()  # 开机 <30s 也要起退避窗
+            _STALE.add(sk)
+            logger.warning("规格读取失败，沿用上次快照（stale，30s 后重试）%s/%s: %s", kind, key, e)
+            return last
+        _CACHE[k] = val
+        _LAST_GOOD[sk] = val
+        _STALE.discard(sk)
+        _STALE_AT.pop(sk, None)
+        return val
 
 
 def is_stale(kind: str, key: str) -> bool:
@@ -161,10 +182,17 @@ class MarketSpec:
     bar_period_ms: dict[str, int] = field(default_factory=dict)
     deferred_exec_policy: str = "immediate"
     default_vwap_minutes: int = 0
+    calendar_exchange: str = ""
+    trading_days: frozenset | None = None
 
     @classmethod
     def of(cls, market: str, phase: str | None = None) -> "MarketSpec":
         return _cached("market", market, lambda: _load_market(market))
+
+    def with_calendar(self, trading_days) -> "MarketSpec":
+        """返回注入日历日期集合的新纯数据规格。"""
+        from dataclasses import replace
+        return replace(self, trading_days=frozenset(trading_days))
 
     def tzinfo(self):
         return _parse_tz(self.tz)
@@ -179,17 +207,20 @@ class MarketSpec:
             return False
         if self.calendar in ("none", "", "always"):
             return True
+        if self.trading_days is not None and d in self.trading_days:
+            return True
+        # 快照内日期且不在集合 → 非交易日；超出快照视野（新年份 trade_cal 已补齐）→ 单点查库
+        if self.trading_days is not None and d <= max(self.trading_days):
+            return False
         if self.calendar == "trade_cal":
+            exchange = self.calendar_exchange or (MARKETS.get(self.market) or {}).get("calendar_exchange", "")
             try:
-                with get_conn() as conn:
-                    row = conn.execute(
-                        "SELECT is_open FROM trade_cal WHERE exchange='SSE' AND cal_date=%s",
-                        (d,)).fetchone()
-                if row is not None:
-                    return bool(row[0])
-            except Exception as e:  # noqa: BLE001 —— DB 抖动回落 weekday（保守而非误报停市）
-                logger.warning("trade_cal 查询失败（回落 weekday 判定）%s: %s", d, e)
-        return d.weekday() < 5
+                from .calendar_days import load_trading_day
+                return load_trading_day(exchange, d, conn_factory=get_conn)
+            except Exception as e:  # noqa: BLE001 —— DB 故障 fail-closed（禁静默 weekday）
+                logger.warning("trade_cal 查询失败（fail-closed 停市）%s: %s", d, e)
+                return False
+        return False
 
     def is_open_at(self, ts=None) -> bool:
         tz = self.tzinfo()
@@ -434,33 +465,42 @@ class AccountSnapshot:
 
 
 def _load_market(market: str) -> MarketSpec:
-    sk = MARKETS.get(market) or {}
-    session_id = _SESSION_OF_MARKET.get(market, "")
+    sk = MARKETS.get(market)
+    if sk is None or not sk.get("session_id"):
+        raise ValueError(f"未知市场声明（无 session_id）: {market!r}")
+    session_id = sk["session_id"]
     tz = sk.get("timezone") or "+08:00"
-    calendar = "trade_cal" if market == "astock" else "none"
-    anchor = "15:00" if market == "astock" else "00:00"
+    calendar = str(sk.get("calendar") or "none")
+    calendar_exchange = str(sk.get("calendar_exchange") or "")
+    anchor = str(sk.get("anchor") or "00:00")
     sessions: list[dict] = []
-    try:
-        with get_conn() as c:
-            row = c.execute(
-                "SELECT tz, calendar, anchor, sessions FROM market_hours WHERE session_id=%s",
-                (session_id,)).fetchone()
-        if row:
-            tz, calendar, anchor = row[0], row[1], row[2]
-            if hasattr(anchor, "strftime"):
-                anchor = anchor.strftime("%H:%M")
-            else:
-                anchor = str(anchor or "")
-            sessions = row[3] if isinstance(row[3], list) else json.loads(row[3] or "[]")
-    except Exception:
-        pass
+    with get_conn() as c:
+        row = c.execute(
+            "SELECT tz, calendar, anchor, sessions FROM market_hours WHERE session_id=%s",
+            (session_id,)).fetchone()
+    if row:
+        tz, calendar, anchor = row[0], row[1], row[2]
+        if hasattr(anchor, "strftime"):
+            anchor = anchor.strftime("%H:%M")
+        else:
+            anchor = str(anchor or "")
+        sessions = row[3] if isinstance(row[3], list) else json.loads(row[3] or "[]")
     channels = list((sk.get("channels") or {}).keys())
     execution = MARKET_EXECUTION_DEFAULTS.get(market, {})
-    return MarketSpec(market, tz, calendar, anchor, sessions, channels,
+    spec = MarketSpec(market, tz, calendar, anchor, sessions, channels,
                       default_max_age_ms=build_default_max_age_ms(market),
                       bar_period_ms=dict(BAR_PERIOD_MS),
                       deferred_exec_policy=str(execution.get("deferred_policy") or "immediate"),
-                      default_vwap_minutes=int(execution.get("vwap_minutes") or 0))
+                      default_vwap_minutes=int(execution.get("vwap_minutes") or 0),
+                      calendar_exchange=calendar_exchange)
+    if calendar == "trade_cal" and calendar_exchange:
+        from .calendar_days import load_trading_days
+        trading_days = load_trading_days(
+            calendar_exchange, date(2000, 1, 1), date(2035, 12, 31))
+        if not trading_days:
+            raise RuntimeError(f"trade_cal 日历快照为空（exchange={calendar_exchange}，fail-closed）")
+        spec = spec.with_calendar(trading_days)
+    return spec
 
 
 def _parse_t_plus(trade_phase: str | None) -> int:
@@ -580,6 +620,7 @@ def invalidate() -> None:
     """测试/管理端写后清缓存（生产靠 cfg:version 自然失效）。"""
     _CACHE.clear()
     _STALE.clear()
+    _STALE_AT.clear()
 
 
 # ── 规格管理写侧（路由只调这里；新路由禁内联 SQL）────────────────

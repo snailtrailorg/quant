@@ -243,9 +243,14 @@ class Strategy:
         self.id = config.id
         self.symbol = config.symbol
         self.config = config
-        from .execution_rules import legacy_execution_rules, normalize_execution_rules
+        from .execution_rules import (
+            default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
+        )
+        from src.quant_common.markets import DEFAULT_MARKET, market_of_symbol_or_none
+        _mkt = market_of_symbol_or_none(config.symbol) or DEFAULT_MARKET
         if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
-            self._execution_rules = normalize_execution_rules(config.execution_rules, strict=False)
+            self._execution_rules = normalize_execution_rules(
+                config.execution_rules, defaults=default_execution_rules_for_market(_mkt), strict=False)
         else:
             self._execution_rules = legacy_execution_rules(getattr(config, "params", None))
         self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
@@ -392,8 +397,8 @@ class Strategy:
         market = getattr(self, "market", None) or ""
         if not market:
             try:
-                from src.quant_common.markets import market_of_symbol
-                market = market_of_symbol(self.symbol)
+                from src.quant_common.markets import market_of_symbol_or_none
+                market = market_of_symbol_or_none(self.symbol) or ""
             except Exception:
                 market = ""
         return (
@@ -430,18 +435,6 @@ class Strategy:
             price = payload.get("close") or payload.get("last_price") or 0.0
             self.emit_signal(sig, price)
         return sig
-
-    def runtime_metrics(self) -> dict:
-        """批234：combo 运行时指标快照；批237 合并 exec_intent 指标。"""
-        rt = getattr(self, "_runtime", None)
-        out = dict(rt.metrics_snapshot()) if rt is not None else {}
-        _im = getattr(self, "_exec_intent_metrics", None)
-        if callable(_im):
-            try:
-                out["execution_intents"] = _im()
-            except Exception as e:
-                logger.warning("执行意图指标读取失败: %s", e)
-        return out
 
     def warmup_events(self, events) -> None:
         """无发单预热：重置缓存并按事件时序回放直到槽位 READY。"""
@@ -606,15 +599,22 @@ class Strategy:
         self._apply_execution_rules(sig, price, respect_explicit=bool(getattr(sig, "_ctx_explicit", False)))
         self.place_order(sig)
 
+    def _market_of_strategy(self) -> str:
+        """批241 §11.3 B：显式 market 优先，非空 symbol 后缀未知则 fail-closed 拒绝。"""
+        from ..quant_common.markets import DEFAULT_MARKET, market_of_symbol
+        m = getattr(self, "market", None)
+        if m:
+            return m
+        sym = getattr(self, "symbol", "") or ""
+        return market_of_symbol(sym) if sym else DEFAULT_MARKET
+
     def _exec_aware_iso(self, ts) -> str:
         """批237：naive 事件/bar 时间按品种市场时区解释（不按 UTC），aware 转 UTC ISO。"""
         from .execution_gateway import aware_iso
         tz = getattr(self, "_exec_tzinfo", None)
         if tz is None:
             from ..data_platform.specs import MarketSpec
-            from ..quant_common.markets import market_of_symbol
-            _mkt = getattr(self, "market", "") or market_of_symbol(self.symbol)
-            tz = MarketSpec.of(_mkt).tzinfo()
+            tz = MarketSpec.of(self._market_of_strategy()).tzinfo()
             self._exec_tzinfo = tz
         return aware_iso(ts, tz)
 
@@ -625,9 +625,7 @@ class Strategy:
         _tz = getattr(self, "_exec_tzinfo", None)
         if _tz is None:
             from ..data_platform.specs import MarketSpec
-            from ..quant_common.markets import market_of_symbol
-            _tz = MarketSpec.of(getattr(self, "market", "")
-                                or market_of_symbol(self.symbol or "")).tzinfo()
+            _tz = MarketSpec.of(self._market_of_strategy()).tzinfo()
             self._exec_tzinfo = _tz
         _kdt = bar_close_ts(ts, source, _tz)
         _ets = self._exec_aware_iso(ts) or getattr(self, "_exec_event_ts", "")
@@ -683,10 +681,9 @@ class Strategy:
 
     def _is_crypto(self) -> bool:
         """按市场声明判断是否加密市场（批239 修：原 adapter!='xtp' 把 provider='paper'/'emt_emq' 的 A 股误判为 crypto）。"""
-        from src.quant_common.markets import market_of_symbol
         m = getattr(self, "market", None)
         if m not in ("astock", "crypto"):
-            m = market_of_symbol(self.symbol or "")
+            m = self._market_of_strategy()
         return m == "crypto"
 
     def _resolve_volume(self, sig: Signal, price: float) -> float:

@@ -1740,13 +1740,6 @@ def _finalize_backtest_run_status(conn, run_id: int):
     return run_status
 
 
-def build_exec_basis_by_day(minute_bars: list[dict], plan, *, tzinfo) -> dict[str, dict]:
-    """批236/批239 兼容入口（批240 委托层2 纯内核，三端唯一基准聚合算法）。"""
-    from src.strategy_framework.execution_kernel import build_window_basis_by_day
-    return build_window_basis_by_day(
-        minute_bars, list(getattr(plan, "sessions", None) or []), tzinfo)
-
-
 @app.task(name="src.scheduler.tasks.backtest_symbol_task",
           bind=True, soft_time_limit=3600, time_limit=4200)
 def backtest_symbol_task(self, run_id: int, symbol: str):
@@ -1906,19 +1899,24 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         commission_rate=params.get("commission", 0.0005),
         slippage=params.get("slippage", 0))
 
-    # 批236：延迟执行（next_vwap）回测预取 bar_1min 窗口基准（其余策略零额外拉取）
+    # 批236/241：仅 next_vwap 延迟回测预取 bar_1min 窗口基准（其余策略零额外拉取）
     exec_basis_by_day = None
     if bars:
         from src.data_platform.specs import MarketSpec
         from src.quant_common.event_sources import normalize_source
         from src.quant_common.markets import market_of_symbol
         from src.strategy_framework.backtest import _close_anchor_ts
-        from src.strategy_framework.execution_kernel import to_aware_dt
+        from src.strategy_framework.execution_kernel import (
+            build_window_basis_by_day, minute_window_for_plan, to_aware_dt,
+        )
         from src.strategy_framework.execution_policy import resolve_execution_plan
-        from src.strategy_framework.execution_rules import normalize_execution_rules
+        from src.strategy_framework.execution_rules import (
+            default_execution_rules_for_market, normalize_execution_rules,
+        )
         _market = market_of_symbol(symbol)
         _spec = MarketSpec.of(_market)
-        _eff_rules = normalize_execution_rules(cfg.execution_rules, strict=False)
+        _eff_rules = normalize_execution_rules(
+            cfg.execution_rules, defaults=default_execution_rules_for_market(_market), strict=False)
         _daily_driven = _kind == "bar_daily"
         _trigger_on = sc[12] if len(sc) > 12 and sc[12] and sc[12] != "any" else ""
         try:
@@ -1932,29 +1930,31 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         else:
             _first_dt = to_aware_dt(bars[0].get("ts"), _spec.tzinfo())
             _last_dt = to_aware_dt(bars[-1].get("ts"), _spec.tzinfo())
-        if _last_dt is not None:
+        if _last_dt is not None and _first_dt is not None:
             try:
                 _plan_probe = resolve_execution_plan(
                     _market, _probe_source, _last_dt.isoformat(timespec="seconds"),
                     exec_timing=_eff_rules["exec_timing"],
                     exec_vwap_min=_eff_rules["exec_vwap_min"], spec=_spec)
+                _tz = _spec.tzinfo()
                 if _plan_probe.policy == "next_vwap":
+                    _first_day = _first_dt.astimezone(_tz).date()
+                    _last_day = _last_dt.astimezone(_tz).date()
+                    _day0, _day1 = _spec.day_key(_first_dt), _spec.day_key(_last_dt)
+                    _mstart, _mend = minute_window_for_plan(_plan_probe, _tz, _first_day, _last_day)
                     _mreq = DataRequest(
                         kind="bar_1min", symbols=(symbol,), temporality="historical", freq="1min",
-                        range_=(_dt.fromisoformat(start) - timedelta(days=1),
-                                _dt.fromisoformat(end) + timedelta(days=1)))
+                        range_=(_mstart, _mend))
                     _mframe, _ = DataBus().get_bars(_mreq)
-                    _first_day = _spec.day_key(_first_dt)
-                    _last_day = _spec.day_key(_last_dt)
                     _minute_bars = [
                         b for b in (dict(zip(BAR_COLUMNS, r)) for r in _mframe.rows)
-                        if (lambda d: d is not None and _first_day <= d <= _last_day)(
-                            _spec.day_key(to_aware_dt(b.get("ts"), _spec.tzinfo())))
+                        if (lambda d: d is not None and _day0 <= d <= _day1)(
+                            _spec.day_key(to_aware_dt(b.get("ts"), _tz)))
                     ]
-                    exec_basis_by_day = build_exec_basis_by_day(
-                        _minute_bars, _plan_probe, tzinfo=_spec.tzinfo())
+                    exec_basis_by_day = build_window_basis_by_day(
+                        _minute_bars, list(_plan_probe.sessions or []), tzinfo=_tz)
                     _expected_days = {
-                        _spec.day_key(to_aware_dt(b.get("ts"), _spec.tzinfo())) for b in bars}
+                        _spec.day_key(to_aware_dt(b.get("ts"), _tz)) for b in bars}
                     _expected_days.discard(None)
                     _missing = sum(1 for d in _expected_days
                                    if (exec_basis_by_day.get(d) or {}).get("basis") != "vwap")
@@ -2282,7 +2282,7 @@ def _desired_units(conn) -> list[tuple[str, str]]:
     # load_deploy_markets 失败向上传播（不吞），由入口 ensure_deploy_markets 统一 78（192e）。
     try:
         from src.quant_common.deploy_config import load_deploy_markets
-        from src.quant_common.markets import market_of_symbol
+        from src.quant_common.markets import market_of_symbol_or_none
         _deploy_markets = set(load_deploy_markets())
     except Exception as e:
         # 运行期重读失败：降级放行（沿用旧集语义），不炸 reconciler；启动期 78 在 192e。
@@ -2291,8 +2291,13 @@ def _desired_units(conn) -> list[tuple[str, str]]:
     cur = conn.execute("SELECT id, symbol FROM live_task WHERE status='running'")
     desired = []
     for row in cur.fetchall():
-        if _deploy_markets is not None and row[1] and market_of_symbol(row[1]) not in _deploy_markets:
-            continue
+        if _deploy_markets is not None and row[1]:
+            _m = market_of_symbol_or_none(row[1])
+            if _m is None:
+                logger.warning("reconciler 跳过未知市场后缀 running 标的（fail-closed）: %s", row[1])
+                continue
+            if _m not in _deploy_markets:
+                continue
         desired.append((f"quant-live-task@{row[0]}.service", "live_task"))
     cur = conn.execute(
         "SELECT DISTINCT strategy_id FROM live_task WHERE strategy_id IS NOT NULL")

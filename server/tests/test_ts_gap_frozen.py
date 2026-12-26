@@ -2,6 +2,8 @@
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.strategy_runner.hub_worker import _ts_gap_frozen
 
 # 固定 +08:00（盲审 A-P2-4：datetime.now().astimezone() 取当下偏移——DST 机器季节性假红；
@@ -56,7 +58,8 @@ class TestCryptoSessionGate:
         from src.quant_common.markets import market_of_symbol
         assert market_of_symbol("BTCUSDT.XBIN") == "crypto"
         assert market_of_symbol("600000.XSHG") == "astock"
-        assert market_of_symbol("UNKNOWN.XXX") == "astock"   # 缺省
+        with pytest.raises(ValueError, match="未知 symbol 市场后缀"):
+            market_of_symbol("UNKNOWN.XXX")   # 批241：未知后缀 fail-closed
 
 
 class TestRewarmUnfreezeLoop:
