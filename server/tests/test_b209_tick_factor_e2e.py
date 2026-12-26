@@ -64,7 +64,7 @@ def test_series_unavailable_skips_aggregation():
     from src.strategy_framework.strategy import Strategy, StrategyConfig
 
     st = Strategy(StrategyConfig(id="t", name="t", type="combo",
-                                 symbol="S", adapter="xtp"), __import__(
+                                 symbol="600000.XSHG", adapter="xtp"), __import__(
         "unittest.mock", fromlist=["MagicMock"]).MagicMock())
 
     class _NoSupply:

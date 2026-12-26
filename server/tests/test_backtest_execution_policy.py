@@ -218,9 +218,9 @@ def test_t_plus_business_day_freeze_blocks_same_day_sell():
             _py_cfg(_rules(exec_timing="immediate"), drive_freq="bar_1min", code=code),
             bars, market_spec=spec, t_plus_days=1)
     assert [t["action"] for t in res.trades] == ["BUY", "SELL"]  # 当日 SELL 被 T+1 拦；次日放行
-    # 批240：即时执行锚点=bar 收盘时刻（bar_1min 09:31 收盘=09:32）
-    assert res.trades[0]["ts"] == "2026-12-24T09:32:00+08:00"
-    assert res.trades[1]["ts"] == "2026-12-25T09:32:00+08:00"
+    # 批242 U-4：canonical end-slot，bar_close_ts 恒等（09:31 bar 知识时刻=09:31）
+    assert res.trades[0]["ts"] == "2026-12-24T09:31:00+08:00"
+    assert res.trades[1]["ts"] == "2026-12-25T09:31:00+08:00"
     assert "EXEC_INTENT SELL 截断到可卖仓" in " | ".join(lg["msg"] for lg in res.logs)
 
 
@@ -251,8 +251,8 @@ def test_immediate_regression_legacy_bars_and_crypto():
             _py_cfg(_rules(), drive_freq="bar_minute", code=code), legacy_bars, t_plus_days=1)
     assert len(r1.trades) == 1
     assert r1.trades[0]["price"] == pytest.approx(10.0)
-    # 批240：naive 00:00 日锚点按 market tz 补时区，bar_minute 收盘=+1min
-    assert r1.trades[0]["ts"] == "2026-01-01T00:01:00+08:00"
+    # 批242 U-4：canonical end-slot，bar_minute 收盘=ts 本身（naive 00:00 按 market tz 补时区）
+    assert r1.trades[0]["ts"] == "2026-01-01T00:00:00+08:00"
     # crypto 24x7 日线 auto → immediate，不延迟
     c_bars = [{"symbol": "BTCUSDT.XBIN", "freq": "1D", "ts": f"2026-12-2{d}T00:00:00+00:00",
                "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
@@ -274,16 +274,17 @@ def test_build_exec_basis_by_day_window_vwap_cross_lunch():
         sessions=[("2026-12-28T09:30:00+08:00", "2026-12-28T11:30:00+08:00"),
                   ("2026-12-28T13:00:00+08:00", "2026-12-28T13:30:00+08:00")],
         vwap_minutes=150, price_basis="vwap", slices=150)
+    # 批242 U-4：canonical end-slot（起始标注样本整体 +1min）
     minute_bars = [
-        {"ts": "2026-12-28T09:30:00+08:00", "open": 10.0, "high": 10.2, "low": 9.9,
+        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.0, "high": 10.2, "low": 9.9,
          "close": 10.1, "volume": 100.0, "amount": 1010.0},
-        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.1, "high": 10.3, "low": 10.0,
+        {"ts": "2026-12-28T09:32:00+08:00", "open": 10.1, "high": 10.3, "low": 10.0,
          "close": 10.2, "volume": 200.0, "amount": 2040.0},
-        {"ts": "2026-12-28T14:00:00+08:00", "open": 99.0, "high": 99.0, "low": 99.0,
+        {"ts": "2026-12-28T14:01:00+08:00", "open": 99.0, "high": 99.0, "low": 99.0,
          "close": 99.0, "volume": 100.0, "amount": 9900.0},   # 窗外，须排除
-        {"ts": "2026-12-29T09:30:00+08:00", "open": 20.0, "high": 20.0, "low": 20.0,
+        {"ts": "2026-12-29T09:31:00+08:00", "open": 20.0, "high": 20.0, "low": 20.0,
          "close": 20.0, "volume": 0.0, "amount": 0.0},         # 零成交→分钟 open 降级（非停牌）
-        {"ts": "2026-12-30T09:30:00+08:00", "open": 0.0, "high": 0.0, "low": 0.0,
+        {"ts": "2026-12-30T09:31:00+08:00", "open": 0.0, "high": 0.0, "low": 0.0,
          "close": 0.0, "volume": 0.0, "amount": 0.0},          # 无正价→停牌
     ]
     out = build_window_basis_by_day(minute_bars, plan.sessions, spec.tzinfo())

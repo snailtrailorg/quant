@@ -294,7 +294,7 @@ class TestBuiltinStrategyDispatch:
         code = (
             "from src.strategy_framework.strategy import Strategy, StrategyConfig, _STRATEGY_REGISTRY;"
             "assert not _STRATEGY_REGISTRY, 'fresh process registry should be empty';"
-            "cfg=StrategyConfig(id='x',name='x',type='crypto_perp',symbol='BTCUSDT.BINANCE',"
+            "cfg=StrategyConfig(id='x',name='x',type='crypto_perp',symbol='BTCUSDT.XBIN',"
             "adapter='binance_perp',factors=[],aggregator={});"
             "s=Strategy.from_config(cfg,None);"
             "print(type(s).__name__)"

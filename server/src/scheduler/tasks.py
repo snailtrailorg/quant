@@ -2329,12 +2329,22 @@ def _desired_units(conn) -> list[tuple[str, str]]:
     # 批188：账号级 TD 执行进程（enabled ∩ execution 能力域；与 web 下发同源 enabled_exec_accounts）
     from src.data_platform.config_store import exec_interface_codes as _exec_codes
     from src.quant_common.markets import MARKETS, PROVIDER_MARKET
+    from src.registry import DOMAIN_TRADING, UnknownProvider, manifest_markets, registered
+    _plugin_providers = {p for d, p in registered() if d == DOMAIN_TRADING}
     for code in _exec_codes():
         if _deploy_markets is not None and len(_deploy_markets) < len(MARKETS):
             provider = provider_of_td_code(code)
-            # 单市场 fail-closed：未知 provider 也 skip（防序号/命名漂移导致分片机误拉起
-            # 非本市场 unit）——双市场 no-op 时不进此分支，故不影响现状。
-            if PROVIDER_MARKET.get(provider) not in _deploy_markets:
+            # 单市场 fail-closed：已注册插件以 manifest.markets 声明为准，非插件读 PROVIDER_MARKET
+            # （未知 provider 也 skip，防序号/命名漂移导致分片机误拉起非本市场 unit）。
+            if provider in _plugin_providers:
+                try:
+                    _p_mkts = manifest_markets(provider)
+                except (TypeError, UnknownProvider):
+                    _p_mkts = ()
+                _market_ok = bool(set(_p_mkts) & set(_deploy_markets))
+            else:
+                _market_ok = PROVIDER_MARKET.get(provider) in _deploy_markets
+            if not _market_ok:
                 logger.warning("部署分片：td-exec %s(provider=%s) 不在 deploy_markets=%s，跳过",
                                code, provider, sorted(_deploy_markets))
                 continue

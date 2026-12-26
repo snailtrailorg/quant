@@ -26,7 +26,7 @@ from .strategy import Signal, Strategy, StrategyConfig
 from .tick_policy import assert_backtest_allowed, is_tick_triggered_signal
 from src.quant_common.event_sources import normalize_source
 from src.quant_common.markets import (   # 批203/236/241：市场派生与 T+N 兜底声明
-    DEFAULT_MARKET, MARKET_EXECUTION_DEFAULTS, market_of_symbol, market_of_symbol_or_none)
+    MARKET_EXECUTION_DEFAULTS, market_of_symbol, market_of_symbol_or_none)
 from src.data_platform.specs import InstrumentSpec, MarketSpec, lot_size_of
 
 logger = logging.getLogger("backtest")
@@ -230,13 +230,13 @@ class BacktestEngine:
         from .execution_rules import (
             default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
         )
-        _mkt_default = market_of_symbol_or_none(config.symbol) or DEFAULT_MARKET
+        _mkt_default = market_of_symbol(config.symbol)
         if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
             _rules = normalize_execution_rules(
                 config.execution_rules, defaults=default_execution_rules_for_market(_mkt_default),
                 strict=False)
         else:
-            _rules = legacy_execution_rules(getattr(config, "params", None))
+            _rules = legacy_execution_rules(getattr(config, "params", None), market=_mkt_default)
             if shares_per_trade != 100:
                 _rules = {**_rules, "volume_type": "SHARES", "volume": shares_per_trade}
         import copy as _copy

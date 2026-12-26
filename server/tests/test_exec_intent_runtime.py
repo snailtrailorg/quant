@@ -130,7 +130,8 @@ def _ctx(repo, strategy, *, bars=None, paper=True, now=None, extra=None):
 
 def _min_bars(day="2026-12-28", *, vwap=10.2, vol=300.0, px=None):
     px = px if px is not None else vwap
-    return [{"ts": f"{day}T01:30:00+00:00", "open": px, "high": px + 0.1,
+    # 批242 U-4：canonical end-slot 首根 09:31+08 = 01:31Z
+    return [{"ts": f"{day}T01:31:00+00:00", "open": px, "high": px + 0.1,
              "low": px - 0.1, "close": px, "volume": vol, "amount": px * vol}]
 
 
@@ -195,14 +196,14 @@ def test_paper_suspended_and_one_word_limit_lock_expire(monkeypatch):
     # 停牌：分钟 bar 全零价
     iid2 = _intent(repo, exec_after="2026-12-29T01:30:00+00:00",
                    execute_by="2026-12-29T01:35:00+00:00")
-    zero = [{"ts": "2026-12-29T01:30:00+00:00", "open": 0, "high": 0,
+    zero = [{"ts": "2026-12-29T01:31:00+00:00", "open": 0, "high": 0,
              "low": 0, "close": 0, "volume": 0, "amount": 0}]
     PL.run_once(_ctx(repo, st, bars=zero), now=_aware("2026-12-29T01:35:00+00:00"))
     assert repo.rows[iid2]["status"] == "expired" and repo.rows[iid2]["expire_reason"] == "suspended"
     # 一字涨停 BUY 拒单（前一日 close=10.5，当日一字 11.0）
     iid3 = _intent(repo, exec_after="2026-12-30T01:30:00+00:00",
                    execute_by="2026-12-30T01:35:00+00:00")
-    one_word = [{"ts": "2026-12-30T01:30:00+00:00", "open": 11.0, "high": 11.0,
+    one_word = [{"ts": "2026-12-30T01:31:00+00:00", "open": 11.0, "high": 11.0,
                  "low": 11.0, "close": 11.0, "volume": 100.0, "amount": 1100.0}]
     PL.run_once(_ctx(repo, st, bars=one_word), now=_aware("2026-12-30T01:35:00+00:00"))
     assert repo.rows[iid3]["status"] == "expired" and repo.rows[iid3]["expire_reason"] == "limit_lock"
@@ -266,26 +267,27 @@ def test_live_slices_and_trade_log_reconciliation(monkeypatch):
     st = _strategy(paper=False)
     st.place_order.side_effect = _wire_live_ack(repo, start=99)
     iid = _intent(repo, volume_explicit=500, vwap_minutes=3,
-                  execute_by="2026-12-28T01:33:00+00:00")
+                  exec_after="2026-12-28T01:31:00+00:00",
+                  execute_by="2026-12-28T01:34:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
-    # 第 1 分钟投第 1 片
-    PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
+    # 批242 U-4：canonical end-slot 首根 01:31Z，第 1 片在 01:31:10 投
+    PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
     assert st.place_order.call_count == 1
     assert st.place_order.call_args.args[0].exec_meta["slice_index"] == 0
     assert st.place_order.call_args.args[0].exec_meta["basis"] == "elapsed"
     assert _sub_sids(repo, iid) == [100]
     # 重启恢复：同一时刻不重复投已发切片
-    PL.run_once(ctx, now=_aware("2026-12-28T01:30:20+00:00"))
+    PL.run_once(ctx, now=_aware("2026-12-28T01:31:20+00:00"))
     assert st.place_order.call_count == 1
     # 后续分钟继续投片
-    PL.run_once(ctx, now=_aware("2026-12-28T01:32:10+00:00"))
+    PL.run_once(ctx, now=_aware("2026-12-28T01:33:10+00:00"))
     assert _sub_sids(repo, iid) == [100, 101, 102]
     # 全部 3 片终态且有 trade_log 成交（部分成交 planned=500 > filled=300 → partial_count 生效）
     for o in repo.orders:
         o["status"] = "all_traded"
     for oid, pr in zip([o["id"] for o in repo.orders], (10.0, 10.25, 10.5)):
         repo.trades.append({"order_id": oid, "volume": 100.0, "price": pr})
-    _run_settled(ctx, _aware("2026-12-28T01:34:00+00:00"))
+    _run_settled(ctx, _aware("2026-12-28T01:35:00+00:00"))
     assert repo.rows[iid]["status"] == "done"
     assert repo.rows[iid]["filled_volume"] == 300.0
     assert repo.rows[iid]["planned_volume"] == 500.0
@@ -511,21 +513,22 @@ def test_live_redis_cursor_outage_never_fails_intent(monkeypatch):
     monkeypatch.setattr(EI, "get_signal_ids", lambda *a: (_ for _ in ()).throw(AssertionError("no redis")))
     monkeypatch.setattr(EI, "record_signal_id", lambda *a: (_ for _ in ()).throw(AssertionError("no redis")))
     iid = _intent(repo, volume_explicit=200, vwap_minutes=2,
-                  execute_by="2026-12-28T01:32:00+00:00")
+                  exec_after="2026-12-28T01:31:00+00:00",
+                  execute_by="2026-12-28T01:33:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
-    PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
-    assert st.place_order.call_count == 1
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
+    assert st.place_order.call_count == 1
+    PL.run_once(ctx, now=_aware("2026-12-28T01:32:10+00:00"))
     assert st.place_order.call_count == 2
     # 推进过窗口末：在途委托仍在 order_log（submitted）→ 不终态、绝不 failed
-    PL.run_once(ctx, now=_aware("2026-12-28T01:33:00+00:00"))
+    PL.run_once(ctx, now=_aware("2026-12-28T01:34:00+00:00"))
     assert repo.rows[iid]["status"] == "executing"
     assert repo.rows[iid]["status"] != "failed"
     # 委托终态且成交到齐 → 正常 done
     for o in repo.orders:
         o["status"] = "all_traded"
     repo.trades.append({"order_id": repo.orders[0]["id"], "volume": 200.0, "price": 10.2})
-    _run_settled(ctx, _aware("2026-12-28T01:33:10+00:00"))
+    _run_settled(ctx, _aware("2026-12-28T01:34:10+00:00"))
     assert repo.rows[iid]["status"] == "done"
     idxs = [c.args[0].slice_index for c in st.place_order.call_args_list]
     assert idxs == [0, 1]   # 两片各投一次、无重投（第 1 片成交 200 且 planned=200 → done）
@@ -557,7 +560,7 @@ def test_live_next_open_fires_at_continuous_open(monkeypatch):
     iid = _intent(repo, policy="next_open", volume_explicit=500,
                   exec_after="2026-12-28T01:30:00+00:00",
                   execute_by="2026-12-28T01:31:00+00:00", vwap_minutes=0)
-    first_bar = [{"ts": "2026-12-28T01:30:00+00:00", "open": 10.4,
+    first_bar = [{"ts": "2026-12-28T01:31:00+00:00", "open": 10.4,
                   "high": 10.5, "low": 10.3, "close": 10.4,
                   "volume": 100.0, "amount": 1040.0}]
     ctx = _ctx(repo, st, bars=first_bar, paper=False)
@@ -588,7 +591,7 @@ def test_live_next_open_grace_waits_for_first_minute_bar(monkeypatch):
     assert st.place_order.call_count == 0
     assert repo.rows[iid]["status"] == "pending"
     ctx["exec_bars_provider"]("bar_1min", "", None, None).append(
-        {"ts": "2026-12-28T01:30:00+00:00", "open": 10.4,
+        {"ts": "2026-12-28T01:31:00+00:00", "open": 10.4,
          "high": 10.5, "low": 10.3, "close": 10.4,
          "volume": 100.0, "amount": 1040.0})
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
@@ -626,16 +629,17 @@ def test_live_reconciliation_defers_while_orders_open(monkeypatch):
     st = _strategy(paper=False)
     st.place_order.side_effect = _wire_live_ack(repo, start=902)
     iid = _intent(repo, volume_explicit=500, vwap_minutes=1,
-                  execute_by="2026-12-28T01:31:00+00:00")
+                  exec_after="2026-12-28T01:31:00+00:00",
+                  execute_by="2026-12-28T01:32:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
     # 在场单（submitted）在 order_log → 持续保持 executing 并触发定向撤单（不依赖 Redis has_open_orders）
-    PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
+    PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:20+00:00"))
     assert repo.rows[iid]["status"] == "executing"   # 未决委托在场，不误报 expired
     for o in repo.orders:
         o["status"] = "all_traded"
     repo.trades.append({"order_id": repo.orders[0]["id"], "volume": 500.0, "price": 10.2})
-    _run_settled(ctx, _aware("2026-12-28T01:31:40+00:00"))
+    _run_settled(ctx, _aware("2026-12-28T01:32:40+00:00"))
     assert repo.rows[iid]["status"] == "done"
 
 

@@ -166,10 +166,11 @@ def test_t03_relocation_and_minute_window_for_plan():
         plan, TZ8, date(2026, 12, 28), date(2026, 12, 30))
     assert (start.hour, start.minute) == (9, 30) and start.date() == date(2026, 12, 28)
     assert (end.hour, end.minute) == (9, 36) and end.date() == date(2026, 12, 30)
+    # 批242 U-4：canonical end-slot（原 09:30/09:31 起始标注整体 +1min 到 09:31/09:32）
     bars = [
-        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.5, "high": 10.7, "low": 10.4,
+        {"ts": "2026-12-28T09:32:00+08:00", "open": 10.5, "high": 10.7, "low": 10.4,
          "close": 10.6, "volume": 200, "amount": 2120},
-        {"ts": "2026-12-28T09:30:00+08:00", "open": 10.4, "high": 10.6, "low": 10.3,
+        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.4, "high": 10.6, "low": 10.3,
          "close": 10.5, "volume": 300, "amount": 3160},
     ]
     assert EK.build_window_basis_by_day(bars, plan.sessions, TZ8)["2026-12-28"]["vwap"] == pytest.approx(10.56)

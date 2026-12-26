@@ -1262,11 +1262,7 @@ def run(ctx: dict) -> None:
     # 批237：exec_intent 执行计划器（到期窗口成交/切片/过期/重启恢复）
     def _exec_plan():
         from src.strategy_runner.exec_planner import run_once as _run_intents
-        ctx["exec_planner_active"] = True
-        try:
-            _run_intents(ctx)
-        finally:
-            ctx["exec_planner_active"] = False
+        _run_intents(ctx)
 
     loop.every("exec-planner", 1.0, _exec_plan)
 

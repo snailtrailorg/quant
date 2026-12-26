@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from src.quant_common.markets import BAR_TS_CONVENTION, MARKETS
 from .execution_policy import INTRADAY_BAR_PERIOD_MIN, ExecutionPlan
 from .execution_rules import resolve_volume_from_rules
 
@@ -95,13 +96,15 @@ def to_aware_dt(ts, tzinfo) -> datetime | None:
 
 
 def bar_close_ts(ts, source: str, tzinfo) -> datetime | None:
-    """分钟/多周期 bar 起始 ts → bar 收盘知识时刻；非盘中 bar 源原样返回。"""
+    """分钟 bar 收盘知识时刻：由 BAR_TS_CONVENTION 声明推导，end-slot 恒等，其余周期不变。"""
     dt = to_aware_dt(ts, tzinfo)
     if dt is None:
         return None
     s = str(source or "").strip()
     if s == "bar_minute":
         s = "bar_1min"
+    if BAR_TS_CONVENTION.get(s) == "end":
+        return dt
     mins = INTRADAY_BAR_PERIOD_MIN.get(s)
     return dt + timedelta(minutes=mins) if mins else dt
 
@@ -111,8 +114,9 @@ def build_window_basis_by_day(
 ) -> dict[str, dict]:
     """bar_1min → 窗口内执行基准（VWAP/open/high/low/suspended）。
 
-    严格先按 sessions 窗口过滤（1 分钟起始时标区间 [s, e) 等价于收盘区间 (s, e]）
-    再按 ts 升序统计，逐 bar 补算缺失 amount（amount<=0 用 close*vol）。
+    批242 U-4：canonical end-slot（分钟末标注），sessions 窗口过滤为 (s, e]，
+    与 A03/MARKETS.sessions_skeleton 同推导；先过滤再按 ts 升序统计，
+    逐 bar 补算缺失 amount（amount<=0 用 close*vol）。
     """
     windows: list[tuple[int, int]] = []
     for s, e in (sessions or []):
@@ -128,7 +132,7 @@ def build_window_basis_by_day(
     grouped: dict[str, list[dict]] = {}
     for dt, b in prepared:
         hm = dt.hour * 60 + dt.minute
-        if windows and not any(o <= hm < c for o, c in windows):
+        if windows and not any(o < hm <= c for o, c in windows):
             continue
         day = dt.astimezone(tzinfo).strftime("%Y-%m-%d")
         grouped.setdefault(day, []).append(b)
@@ -163,8 +167,8 @@ def minute_window_for_plan(plan, tzinfo, first_day=None, last_day=None):
     """把 plan.sessions 日内会话模板展开为多日绝对拉取区间（批241 §11.3 C）。
 
     `plan.sessions` 存 ISO 会话起止串（亦兼容 HH:MM），仍是 `build_window_basis_by_day`
-    的窗口过滤模板（跨午休不混）；本函数只声明 DataBus/DB 一次批量预取的 [start, end)，
-    按 bar 起始时标 [s, e) 语义取 [最左会话起, 最右会话止+1min]。
+    的窗口过滤模板（跨午休不混，end-slot 谓词 (s, e]）；本函数只声明 DataBus/DB 一次
+    批量预取的 [start, end)，按 canonical end-slot 覆盖 [最左会话起, 最右会话止+1min)。
     """
     if first_day is None or last_day is None:
         return None, None
@@ -234,7 +238,7 @@ def compute_window_basis(
     daily_bars: list[dict] | None, execute_by: str,
     sessions: list[tuple[str, str]], vwap_minutes: int,
     tzinfo, now: datetime | None = None, day_key_fn=None,
-    open_sessions: list[dict] | None = None,
+    open_sessions: list[dict] | None = None, market: str = "",
 ) -> dict:
     """planner/paper 侧纯包装：窗口 open anchor + 聚合统计 → basis_from_aggregates。"""
     now_dt = now or datetime.now(timezone.utc)
@@ -254,20 +258,27 @@ def compute_window_basis(
         [x for x in (minute_bars or []) if _day_key(x.get("ts")) == day],
         key=lambda x: (to_aware_dt(x.get("ts"), tzinfo) or now_dt))
     cutoff = min(b_dt, now_dt) if b_dt is not None else now_dt
+    # 批242 U-4：canonical end-slot 开盘首根锚，由 MARKETS.sessions_skeleton 声明推导；
+    # 无声明市场时由 open_sessions/sessions 起点 +1min 派生（不写死 09:31）。
     open_hm = None
-    for s in (open_sessions or []):
-        if s.get("phase") == "open":
-            try:
-                parts = str(s.get("start", "")).split(":")
-                m = int(parts[0]) * 60 + int(parts[1])
-                open_hm = m if open_hm is None else min(open_hm, m)
-            except (ValueError, IndexError):
-                continue
+    skel = (MARKETS.get(market) or {}).get("sessions_skeleton")
+    if isinstance(skel, list) and skel:
+        sh, sm = str(skel[0][0]).split(":")[:2]
+        open_hm = int(sh) * 60 + int(sm)
+    if open_hm is None:
+        for s in (open_sessions or []):
+            if s.get("phase") == "open":
+                try:
+                    parts = str(s.get("start", "")).split(":")
+                    m = int(parts[0]) * 60 + int(parts[1]) + 1
+                    open_hm = m if open_hm is None else min(open_hm, m)
+                except (ValueError, IndexError):
+                    continue
     if open_hm is None and sessions:
         s_dt = to_aware_dt(sessions[0][0], tzinfo)
         if s_dt is not None:
             s_local = s_dt.astimezone(tzinfo)
-            open_hm = s_local.hour * 60 + s_local.minute
+            open_hm = s_local.hour * 60 + s_local.minute + 1
     if open_hm is None:
         open_hm = 0
     anchor_px = None

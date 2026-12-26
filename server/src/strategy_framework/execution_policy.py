@@ -18,7 +18,8 @@ INVALID_ERROR: str = "EXEC_POLICY_INVALID"
 UNSUPPORTED_ERROR: str = "EXEC_POLICY_UNSUPPORTED"
 
 # 盘中 bar 源频道表（含多周期聚合源 bar_30min 与历史别名 bar_minute）；
-# bar 起始时标 + 对应分钟数 = bar 收盘知识时刻（见 execution_kernel.bar_close_ts）。
+# canonical end-slot（批242 U-4）：bar ts 即分钟末收盘知识时刻（见 execution_kernel.bar_close_ts）；
+# INTRADAY_BAR_PERIOD_MIN 保留作周期换算声明，不再给 bar_close_ts 做 +1min 平移。
 INTRADAY_BAR_PERIOD_MIN: dict[str, int] = {
     "bar_1min": 1, "bar_5min": 5, "bar_15min": 15,
     "bar_30min": 30, "bar_1h": 60, "bar_4h": 240,

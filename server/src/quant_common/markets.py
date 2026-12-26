@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 # MarketSpec（批 66c，D26 §3.2 纯数据声明——骨架层；market_hours/market_session 表=运营真源不变）：
 #   trading_day_anchor：交易日翻转锚（natural=自然日〔A 股 C4 跨日清累计〕/utc0/night_open——期货夜盘预留）
 #   sessions_skeleton：时段骨架（列表=日盘分段 [(open,close)...]；"24x7"=全天候）——session.py 无配置
@@ -49,6 +51,44 @@ MARKET_EXECUTION_DEFAULTS: dict[str, dict] = {
                "volume_type": "PERCENT", "order_validity": "GTC"},
 }
 DEFAULT_MARKET = "astock"
+
+# 分钟 bar 时间戳单源方言（批242 U-4，与 A03:182-183 / sessions_skeleton / databus._is_slot 一致）：
+# end-slot = 分钟末标注，A 股 09:31..15:00（240 根/日）；09:30 为历史 PG 开盘竞价统计条，
+# 读边界由 quant_common.bar_ts.normalize_minute_bars 并入 09:31。
+BAR_TS_CONVENTION: dict[str, str] = {"bar_1min": "end"}
+
+
+def _market_tz(market: str):
+    """从 MARKETS[market]["timezone"] 声明推导时区（层0 无业务依赖，不写死市场名/偏移）。"""
+    raw = str((MARKETS.get(market) or {}).get("timezone") or "UTC")
+    if raw.upper() == "UTC":
+        return timezone.utc
+    sign = -1 if raw.startswith("-") else 1
+    parts = raw.lstrip("+-").split(":")
+    return timezone(sign * timedelta(hours=int(parts[0]), minutes=int(parts[1]) if len(parts) > 1 else 0))
+
+
+def bar_slot_valid(market: str, dt: datetime) -> bool:
+    """dt（aware datetime）是否落在该市场声明的分钟末交易槽内（end-slot）。"""
+    if dt is None:
+        return False
+    skel = (MARKETS.get(market) or {}).get("sessions_skeleton")
+    if skel == "24x7":
+        return True
+    if not skel:
+        return False
+    local = dt.astimezone(_market_tz(market))
+    hm = local.hour * 60 + local.minute
+    return any(o <= hm <= c for o, c in _skeleton_hm(skel))
+
+
+def _skeleton_hm(skel) -> list[tuple[int, int]]:
+    out = []
+    for s, e in skel:
+        sh, sm = str(s).split(":")[:2]
+        eh, em = str(e).split(":")[:2]
+        out.append((int(sh) * 60 + int(sm), int(eh) * 60 + int(em)))
+    return out
 
 
 def market_of_symbol_or_none(symbol: str) -> str | None:

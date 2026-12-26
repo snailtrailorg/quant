@@ -313,7 +313,8 @@ def test_t05_kernel_pure_invariants_and_layering():
                             "2026-12-28T09:35:00+08:00",
                             [("2026-12-28T09:30:00+08:00", "2026-12-28T09:35:00+08:00")],
                             5, "vwap", 5)
-    bars = [{"ts": "2026-12-28T09:30:00+08:00", "open": 10.4, "high": 10.8,
+    # 批242 U-4：canonical end-slot，首根 09:31（=(09:30,09:35] 窗口内首根）
+    bars = [{"ts": "2026-12-28T09:31:00+08:00", "open": 10.4, "high": 10.8,
              "low": 10.2, "close": 10.6, "volume": 100, "amount": 1060.0}]
     from_bt = build_window_basis_by_day(bars, plan.sessions, TZ8)["2026-12-28"]
     from_planner = EK.build_window_basis_by_day(bars, plan.sessions, TZ8)["2026-12-28"]
@@ -323,20 +324,20 @@ def test_t05_kernel_pure_invariants_and_layering():
     none_info = EK.basis_from_aggregates(policy="next_open", agg=None, anchor_open=None,
                                          daily_open=None, prev_close=None)
     assert none_info["exec_price"] is None and none_info["suspended"] is False
-    # 双盲审B P2-1：开盘锚只认 09:30 首根已收盘 bar，09:31 第二分钟不得污染
+    # 双盲审B P2-1：开盘锚只认 09:31 首根 end-slot bar，09:32 第二分钟不得污染
     sessions = [{"phase": "open", "start": "09:30", "end": "11:30"}]
-    second_min = [{"ts": "2026-12-28T09:31:00+08:00", "open": 99.0, "high": 99.5,
+    second_min = [{"ts": "2026-12-28T09:32:00+08:00", "open": 99.0, "high": 99.5,
                    "low": 98.5, "close": 99.0, "volume": 100, "amount": 9900.0}]
     daily = [{"ts": "2026-12-28T15:00:00+08:00", "open": 10.3, "close": 10.4}]
     got = EK.compute_window_basis(
         policy="next_open", minute_bars=second_min, day="2026-12-28",
         daily_bars=daily, execute_by="2026-12-28T09:31:00+08:00",
         sessions=[("2026-12-28T09:30:00+08:00", "2026-12-28T09:31:00+08:00")],
-        vwap_minutes=0, tzinfo=TZ8, now=datetime(2026, 12, 28, 9, 31, tzinfo=TZ8),
-        open_sessions=sessions)
+        vwap_minutes=0, tzinfo=TZ8, now=datetime(2026, 12, 28, 9, 32, tzinfo=TZ8),
+        open_sessions=sessions, market="astock")
     assert got["exec_price"] == pytest.approx(10.3)
-    # ④ 时间边界
-    assert EK.bar_close_ts("2026-12-28T09:30:00+08:00", "bar_1min", TZ8) == (
+    # ④ 时间边界：canonical end-slot，bar_close_ts 恒等
+    assert EK.bar_close_ts("2026-12-28T09:31:00+08:00", "bar_1min", TZ8) == (
         datetime(2026, 12, 28, 9, 31, tzinfo=TZ8))
     assert EK.to_aware_dt(datetime(2026, 12, 28, 9, 30), TZ8) == datetime(2026, 12, 28, 9, 30, tzinfo=TZ8)
     # ⑤ Intent 状态机终态不可变
@@ -419,7 +420,7 @@ def test_t06_intraday_bar_source_knowledge_ts_is_bar_close():
         res = BacktestEngine(initial_capital=100_000).run(
             cfg, bars, market_spec=_spec("trade_cal"), t_plus_days=1)
     assert len(res.trades) == 1
-    assert res.trades[0]["ts"] == "2026-12-24T09:32:00+08:00"
+    assert res.trades[0]["ts"] == "2026-12-24T09:31:00+08:00"  # canonical end-slot：bar_close_ts 恒等
     assert res.trades[0]["price"] == pytest.approx(10.0)
 
 

@@ -16,6 +16,8 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from src.quant_common.markets import MARKETS
+
 # 域 = 接口类型（2026-11-22 用户裁定：彻底拆开）。一个 provider 在不同域是两个独立实体
 # （XTP = 行情实体 + 交易实体，各注册一次；它没有数据实体）。
 DOMAIN_DATA = "data_source"
@@ -105,6 +107,13 @@ def register(domain: str, provider: str, plugin: Any, *, legacy_only: bool = Fal
     declared_domain = _manifest_field(plugin, "domain")
     if declared_domain is not None and declared_domain != domain:
         raise ValueError(f"manifest.domain={declared_domain!r} 与注册 domain={domain!r} 不一致")
+    declared_markets = _manifest_field(plugin, "markets")
+    if declared_markets is not None:
+        if not declared_markets:
+            raise ValueError(f"({domain}, {provider}) manifest.markets 声明为空")
+        unknown_markets = set(declared_markets) - set(MARKETS)
+        if unknown_markets:
+            raise ValueError(f"({domain}, {provider}) 声明了未定义市场：{sorted(unknown_markets)}")
 
     key = (domain, provider)
     if key in _REGISTRY and _REGISTRY[key] is not plugin:
@@ -174,6 +183,25 @@ def active_exec_providers() -> set:
         if (_manifest_field(plugin, "exec_activation") or "ready") == "ready":
             out.add(_provider)
     return out
+
+
+def manifest_markets(provider: str) -> tuple[str, ...]:
+    """插件 manifest 声明的市场（层1 读侧单源；未声明者 fail-closed 抛 TypeError）。"""
+    for _domain, p in registered():
+        if p == provider:
+            markets = _manifest_field(_REGISTRY[(_domain, p)], "markets")
+            if markets is None:
+                raise TypeError(f"provider={provider!r} 的 manifest 未声明 markets")
+            return tuple(markets)
+    raise UnknownProvider(f"未注册 provider：{provider!r}")
+
+
+def providers_for_market(domain: str, market: str) -> list[str]:
+    """按 manifest.markets 声明筛选某域下支持该市场的 provider。"""
+    if market not in MARKETS:
+        raise ValueError(f"未知市场 {market!r}；合法值：{sorted(MARKETS)}")
+    return sorted(p for d, p in registered()
+                  if d == domain and market in (_manifest_field(_REGISTRY[(d, p)], "markets") or ()))
 
 
 def registered() -> list[tuple[str, str]]:

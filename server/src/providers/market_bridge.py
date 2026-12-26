@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from src.quant_common.markets import PROVIDER_MARKET
 from src.registry import DOMAIN_MARKET, UnsupportedCapability, register
 
 
@@ -22,6 +23,7 @@ class Manifest:
     id: str
     domain: str = DOMAIN_MARKET
     port_caps: frozenset[str] = frozenset({"market_data"})
+    markets: tuple[str, ...] = ()
     event_sources: tuple[str, ...] = ()
 
 
@@ -68,7 +70,11 @@ class LegacyMarketPlugin:
 
     def __init__(self, provider: str) -> None:
         self.provider = provider
-        self.manifest = Manifest(id=provider, event_sources=_manifest_event_sources(provider))
+        market = PROVIDER_MARKET.get(provider)
+        if market is None:
+            raise ValueError(f"行情桥 provider={provider!r} 无 PROVIDER_MARKET 声明（fail-closed）")
+        self.manifest = Manifest(id=provider, markets=(market,),
+                                 event_sources=_manifest_event_sources(provider))
 
     def build(self, counters: Any, role: str, slot: Any = None) -> Any:
         if role != "md":
@@ -88,5 +94,9 @@ def register_market_bridge() -> None:
         except UnknownProvider:
             try:
                 register(DOMAIN_MARKET, provider, LegacyMarketPlugin(provider))
-            except ValueError:      # 并发补齐：另一线程已注册同一键（同形实体，幂等）
-                pass
+            except ValueError as e:
+                # 仅容忍并发补齐导致的重复注册；manifest 校验错必须外抛，禁静默吞
+                try:
+                    get(DOMAIN_MARKET, provider)
+                except Exception:
+                    raise e from None

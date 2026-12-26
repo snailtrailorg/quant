@@ -897,7 +897,8 @@ def test_t06f_paper_next_open_timing_and_anchor_open(monkeypatch):
         return repo, iid, st, out_stats
 
     # 09:30:59（b 前）未就绪，既不成交也不提前过期
-    b1 = [{"ts": "2026-12-28T01:30:00+00:00", "open": 10.5, "high": 10.6, "low": 10.4,
+    # 批242 U-4：canonical end-slot 首根 09:31+08 = 01:31Z
+    b1 = [{"ts": "2026-12-28T01:31:00+00:00", "open": 10.5, "high": 10.6, "low": 10.4,
            "close": 10.5, "volume": 200, "amount": 2100}]
     r1, i1, s1, st1 = _one(b1, "2026-12-28T01:30:59+00:00")
     assert r1.rows[i1]["status"] == "pending" and st1["expired"] == 0 and s1.place_order.call_count == 0
@@ -924,11 +925,11 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
         sessions=[("2026-12-28T09:30:00+08:00", "2026-12-28T09:35:00+08:00")],
         vwap_minutes=5, price_basis="vwap", slices=5)
 
-    # Case 1：窗口外 09:20 不污染窗口 open / vwap（乱序输入也排对）
+    # Case 1：窗口外 09:20 不污染窗口 open / vwap（乱序输入也排对；canonical end-slot 09:31/09:32）
     bars = [
         {"ts": "2026-12-28T09:20:00+08:00", "open": 10.0, "high": 10.1, "low": 9.9, "close": 10.1, "volume": 500, "amount": 5050},
-        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.5, "high": 10.7, "low": 10.4, "close": 10.6, "volume": 200, "amount": 2120},
-        {"ts": "2026-12-28T09:30:00+08:00", "open": 10.4, "high": 10.6, "low": 10.3, "close": 10.5, "volume": 300, "amount": 3160},
+        {"ts": "2026-12-28T09:32:00+08:00", "open": 10.5, "high": 10.7, "low": 10.4, "close": 10.6, "volume": 200, "amount": 2120},
+        {"ts": "2026-12-28T09:31:00+08:00", "open": 10.4, "high": 10.6, "low": 10.3, "close": 10.5, "volume": 300, "amount": 3160},
     ]
     bm = build_window_basis_by_day(bars, plan.sessions, TZ)
     assert bm["2026-12-28"]["open"] == pytest.approx(10.4)
@@ -936,8 +937,8 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
     assert bm["2026-12-28"]["vwap"] == pytest.approx(10.56)
     assert bm["2026-12-28"]["suspended"] is False
 
-    # Case 2：窗口 09:35–09:40 整窗零 bar，当日只有 09:40 晚到 bar，无 daily → no_price
-    late_only = [{"ts": "2026-12-28T09:40:00+08:00", "open": 11.8, "high": 12, "low": 11.5, "close": 11.9, "volume": 100, "amount": 1190}]
+    # Case 2：窗口 09:35–09:40 整窗零 bar，当日只有 09:41 晚到 bar（end-slot 窗外），无 daily → no_price
+    late_only = [{"ts": "2026-12-28T09:41:00+08:00", "open": 11.8, "high": 12, "low": 11.5, "close": 11.9, "volume": 100, "amount": 1190}]
     ctx2 = {"exec_bars_provider": lambda kind, sym, a, b: (late_only if kind == "bar_1min" else [])}
     info2 = PL.window_basis({"symbol": "600000.XSHG", "execute_after": "2026-12-28T01:30:00+00:00",
                              "execute_by": "2026-12-28T01:35:00+00:00", "exec_policy": "next_vwap"},
@@ -953,7 +954,7 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
 
     # Case 3：窗口 09:35–09:40 整窗零 bar（09:30 锚点 bar 在窗口外），无 bar_daily → 回退锚点 open=10.5
     ctx3 = {"exec_bars_provider": lambda kind, sym, a, b: (
-        [{"ts": "2026-12-28T09:30:00+08:00", "open": 10.5, "high": 10.6, "low": 10.4, "close": 10.5, "volume": 100, "amount": 1050}]
+        [{"ts": "2026-12-28T09:31:00+08:00", "open": 10.5, "high": 10.6, "low": 10.4, "close": 10.5, "volume": 100, "amount": 1050}]
         if kind == "bar_1min" else [])}
     p_win2 = EP.ExecutionPlan(**{**plan.__dict__,
                                  "sessions": [("2026-12-28T09:35:00+08:00", "2026-12-28T09:40:00+08:00")]})
@@ -965,7 +966,7 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
     repo_c3 = _repo(monkeypatch)
     st_c3 = _strategy(paper=True)
     # 给窗口 09:30–09:35 仅一根零量 open=10.5 bar：basis 存在但 vwap None → open 分支价=10.5 exec_fallback=open
-    zero_vol_open = [{"ts": "2026-12-28T09:30:00+08:00", "open": 10.5, "high": 10.5, "low": 10.5,
+    zero_vol_open = [{"ts": "2026-12-28T09:31:00+08:00", "open": 10.5, "high": 10.5, "low": 10.5,
                       "close": 10.5, "volume": 0, "amount": 0}]
     st_c3.place_order.side_effect = _wire_paper_ok(repo_c3)
     ctx_p3 = _ctx(repo_c3, st_c3, bars=zero_vol_open, daily=[], paper=True)
@@ -985,8 +986,8 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
 
     # amount 部分缺失逐 bar 补算：A(10*100=1000) + B(close 12*vol 100 = 1200) → 11.0
     am_bars = [
-        {"ts": "2026-12-28T09:30:00+08:00", "open": 10, "high": 10, "low": 10, "close": 10, "volume": 100, "amount": 1000},
-        {"ts": "2026-12-28T09:31:00+08:00", "open": 12, "high": 12, "low": 12, "close": 12, "volume": 100, "amount": 0},
+        {"ts": "2026-12-28T09:31:00+08:00", "open": 10, "high": 10, "low": 10, "close": 10, "volume": 100, "amount": 1000},
+        {"ts": "2026-12-28T09:32:00+08:00", "open": 12, "high": 12, "low": 12, "close": 12, "volume": 100, "amount": 0},
     ]
     bma = build_window_basis_by_day(am_bars, plan.sessions, TZ)
     assert bma["2026-12-28"]["vwap"] == pytest.approx(11.0)

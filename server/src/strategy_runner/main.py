@@ -624,27 +624,7 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
     _orig_send = adapter.send_order
     ctx: dict = {}   # hub_worker.run 的上下文（buy_ok 在 run 内注入）
 
-    def _gated_send(order):
-        if not trading.frozen_allows(order.action, frozen):
-            logger.warning("sticky 冻结拒绝 BUY 委托: %s %s", order.symbol, order.action)
-            _alert(f"任务 {tid or sid} 冻结期拦截 BUY: {order.symbol}",
-                   "不可信 bar / 流序号 gap（数据污染事实）；重启任务解冻。SELL 放行。",
-                   code="frozen.intercept")
-            return None
-        _buy_ok = ctx.get("buy_ok")
-        if ctx.get("exec_planner_active"):
-            # 批237：延迟意图执行窗以窗口 bar 新鲜度判定——日线 paper 无持续分钟流不误拒
-            _buy_ok = ctx.get("exec_buy_ok") or _buy_ok
-        if str(order.action).upper() == "BUY" and not (_buy_ok and _buy_ok()):
-            # 检查器缺失时保守拒（fail-closed）；非交易时段天然无信号，误拒方向安全
-            logger.warning("下单时刻拒 BUY（bar 过期/hub 心跳丢失）: %s", order.symbol)
-            _alert(f"任务 {tid or sid} 拦截 BUY（数据不新鲜）: {order.symbol}",
-                   "bar 停更>300s 或 hub 心跳丢失；SELL 放行，恢复后自动放行。",
-                   code="buy.blocked")
-            return None
-        return _orig_send(order)
-
-    adapter.send_order = _gated_send
+    adapter.send_order = _make_gated_send(ctx, frozen, tid, sid, _alert, _orig_send)
 
     def _exec_buy_ok() -> bool:
         """批237：延迟意图执行窗的 BUY 事实检查（不绕过 S6 心跳/时段/bar 新鲜度）。"""
@@ -832,7 +812,7 @@ def main():
     # 任务级参数覆盖策略级（python_code 等保留策略级，数值参数用任务级）
     params = {**base_params, **task_params}
     # 任务级执行规则（列缺失/旧任务回退旧 params 值）
-    from src.quant_common.markets import DEFAULT_MARKET, market_of_symbol_or_none
+    from src.quant_common.markets import market_of_symbol
     from src.strategy_framework.execution_rules import (
         default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
     )
@@ -840,10 +820,10 @@ def main():
         _er = _json.loads(execution_rules_raw) if isinstance(execution_rules_raw, str) and execution_rules_raw else execution_rules_raw
     except ValueError:
         _er = None
-    _def_rules = default_execution_rules_for_market(
-        market_of_symbol_or_none(symbol) or DEFAULT_MARKET)
+    _mkt = market_of_symbol(symbol)
+    _def_rules = default_execution_rules_for_market(_mkt)
     execution_rules = (normalize_execution_rules(_er, defaults=_def_rules, strict=False)
-                       if isinstance(_er, dict) and _er else legacy_execution_rules(base_params))
+                       if isinstance(_er, dict) and _er else legacy_execution_rules(base_params, market=_mkt))
     logger.info("实盘任务 %s (策略 %s, 标的 %s) 启动", tid, sid, symbol)
     _log_timeline(tid, "info", f"任务启动：策略 {sid} 标的 {symbol}（hub 模式，systemd 重启亦走此=重启计数源）")
 
@@ -889,6 +869,35 @@ def main():
                   freqs=freqs, subscribes_tick=subscribes_tick, execution_rules=execution_rules,
                   trigger_on=trigger_on)
     return
+
+
+def _make_gated_send(ctx, frozen, tid, sid, alert, orig_send):
+    """下单门包装（批242 U-1）：按订单归属 Order.intent_id 分派 BUY 校验，不依赖调用栈标志。
+
+    - 普通策略 BUY：走 S6 的 ctx["buy_ok"]（bar 新鲜度/hub 心跳/时段）；
+    - paper 延迟意图 BUY：在 S6 之上按窗口 bar 事实 ctx["exec_buy_ok"] 判定（不绕过 S6 冻结）；
+    - live 意图围栏由执行端 (intent_id, slice_index) + not_after 承担，不在此处放宽。
+    """
+    from src.strategy_runner import trading
+
+    def _gated_send(order):
+        if not trading.frozen_allows(order.action, frozen):
+            logger.warning("sticky 冻结拒绝 BUY 委托: %s %s", order.symbol, order.action)
+            alert(f"任务 {tid or sid} 冻结期拦截 BUY: {order.symbol}",
+                  "不可信 bar / 流序号 gap（数据污染事实）；重启任务解冻。SELL 放行。",
+                  code="frozen.intercept")
+            return None
+        _buy_ok = ctx.get("buy_ok")
+        if getattr(order, "intent_id", None) is not None:
+            _buy_ok = ctx.get("exec_buy_ok") or _buy_ok
+        if str(order.action).upper() == "BUY" and not (_buy_ok and _buy_ok()):
+            logger.warning("下单时刻拒 BUY（bar 过期/hub 心跳丢失）: %s", order.symbol)
+            alert(f"任务 {tid or sid} 拦截 BUY（数据不新鲜）: {order.symbol}",
+                  "bar 停更>300s 或 hub 心跳丢失；SELL 放行，恢复后自动放行。",
+                  code="buy.blocked")
+            return None
+        return orig_send(order)
+    return _gated_send
 
 
 if __name__ == "__main__":

@@ -125,7 +125,7 @@ class TestInternalConsumers:
 class TestPerSymbolDriveFreq:
     def test_config_drive_freq_default(self):
         from src.strategy_framework.strategy import StrategyConfig
-        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="S",
+        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="600000.XSHG",
                              adapter="xtp", drive_freq="bar_daily")
         assert cfg.drive_freq == "bar_daily"
 
@@ -133,13 +133,13 @@ class TestPerSymbolDriveFreq:
         from unittest.mock import MagicMock
         from src.strategy_framework.strategy import Strategy, StrategyConfig
         from src.strategy_framework.adapters import XTPAdapter
-        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="S",
+        cfg = StrategyConfig(id="x", name="x", type="combo", symbol="600000.XSHG",
                              adapter="xtp", drive_freq="bar_daily")
         st = Strategy.from_config(cfg, MagicMock(spec=XTPAdapter))
         # 无 symbol 覆盖时回退策略配置（bar_daily），非硬编码 bar_minute
-        assert st._resolve_drive_freq("S", {}) == "bar_daily"
+        assert st._resolve_drive_freq("600000.XSHG", {}) == "bar_daily"
         # 有 symbol 覆盖时优先覆盖
-        assert st._resolve_drive_freq("S", {"S": {"drive_freq": "bar_minute"}}) == "bar_minute"
+        assert st._resolve_drive_freq("600000.XSHG", {"600000.XSHG": {"drive_freq": "bar_minute"}}) == "bar_minute"
 
 
 class TestSchedulerDriveFreqSync:

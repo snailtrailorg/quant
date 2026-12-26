@@ -197,6 +197,10 @@ class DataBus:
             frame = self._local_fetch(req)
         except DataGap:
             frame = self._fetch_on_miss(req)
+        # 批242 U-4：分钟 bar 归一在唯一出口（含 _fetch_on_miss），早于 _watermark，
+        # 保证 live/historical 同为 canonical end-slot 且水位线不把 09:30 竞价条当缺口。
+        if getattr(req, "freq", None) == "1min" and getattr(frame, "freq", None) == "1min":
+            frame = _normalize_frame_minutes(frame, getattr(req, "symbols", ()))
         return frame, self._watermark(frame, getattr(req, "freq", None))
 
     def _fetch_on_miss(self, req):
@@ -366,3 +370,25 @@ class DataBus:
                 break                            # 首缺口 → 水位线停在连续末端
             wm = ts
         return wm
+
+
+def _normalize_frame_minutes(frame, symbols):
+    """ContractFrame 行归一到 canonical end-slot（单标的分析，未知后缀 fail-closed）。"""
+    from src.quant_common.bar_ts import normalize_minute_bars
+    from src.quant_common.contract import ContractFrame
+    from src.quant_common.markets import market_of_symbol
+    if len(symbols) != 1:
+        raise ValueError(f"DataBus 分钟归一只支持单标的，收到 {symbols}")
+    symbol = symbols[0]
+    mkt = market_of_symbol(symbol)
+    dicts = [dict(zip(frame.columns, r)) for r in frame.rows]
+    out, merged, orphan = normalize_minute_bars(dicts, mkt)
+    if orphan:
+        logger.warning("DataBus 分钟归一：孤立/越界分钟条已剔除 %d 根 %s", orphan, symbol)
+    if not merged and not orphan:
+        return frame
+    return ContractFrame(
+        rows=[tuple(r.get(c) for c in frame.columns) for r in out],
+        source=frame.source, kind=frame.kind, freq=frame.freq,
+        fetched_at=frame.fetched_at, columns=frame.columns,
+    )

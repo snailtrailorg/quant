@@ -37,10 +37,8 @@ def _market_defaults(market: str) -> dict:
             "volume_type": d["volume_type"], "order_validity": d["order_validity"]}
 
 
-_DEFAULT_ASTOCK = _market_defaults("astock")
-_DEFAULT_CRYPTO = _market_defaults("crypto")
 # 只供 resolve_volume_from_rules 用（它只读 volume_type/volume/volume_pct，不依赖市场）
-_PUBLIC_DEFAULTS = dict(_DEFAULT_ASTOCK)
+_PUBLIC_DEFAULTS = _market_defaults(DEFAULT_MARKET)
 _FIELDS = ("exec_timing", "exec_vwap_min", "volume_type", "volume", "volume_pct",
            "price_type", "order_validity")
 
@@ -155,13 +153,14 @@ def effective_execution_rules(raw, *, strategy_cfg=None, symbol=None, defaults=N
     return normalize_execution_rules(explicit, defaults=base)
 
 
-def legacy_execution_rules(params):
-    """从旧 strategy_config.params（或快照 params）读旧执行规则；缺省 7 键。"""
+def legacy_execution_rules(params, market: str = DEFAULT_MARKET):
+    """从旧 strategy_config.params（或快照 params）读旧执行规则；缺省 7 键按 market 声明派生。"""
     params = params if isinstance(params, dict) else {}
+    defaults = default_execution_rules_for_market(market)
     raw = {k: params.get(k) for k in _FIELDS if params.get(k) is not None}
     if not raw:
-        return dict(_DEFAULT_ASTOCK)
-    return normalize_execution_rules(raw, defaults=_DEFAULT_ASTOCK, strict=False)
+        return defaults
+    return normalize_execution_rules(raw, defaults=defaults, strict=False)
 
 
 def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False, lot_size: int = 100,

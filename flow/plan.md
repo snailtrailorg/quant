@@ -24,6 +24,8 @@
 | ② | **批 240 收口批 B：执行语义同核与信号-执行源分离**（✅ 已上产 `202612261500-7b50328`） | 纯执行内核统一窗口基准/可成交/数量/切片与 Intent 模型/审计 `exec_meta`（迁移 0234）；`next_open` 统一 09:30–09:31 open 基准三端同核；删回测类 monkey-patch、非日线手工特判与 `_exec_gateway_bypass`；`tick_policy` 拆信号触发源/因子判据，bar/日线信号配 tick 执行参考放开延迟+回测+live；接口契约/手册/E2E 同步 | 批 239 已上产；方案 §11.2 + 任务契约 `flow/任务/批240-执行语义同核与信号执行源分离.md` |
 | ③ | **批 241 收口批 C：声明归位与分层守门清债**（✅ 已上产 `202612262250-f1d9fa8`） | MarketSpec 纯数据与日历解耦、声明表合一、去 runner→scheduler/回测私有耦合、热循环去同步外网拉数与空转 SQL；修 `test_layering`/`test_no_sql`/`test_d32_s2` 盲区 | 批 240 上产；方案 §11.3 + 任务契约 `docs/obsolete/任务归档/批241-声明归位与分层守门清债.md` + 事实附录 `docs/obsolete/任务归档/批241-事实附录.md` |
 
+**后续定点批**（用户 2026-12-26 批准）：**批 242 · U-1~U-4 定点收口**——按 `flow/审查/近期批次设计思维合规复核.md` §4 清四项设计债：U-1 删 `ctx["exec_planner_active"]` 改按 `Order.intent_id` 分派 BUY 门；U-2 三处构造默认改严格 `market_of_symbol` 并修旧 fixture；U-3 `legacy_execution_rules` 去 A 股硬编码 + `manifest.markets` 校验与消费；U-4 分钟 bar 时间戳声明 end-slot 唯一真源并在读边界归一。契约 `flow/方案/批242-U1至U4定点收口-方案.md`、任务 `flow/任务/批242-U1至U4定点收口.md`、事实附录 `flow/审查/批242-事实附录.md`；不改 schema/执行语义，八步法 + 三闸完整走。
+
 **并行/运维项**（不占主线焦点，见 `flow/待办.md`）：V2-4b 限流 fail-closed 灰度启用（运维观察期后动作）；D32-P5 残余、D32-P7 销账、D32-P6 非结构化研究评估等未排期项按指针推进。外部 gate：币安/欧易 API 未开通，不阻塞上述三批。
 
 ## 实时进展 / 交接棒

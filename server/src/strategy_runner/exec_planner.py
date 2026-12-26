@@ -192,7 +192,7 @@ def window_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec, ctx: dict,
         execute_by=intent["execute_by"], sessions=list(plan.sessions or []),
         vwap_minutes=plan.vwap_minutes, tzinfo=tz, now=now_dt,
         day_key_fn=lambda ts: _day_key(ts, spec),
-        open_sessions=list(spec.sessions or []))
+        open_sessions=list(spec.sessions or []), market=spec.market)
     ctx["exec_basis_fallback"] = bool(info.get("fallback_reason"))
     return info
 

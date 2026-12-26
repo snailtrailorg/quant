@@ -246,13 +246,13 @@ class Strategy:
         from .execution_rules import (
             default_execution_rules_for_market, legacy_execution_rules, normalize_execution_rules,
         )
-        from src.quant_common.markets import DEFAULT_MARKET, market_of_symbol_or_none
-        _mkt = market_of_symbol_or_none(config.symbol) or DEFAULT_MARKET
+        from src.quant_common.markets import market_of_symbol
+        _mkt = market_of_symbol(config.symbol)
         if isinstance(getattr(config, "execution_rules", None), dict) and config.execution_rules:
             self._execution_rules = normalize_execution_rules(
                 config.execution_rules, defaults=default_execution_rules_for_market(_mkt), strict=False)
         else:
-            self._execution_rules = legacy_execution_rules(getattr(config, "params", None))
+            self._execution_rules = legacy_execution_rules(getattr(config, "params", None), market=_mkt)
         self._drive_freq = getattr(config, "drive_freq", None) or "bar_minute"  # 批200
         self.freqs = list(getattr(config, "freqs", None) or [])
         # 批203：兼容已上产批202 的旧配置（signal_freq/exec_freq → freqs 映射）

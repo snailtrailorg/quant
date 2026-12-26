@@ -5,7 +5,9 @@ import logging
 import time
 from datetime import datetime
 
+from src.quant_common.bar_ts import normalize_minute_bars
 from src.quant_common.contract import BAR_COLUMNS
+from src.quant_common.markets import market_of_symbol
 
 from .db import _win_utc, get_conn
 from .schema import BAR_TABLE_SELECT
@@ -27,7 +29,16 @@ def load_window_bars(kind: str, symbol: str, start: datetime, end: datetime) -> 
         with get_conn() as conn:
             rows = conn.execute(
                 BAR_TABLE_SELECT.format(freq=freq), (symbol, s, e)).fetchall()
-        return [dict(zip(BAR_COLUMNS, r)) for r in rows]
+        out = [dict(zip(BAR_COLUMNS, r)) for r in rows]
+        if kind == "bar_1min":
+            # 批242 U-4：读边界归一到 canonical end-slot（09:30 竞价条并入 09:31）
+            mkt = market_of_symbol(symbol)
+            out, merged, orphan = normalize_minute_bars(out, mkt)
+            if orphan:
+                logger.warning("执行窗分钟归一：孤立/越界分钟条已剔除 %d 根 %s", orphan, symbol)
+            if merged:
+                logger.debug("执行窗分钟归一：%s 合并开盘竞价条 %d 根", symbol, merged)
+        return out
     except Exception as e:  # noqa: BLE001 —— 热循环 IO 异常隔离，返空由执行窗 no_price 过期
         now = time.monotonic()
         if now - _last_warn_at >= _WARN_INTERVAL_S:
