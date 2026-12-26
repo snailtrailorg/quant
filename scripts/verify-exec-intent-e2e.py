@@ -51,9 +51,15 @@ def _bars(kind: str, symbol: str, start, end) -> list[dict]:
             f"SELECT ts, open, high, low, close, volume, amount FROM {kind} "
             "WHERE symbol=%s AND ts>=%s AND ts<=%s ORDER BY ts",
             (symbol, start, end)).fetchall()
-    return [{"ts": _iso(r[0]), "open": float(r[1]), "high": float(r[2]),
-             "low": float(r[3]), "close": float(r[4]),
-             "volume": float(r[5]), "amount": float(r[6])} for r in rows]
+    out = [{"ts": _iso(r[0]), "open": float(r[1]), "high": float(r[2]),
+            "low": float(r[3]), "close": float(r[4]),
+            "volume": float(r[5]), "amount": float(r[6])} for r in rows]
+    if kind == "bar_1min":
+        # 批242 U-4：E2E 走与生产同一读边界归一（09:30 竞价并入 09:31，end-slot）
+        from src.quant_common.bar_ts import normalize_minute_bars
+        from src.quant_common.markets import market_of_symbol
+        out, _merged, _orphan = normalize_minute_bars(out, market_of_symbol(symbol))
+    return out
 
 
 def _cleanup():
@@ -275,7 +281,7 @@ def main() -> int:
     evidence["crypto_immediate"] = {"symbol": csym, "calls": immediate_calls,
                                     "new_intents": _after_total - _before_total}
 
-    # ── 段④ 批240 next_open 三端同核：T 15:00 信号 → T+1 09:30–09:31 open 基准（注入时钟，无需等周一） ──
+    # ── 段④ 批240 next_open 三端同核：T 15:00 信号 → T+1 09:31 end-slot open 基准（注入时钟，无需等周一） ──
     gw_o = ExecutionGateway(task_id=TID_B, strategy_id=STRAT_B, symbol=SYMBOL_A,
                             execution_rules={"volume_type": "SHARES", "volume": 100,
                                              "price_type": "LIMIT", "order_validity": "DAY",
@@ -296,7 +302,7 @@ def main() -> int:
     plan_o = resolve_execution_plan("astock", "bar_daily", T_KNOWLEDGE,
                                     exec_timing="next_open", spec=spec)
     basis_o = build_window_basis_by_day(min_bars, plan_o.sessions, spec.tzinfo())["2026-12-21"]
-    open_bar = next(b for b in min_bars if b["ts"].startswith("2026-12-21T01:30:00"))
+    open_bar = next(b for b in min_bars if b["ts"].startswith("2026-12-21T01:31:00"))
     from src.strategy_framework.execution_kernel import basis_from_aggregates
     info_o = basis_from_aggregates(policy="next_open", agg=basis_o,
                                    anchor_open=float(open_bar["open"]),
