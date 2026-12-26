@@ -110,10 +110,10 @@ class TestSpecWindows:
         assert w2 == [("2026-12-25T09:30:00+08:00", "2026-12-25T11:30:00+08:00"),
                       ("2026-12-25T13:00:00+08:00", "2026-12-25T13:30:00+08:00")]
 
-    def test_next_open_window_auction(self):
+    def test_next_open_window_continuous_open(self):
         spec = _astock_spec()
         assert spec.next_open_window("2026-12-24T15:00:00+08:00") == (
-            "2026-12-25T09:15:00+08:00", "2026-12-25T09:25:00+08:00")
+            "2026-12-25T09:30:00+08:00", "2026-12-25T09:31:00+08:00")
         assert _crypto_spec().next_open_window("2026-12-24T15:00:00+00:00") is not None
 
 
@@ -149,8 +149,8 @@ class TestResolvePlan:
         spec = _astock_spec()
         k = "2026-12-24T15:00:00+08:00"
         po = EP.resolve_execution_plan("astock", "bar_daily", k, exec_timing="next_open", spec=spec)
-        assert po.policy == "next_open" and po.execute_after == "2026-12-25T09:15:00+08:00"
-        assert po.execute_by == "2026-12-25T09:25:00+08:00" and po.price_basis == "open"
+        assert po.policy == "next_open" and po.execute_after == "2026-12-25T09:30:00+08:00"
+        assert po.execute_by == "2026-12-25T09:31:00+08:00" and po.price_basis == "open"
         pi = EP.resolve_execution_plan("astock", "bar_daily", k, exec_timing="immediate", spec=spec)
         assert pi.policy == "next_open" and pi.price_basis == "open"  # 闭市 immediate 归一
         pv = EP.resolve_execution_plan("astock", "bar_daily", k, exec_timing="next_vwap",
@@ -166,7 +166,7 @@ class TestResolvePlan:
                                            exec_timing="next_open", spec=spec)
         assert p.execute_after == "2026-12-25T09:30:00+08:00"
         assert p.execute_by == "2026-12-25T09:40:00+08:00"
-        assert po.execute_after == "2026-12-25T09:15:00+08:00"
+        assert po.execute_after == "2026-12-25T09:30:00+08:00"
 
     def test_default_vwap_from_spec(self):
         p = EP.resolve_execution_plan("astock", "bar_daily", "2026-12-24T15:00:00+08:00",

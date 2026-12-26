@@ -11,7 +11,6 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 
-from src.data_platform.jsonb import jsonb
 
 from .broker import record_broker_usage
 from .factor import BarContext, DSLFactor, Factor, SeriesUnavailable, _check_ast_blacklist, build_bar_ctx, get_factor
@@ -58,6 +57,15 @@ class Signal:
     intent_id: int | None = None      # 批239：延迟意图归属（正式字段）
     slice_index: int | None = None    # 批239：live 切片序号（paper 为 None）
     not_after_ts: float | None = None # 批239：命令最晚执行 epoch（秒）
+    origin_source: str = ""           # 批240：显式事件触发源
+    origin_event_ts: str = ""         # 批240：事件时刻 ISO
+    origin_knowledge_ts: str = ""     # 批240：知识时刻 ISO
+    vol_explicit: bool = False        # 批240：代码显式传入 volume（冻结股数）
+    exec_meta: dict | None = None     # 批240：结构化执行审计元数据
+
+    @property
+    def _vol_explicit(self) -> bool:
+        return self.vol_explicit
 
 
 # ——— 信号聚合 ———
@@ -252,6 +260,8 @@ class Strategy:
             raise ValueError(f"freqs 最多 {MAX_FREQS} 个（事件风暴防护）：{self.freqs}")
         self.subscribes_tick = bool(getattr(config, "subscribes_tick", False))
         self.adapter = adapter
+        self.order_dispatcher = None    # 批240：回测实例级下单分派器（替代全局 monkey-patch）
+        self.portfolio_provider = None  # 批240：正式组合快照 provider（替代 _bt_portfolio_provider）
         self.account_id = None   # D2：account 身份（runner 注入；None=读方 fail-closed 不混仓）
         self._factors: list[Factor] = []
         weights = {}
@@ -412,7 +422,7 @@ class Strategy:
         self._exec_event_source = getattr(event, "source", "") or getattr(self, "_exec_event_source", "")
         self._exec_event_ts = _origin_ts or getattr(self, "_exec_event_ts", "")
         self._exec_knowledge_ts = _origin_ts or getattr(self, "_exec_knowledge_ts", "")
-        self._exec_origin_from_event = True
+        # 批240：origin 直接落到 Signal 字段，process_event 已绑定当前事件上下文
         rt.identity = self._event_identity()
         sig = rt.apply(event, emit=emit)
         if emit and sig is not None and getattr(sig, "action", None) != Action.HOLD:
@@ -589,10 +599,7 @@ class Strategy:
         sig.price = sig.price or price
         lb = getattr(self, "_last_bar", None) or {}
         _ts = self._exec_aware_iso(lb.get("ts")) or getattr(self, "_exec_event_ts", "")
-        if getattr(self, "_exec_origin_from_event", False):
-            # combo process_event 已绑定真实事件源（bar_daily/tick），不覆写
-            self._exec_origin_from_event = False
-        else:
+        if not getattr(self, "_exec_event_source", ""):
             self._exec_event_source = getattr(self, "_exec_event_freq", None) or self.config.drive_freq
             self._exec_event_ts = _ts
             self._exec_knowledge_ts = _ts
@@ -613,10 +620,33 @@ class Strategy:
 
     def _bind_py_origin(self, ts, source: str) -> None:
         """Python 代码模式直调 place_order 前绑定事件来源/时刻（幂等键稳定，重放不漂移）。"""
-        _ts = self._exec_aware_iso(ts) or getattr(self, "_exec_event_ts", "")
+        from .execution_kernel import bar_close_ts, to_aware_dt
+        from ..quant_common.event_sources import normalize_source
+        _tz = getattr(self, "_exec_tzinfo", None)
+        if _tz is None:
+            from ..data_platform.specs import MarketSpec
+            from ..quant_common.markets import market_of_symbol
+            _tz = MarketSpec.of(getattr(self, "market", "")
+                                or market_of_symbol(self.symbol or "")).tzinfo()
+            self._exec_tzinfo = _tz
+        _kdt = bar_close_ts(ts, source, _tz)
+        _ets = self._exec_aware_iso(ts) or getattr(self, "_exec_event_ts", "")
+        _kts = self._exec_aware_iso(_kdt or ts) or _ets
+        # 事件分发器已为同一事件绑定更准确的知识时刻（如日线收盘 anchor）时不覆写
+        def _norm(src) -> str:
+            try:
+                return normalize_source(str(src or ""))
+            except ValueError:
+                return str(src or "")
+        _bound_ets = to_aware_dt(getattr(self, "_exec_event_ts", ""), _tz)
+        _cur_ets = to_aware_dt(_ets, _tz)
+        if (_norm(getattr(self, "_exec_event_source", "")) == _norm(source)
+                and _bound_ets is not None and _cur_ets is not None
+                and _bound_ets == _cur_ets and getattr(self, "_exec_knowledge_ts", "")):
+            return
         self._exec_event_source = source
-        self._exec_event_ts = _ts
-        self._exec_knowledge_ts = _ts
+        self._exec_event_ts = _ets
+        self._exec_knowledge_ts = _kts
 
     def _apply_execution_rules(self, sig, price: float, *, respect_explicit: bool = True):
         """用任务级执行规则补齐信号（数量/价格类型/有效期）。
@@ -678,7 +708,7 @@ class Strategy:
         is_sell = getattr(getattr(sig, "action", None), "name", "") == "SELL"
         if vt == "SHARES":
             return float(rules.get("volume", 100))
-        provider = getattr(self, "_bt_portfolio_provider", None)
+        provider = self.portfolio_provider
         if provider is not None:
             try:
                 cash, held = provider()
@@ -799,17 +829,32 @@ class Strategy:
 
     # ——— 下单 ———
 
-    def place_order(self, sig: Signal, *, _exec_gateway_bypass: bool = False) -> int | None:
-        """下单：本地校验 → 前置风控 → WAL 记账 → 发单 → 状态流转（SC1，F-4/F-27/F-28）。
+    def bind_event_origin(self, source: str, event_ts: str, knowledge_ts: str) -> None:
+        """批240：绑定当前事件 origin 上下文（供 place_order 固化到 Signal）。"""
+        if source:
+            self._exec_event_source = source
+        if event_ts:
+            self._exec_event_ts = event_ts
+        if knowledge_ts:
+            self._exec_knowledge_ts = knowledge_ts
 
-        时序铁律：submitting 先落库再发单——崩溃窗口内残留 submitting 可被启动对账认领，
-        绝不允许"交易所有单、系统无痕"（F-4）。记账失败则放弃下单（fail-closed）。
-        批237：注入 execution_gateway 且非 bypass 时，延迟策略只落 exec_intent。
-        """
+    def place_order(self, sig: Signal) -> int | None:
+        """统一发单入口：显式 origin → order_dispatcher → execution_gateway → execute_order_now。"""
+        if not getattr(sig, "origin_source", ""):
+            sig.origin_source = getattr(self, "_exec_event_source", "") or ""
+            sig.origin_event_ts = getattr(sig, "origin_event_ts", "") or getattr(self, "_exec_event_ts", "")
+            sig.origin_knowledge_ts = getattr(sig, "origin_knowledge_ts", "") or getattr(self, "_exec_knowledge_ts", "")
+        dispatcher = getattr(self, "order_dispatcher", None)
+        if dispatcher is not None:
+            return dispatcher(self, sig)
         gateway = getattr(self, "execution_gateway", None)
-        if gateway is not None and not _exec_gateway_bypass:
+        if gateway is not None:
             return gateway.submit(self, sig, price=float(sig.price or 0),
                                   trigger_on=getattr(self.config, "trigger_on", None))
+        return self.execute_order_now(sig)
+
+    def execute_order_now(self, sig: Signal) -> int | None:
+        """风控 → WAL → 发单 → 状态流转（submitting 先落库再发单，fail-closed）。"""
         from ..risk_control.risk import RiskControl  # 延迟导入
         # SC3（F-28）源头拦截：无效数量/价格的信号直接丢弃（0 值废单洪水根除）
         volume = sig.volume if sig.volume else 0
@@ -823,7 +868,7 @@ class Strategy:
         # T+1 当日买入冻结仓计入 → 超卖 → 交易所拒单 → 止损失效。
         if sig.action.name == "SELL":
             try:
-                provider = getattr(self, "_bt_portfolio_provider", None)
+                provider = self.portfolio_provider
                 if provider is not None:
                     s = provider()[1]
                     sellable = s if self._is_crypto() else int(s)
@@ -852,6 +897,7 @@ class Strategy:
             "intent_id": getattr(sig, "intent_id", None),
             "slice_index": getattr(sig, "slice_index", None),
             "not_after_ts": getattr(sig, "not_after_ts", None),
+            "exec_meta": getattr(sig, "exec_meta", None),
         }
         # 批188 形态X：live 走 td_exec 命令通道（策略只写 signal_log + 投命令 + 等回执）；
         # paper/回测保留本地路径（paper 无 td_exec）。
@@ -902,7 +948,8 @@ class Strategy:
                 volume=final.get("volume", volume),
                 price=final.get("price", price),
                 order_type="market" if sig.price_type == "MARKET" else "limit",
-                exec_audit=str(getattr(sig, "_exec_audit", "") or ""),
+                exec_meta=getattr(sig, "exec_meta", None),
+                reason=str(getattr(sig, "reason", "") or ""),
                 intent_id=getattr(sig, "intent_id", None),
             ))
         except Exception as e:
@@ -951,9 +998,7 @@ class Strategy:
             req_id = slice_req_id(int(iid), int(sidx))
         else:
             req_id = _uuid.uuid4().hex[:12]
-        # 审计说明：live 原 reason 审计串本批保留兼容，结构化对账走 intent_id/slice_index 列
-        _audit = str(getattr(sig, "_exec_audit", "") or "")
-        _reason = order.get("reason", "") + (f" | {_audit}" if _audit else "")
+        _reason = str(order.get("reason", "") or "")[:500]
         cmd = {
             "id": req_id, "verb": "place-order",
             "order": {"symbol": order["symbol"], "action": order["action"],
@@ -962,7 +1007,8 @@ class Strategy:
                       "strategy_id": order.get("strategy_id"),
                       "intent_id": iid, "slice_index": sidx,
                       "not_after": order.get("not_after_ts"),
-                      "reason": _reason},
+                      "reason": _reason,
+                      "exec_meta": order.get("exec_meta") or getattr(sig, "exec_meta", None)},
             "signal_id": sig_id,
             "bar_fingerprint": self._bar_fingerprint(),
             "operator": getattr(self, "operator", ""),
@@ -1037,6 +1083,7 @@ class Strategy:
         """
         try:
             from ..data_platform.db import get_conn
+            from ..data_platform.jsonb import jsonb
             with get_conn() as conn:
                 # 批 66c：bar 指纹（D26 §3.4④ 回补归因）——驱动本单的最近 bar ts+OHLCV（JSONB 单列；
                 # gen 不入指纹：worker 心跳 gen 维度+ts 时间窗交叉可溯）
@@ -1061,12 +1108,13 @@ class Strategy:
                      _src, _fat, _ver))
                 sig_id = cur.fetchone()[0]
                 cur = conn.execute(
-                    "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,status,account_code,bar_fingerprint,intent_id,slice_index) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,status,account_code,bar_fingerprint,intent_id,slice_index,exec_meta) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                     (self.config.id, self.symbol, final_order.get("action", sig.action.name),
                      final_order.get("volume", 100), final_order.get("price", 0), sig_id, status,
                      self.account_id, fp, getattr(sig, "intent_id", None),
-                     getattr(sig, "slice_index", None)))
+                     getattr(sig, "slice_index", None),
+                     jsonb(sig.exec_meta) if getattr(sig, "exec_meta", None) else None))
                 order_id = cur.fetchone()[0]
                 conn.commit()
                 return sig_id, order_id
@@ -1268,7 +1316,7 @@ class StrategyContext:
             order_validity=None, reason="Python 策略买入",
         )
         self._signal._ctx_explicit = True
-        self._signal._vol_explicit = volume is not None
+        self._signal.vol_explicit = volume is not None
         return self._signal
 
     def sell(self, volume: float | None = None, price_type: str | None = None) -> Signal:
@@ -1279,7 +1327,7 @@ class StrategyContext:
             order_validity=None, reason="Python 策略卖出",
         )
         self._signal._ctx_explicit = True
-        self._signal._vol_explicit = volume is not None
+        self._signal.vol_explicit = volume is not None
         return self._signal
 
     def hold(self, reason: str = "") -> Signal:

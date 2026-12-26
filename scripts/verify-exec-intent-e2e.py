@@ -8,7 +8,7 @@
 - 可控时钟通过 run_once(now=...) 与 exec_bars_provider 注入，不修改系统时钟；
 - 隔离 task_id=999238 / strategy_id=e2e238_*，结束时删除自身数据并断言残留为 0；
 - 绝不触碰生产数据。paper_trade_log.ts / exec_intent.created_at 走 DB now()，
-  审计时间以 reason 中的 exec_ts 为准。
+  审计时间以 paper_trade_log.exec_meta 中的 exec_ts 为准。
 """
 from __future__ import annotations
 
@@ -104,16 +104,17 @@ def _paper_strategy():
     st = Strategy(cfg, adapter)
     st.paper_mode = True
 
-    def _paper_place(sig, *, _exec_gateway_bypass=False):
+    def _paper_place(sig):
         """paper 落表桩：绕过 dev 无 account_snapshot 的风控，保留真实 paper_trade_log 写路径。"""
         adapter.send_order(Order(
             symbol=sig.symbol, action=sig.action.name,
             volume=float(sig.volume), price=float(sig.price),
-            exec_audit=str(getattr(sig, "_exec_audit", "") or ""),
+            reason=str(getattr(sig, "reason", "") or ""),
+            exec_meta=dict(getattr(sig, "exec_meta", None) or {}),
             intent_id=getattr(sig, "intent_id", None)))
         return adapter.n
 
-    st.place_order = _paper_place
+    st.execute_order_now = _paper_place
     return st
 
 
@@ -180,17 +181,19 @@ def main() -> int:
     with get_conn() as conn:
         intent_after = _row(conn, f"SELECT {EI._COLS} FROM exec_intent WHERE id=%s",
                             (iid,), EI._COLS.split(", "))
-        _fcols = ("symbol", "action", "volume", "price", "reason")
+        _fcols = ("symbol", "action", "volume", "price", "reason", "intent_id", "exec_meta")
         fills = [dict(zip(_fcols, r)) for r in conn.execute(
-            "SELECT symbol, action, volume, price, reason FROM paper_trade_log "
+            "SELECT symbol, action, volume, price, reason, intent_id, exec_meta FROM paper_trade_log "
             "WHERE live_task_id=%s ORDER BY id", (TID_A,)).fetchall()]
     assert intent_after["status"] == "done", intent_after
     assert abs(float(intent_after["avg_fill_price"]) - expected_vwap) < 1e-6
     assert len(fills) == 1
     f = fills[0]
     assert abs(float(f["price"]) - expected_vwap) < 1e-6
-    for token in (f"intent_id={iid}", "exec_ts=2026-12-21T01:35:00+00:00", "basis=vwap"):
-        assert token in f["reason"], (token, f["reason"])
+    meta = f["exec_meta"] if isinstance(f["exec_meta"], dict) else json.loads(f["exec_meta"] or "{}")
+    assert meta["intent_id"] == iid and meta["basis"] == "vwap"
+    assert meta["policy"] == "next_vwap" and bool(meta["exec_ts"])
+    assert "intent_id=" not in f["reason"]
     evidence["paper"] = {
         "intent_id": iid, "knowledge_ts": _iso(intent["knowledge_ts"]),
         "signal_ts": _iso(intent["signal_ts"]),
@@ -198,7 +201,7 @@ def main() -> int:
         "execute_by": _iso(intent["execute_by"]), "status": intent_after["status"],
         "exec_price": float(f["price"]), "window_vwap": expected_vwap,
         "paper_trade_log_ts_is_db_now": True, "audit_reason": f["reason"],
-        "planner_stats": stats,
+        "exec_meta": meta, "planner_stats": stats,
     }
 
     # ── 段② 同策略回测：trade ts 对齐 T+1 窗口 ──
@@ -250,15 +253,15 @@ def main() -> int:
     immediate_calls = []
 
     class _ImmStrategy:
-        def place_order(self, s, *, _exec_gateway_bypass=False):
-            immediate_calls.append((s.action.name, _exec_gateway_bypass))
+        def execute_order_now(self, s):
+            immediate_calls.append((s.action.name, getattr(s, "exec_meta", None)))
             return 1
 
     now_iso = datetime.now(UTC).isoformat(timespec="seconds")
     csig = Signal(action=Action.BUY, symbol=csym, volume=1, price=1.0, reason="e2e238-crypto")
     assert gw_c.submit(_ImmStrategy(), csig, price=1.0, source="bar_daily",
                        event_ts=now_iso, knowledge_ts=now_iso) is None
-    assert immediate_calls == [("BUY", True)]
+    assert len(immediate_calls) == 1 and immediate_calls[0][0] == "BUY"
     with get_conn() as conn:
         _after_total = conn.execute(
             "SELECT count(*) FROM exec_intent WHERE task_id=%s", (TID_A,)).fetchone()[0]

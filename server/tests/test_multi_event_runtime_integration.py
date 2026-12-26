@@ -179,7 +179,7 @@ def test_backtest_matches_simulated_events_and_edge_semantics():
     # 手工同事件序列回放，action/price 与回测 trade 一致（确定性同源）
     # 批236：A股 T+1 业务日冻结——当日买入不可卖，次日释放；只过滤 SELL，保留 BUY
     manual = Strategy.from_config(cfg, MagicMock())
-    manual._bt_portfolio_provider = lambda: (1_000_000.0, 0)
+    manual.portfolio_provider = lambda: (1_000_000.0, 0)
     orders = []
     frozen = []  # [(buy_day, qty)]
     with patch.object(Strategy, "place_order",

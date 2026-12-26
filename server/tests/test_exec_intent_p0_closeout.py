@@ -92,7 +92,8 @@ def _strategy(*, paper=False, symbol="600000.XSHG", market="astock"):
                                adapter="xtp", execution_rules={})
     st._execution_rules = {"volume_type": "SHARES", "volume": 100, "volume_pct": 10,
                            "price_type": "LIMIT", "order_validity": "DAY"}
-    st._bt_portfolio_provider = lambda: (1_000_000.0, 1000)
+    st.portfolio_provider = lambda: (1_000_000.0, 1000)
+    st.execute_order_now.side_effect = lambda sig: st.place_order(sig)
     st.operator = "tester"
     st._available_cash.return_value = 1_000_000.0
     st._held_volume.return_value = 1000
@@ -268,7 +269,7 @@ def test_t02d_planner_resolve_volume_pure_no_private_calls(monkeypatch):
     st._available_cash.return_value = None
     st._latest_total_value.return_value = 50000.0
     st._held_value.return_value = 10000.0
-    st._bt_portfolio_provider = None
+    st.portfolio_provider = None
     v2 = PL._resolve_volume(st, {"action": "BUY", "volume_type": "PERCENT", "volume_pct": 10, "volume": 100},
                             10.0, market="astock", lot_size=100)
     assert v2 == pytest.approx(400.0)   # (50000-10000)*10% / 10 = 400
@@ -881,33 +882,33 @@ def test_t06e_paper_reject_reasons_and_alert_codes(monkeypatch):
 
 
 def test_t06f_paper_next_open_timing_and_anchor_open(monkeypatch):
-    # b = 09:25 (+08) = 01:25Z；ready_at = 09:31；deadline = 09:31:30
+    """批240：next_open = 次日 09:30–09:31 (+08 = 01:30–01:31Z)，以首根分钟 open 成交。"""
+    # b = 01:31Z；ready_at = max(b, sess0) = 01:31Z；deadline = b + GRACE_S = 01:31:30Z
     def _one(paper_bars, now_s, ret_fill=True):
         repo = _repo(monkeypatch)
         st = _strategy(paper=True)
         if ret_fill:
             st.place_order.side_effect = _wire_paper_ok(repo)
         iid = _intent(repo, policy="next_open",
-                      exec_after="2026-12-28T01:15:00+00:00",
-                      execute_by="2026-12-28T01:25:00+00:00", vwap_minutes=0)
+                      exec_after="2026-12-28T01:30:00+00:00",
+                      execute_by="2026-12-28T01:31:00+00:00", vwap_minutes=0)
         ctx = _ctx(repo, st, bars=paper_bars, daily=[], paper=True)
         out_stats = PL.run_once(ctx, now=_aware(now_s))
         return repo, iid, st, out_stats
 
-    # 09:25:31（b+GRACE_S 后，ready_at 前）不能提前 window_missed
-    b1 = [{"ts": "2026-12-28T01:15:00+00:00", "open": 9.9, "high": 9.9, "low": 9.9, "close": 9.9, "volume": 100, "amount": 990}]
-    r1, i1, s1, st1 = _one(b1, "2026-12-28T01:25:31+00:00")
+    # 09:30:59（b 前）未就绪，既不成交也不提前过期
+    b1 = [{"ts": "2026-12-28T01:30:00+00:00", "open": 10.5, "high": 10.6, "low": 10.4,
+           "close": 10.5, "volume": 200, "amount": 2100}]
+    r1, i1, s1, st1 = _one(b1, "2026-12-28T01:30:59+00:00")
     assert r1.rows[i1]["status"] == "pending" and st1["expired"] == 0 and s1.place_order.call_count == 0
 
-    # 09:31:10 用 09:30 锚点 open=10.5 而非竞价 9.9，daily 空也能成交
-    b2 = b1 + [{"ts": "2026-12-28T01:30:00+00:00", "open": 10.5, "high": 10.6, "low": 10.4,
-                "close": 10.5, "volume": 200, "amount": 2100}]
-    r2, i2, s2, st2 = _one(b2, "2026-12-28T01:31:10+00:00")
+    # 09:31:10 用 09:30 首根 open=10.5 成交，daily 空也能成交
+    r2, i2, s2, st2 = _one(b1, "2026-12-28T01:31:10+00:00")
     assert s2.place_order.call_count == 1 and s2.place_order.call_args.args[0].price == pytest.approx(10.5)
     assert r2.rows[i2]["status"] == "done" and st2["filled"] == 1
 
-    # 09:31:31（过 b+OPEN_GRACE_S）仍未成交才 window_missed
-    r3, i3, s3, st3 = _one(b1, "2026-12-28T01:31:31+00:00", ret_fill=False)
+    # 09:31:31（过 b+GRACE_S）仍未成交才 window_missed
+    r3, i3, s3, st3 = _one([], "2026-12-28T01:31:31+00:00", ret_fill=False)
     assert r3.rows[i3]["status"] == "expired" and r3.rows[i3]["expire_reason"] == "window_missed"
     assert st3["expired"] == 1
 
@@ -972,7 +973,7 @@ def test_t07_window_basis_four_cases_and_amount_fallback(monkeypatch):
     PL.run_once(ctx_p3, now=_aware("2026-12-28T01:35:01+00:00"))
     assert repo_c3.rows[iid_c3]["status"] == "done"
     assert st_c3.place_order.call_args.args[0].price == pytest.approx(10.5)
-    assert "exec_fallback=open" in st_c3.place_order.call_args.args[0]._exec_audit
+    assert st_c3.place_order.call_args.args[0].exec_meta["exec_fallback"] == "open"
 
     # Case 4：窗口零 bar、无锚点 bar、daily 有当日 open=10.38 → 回退 10.38
     ctx4 = {"exec_bars_provider": lambda kind, sym, a, b: (

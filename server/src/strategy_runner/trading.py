@@ -855,12 +855,14 @@ def _wal_insert_order(account_id, order, signal_id, bar_fingerprint, status: str
         with get_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO order_log (ts,strategy_id,symbol,action,volume,price,signal_id,status,"
-                "account_code,bar_fingerprint,intent_id,slice_index) VALUES (now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "account_code,bar_fingerprint,intent_id,slice_index,exec_meta) "
+                "VALUES (now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (order.get("strategy_id"), order.get("symbol"), order.get("action"),
                  int(order.get("volume", 0) or 0), float(order.get("price", 0) or 0),
                  signal_id, status, account_id,
                  jsonb(bar_fingerprint) if bar_fingerprint else None,
-                 intent_id, slice_index))
+                 intent_id, slice_index,
+                 jsonb(order["exec_meta"]) if order.get("exec_meta") else None))
             oid = cur.fetchone()[0]
             conn.commit()
             return oid
@@ -946,6 +948,8 @@ def execute_place_order(adapter, *, account_id, order, signal_id=None,
                            error=decision.reason)
         return {"accepted": False, "reason": decision.reason}
     final = decision.adjusted if decision.adjusted is not None else order
+    if order.get("exec_meta") is not None and final.get("exec_meta") is None:
+        final["exec_meta"] = order["exec_meta"]
 
     # 2. WAL order_log(submitting)（切片走层1 原子闸：锁 intent + slice claiming→submitted + WAL 同事务）
     if is_slice:

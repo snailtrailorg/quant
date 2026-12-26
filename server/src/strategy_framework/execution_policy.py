@@ -1,7 +1,7 @@
-"""执行策略声明层（批235 / 方案 §2.3）：纯函数解析 ExecutionPlan，无业务写库/无调度副作用。
+"""执行策略声明层（批235 / 方案 §2.3 / 批240 源语义）：纯函数解析 ExecutionPlan，无业务写库/无调度副作用。
 
 市场差异只从 MarketSpec 声明读取（tz/calendar/sessions/deferred_exec_policy/default_vwap_minutes），
-本模块不按市场名分支；回测/paper/live 后续批共用同一解析入口。
+本模块不按市场名分支；盘中 bar 源按归一化事件源类别解析，tick 触发信号延迟闸在领域层强制。
 """
 from __future__ import annotations
 
@@ -17,8 +17,16 @@ NO_SESSION_ERROR: str = "EXEC_POLICY_NO_SESSION"
 INVALID_ERROR: str = "EXEC_POLICY_INVALID"
 UNSUPPORTED_ERROR: str = "EXEC_POLICY_UNSUPPORTED"
 
+# 盘中 bar 源频道表（含多周期聚合源 bar_30min 与历史别名 bar_minute）；
+# bar 起始时标 + 对应分钟数 = bar 收盘知识时刻（见 execution_kernel.bar_close_ts）。
+INTRADAY_BAR_PERIOD_MIN: dict[str, int] = {
+    "bar_1min": 1, "bar_5min": 5, "bar_15min": 15,
+    "bar_30min": 30, "bar_1h": 60, "bar_4h": 240,
+}
+
 __all__ = [
     "EXEC_TIMINGS", "AUTO", "NO_SESSION_ERROR", "INVALID_ERROR", "UNSUPPORTED_ERROR",
+    "INTRADAY_BAR_PERIOD_MIN", "is_intraday_bar_source",
     "ExecPolicy", "ExecutionPlan", "normalize_exec_timing", "normalize_exec_vwap_min",
     "is_tick_source", "uses_tick", "resolve_execution_plan",
 ]
@@ -40,6 +48,14 @@ class ExecutionPlan:
     vwap_minutes: int
     price_basis: str
     slices: int
+
+
+def is_intraday_bar_source(source) -> bool:
+    """按事件源类别判定盘中分钟/多周期 bar 源（无 market 名分支）。"""
+    s = str(source or "").strip()
+    if s == "bar_minute":
+        s = "bar_1min"
+    return s in INTRADAY_BAR_PERIOD_MIN
 
 
 def normalize_exec_timing(raw) -> str:
@@ -80,19 +96,26 @@ def resolve_execution_plan(
     exec_timing: str = "",
     exec_vwap_min: int | None = None,
     spec: MarketSpec | None = None,
+    tick_signal: bool = False,
 ) -> ExecutionPlan:
-    """按市场声明与策略覆写解析统一 ExecutionPlan。
+    """按市场声明、事件源类别与策略覆写解析统一 ExecutionPlan。
 
-    - auto：knowledge_ts 处于连续竞价可成交时段 → immediate（同 bar/tick 即时，execute_after=knowledge_ts）；
+    - auto：盘中 bar 源或 knowledge_ts 处于连续竞价可成交时段 → immediate；
       否则用 MarketSpec.deferred_exec_policy（astock=next_vwap/N=5，crypto=immediate）。
-    - 显式 immediate：开市同上；闭市归一为 next_open（绝不以收盘价成交）。
+    - 显式 immediate：盘中可成交或盘中 bar 源同上；闭市归一为 next_open（绝不以收盘价成交）。
+    - tick_signal=True（纯 tick 触发信号）：显式延迟窗口拒绝（EXEC_POLICY_UNSUPPORTED）。
     - 延迟策略窗口起点严格晚于 knowledge_ts；无法确定窗口 → EXEC_POLICY_NO_SESSION（fail-closed）。
     """
     timing = normalize_exec_timing(exec_timing)
-    try:
-        normalize_source(str(source or ""))
-    except ValueError as e:
-        raise ValueError(f"{INVALID_ERROR}: {e}") from e
+    intraday = is_intraday_bar_source(source)
+    if not intraday:
+        try:
+            normalize_source(str(source or ""))
+        except ValueError as e:
+            raise ValueError(f"{INVALID_ERROR}: {e}") from e
+    if tick_signal and timing in ("next_open", "next_vwap"):
+        raise ValueError(
+            f"{UNSUPPORTED_ERROR}: 纯 tick 触发信号不支持延迟执行策略 {timing}")
     m = spec if spec is not None else MarketSpec.of(market)
     n = normalize_exec_vwap_min(
         exec_vwap_min if exec_vwap_min is not None else (m.default_exec_vwap_minutes() or 5))
@@ -100,9 +123,13 @@ def resolve_execution_plan(
     executable_now = m.is_executable_at(knowledge_ts)
 
     if timing == AUTO:
-        timing = "immediate" if executable_now else str(m.deferred_exec_policy or "immediate")
-    if timing == "immediate" and not executable_now:
+        timing = "immediate" if (executable_now or intraday) else str(m.deferred_exec_policy or "immediate")
+    if timing == "immediate" and not (executable_now or intraday):
         timing = "next_open"
+    # auto/闭市归一的延迟策略同样禁止纯 tick 触发信号隔夜延迟执行
+    if tick_signal and timing in ("next_open", "next_vwap"):
+        raise ValueError(
+            f"{UNSUPPORTED_ERROR}: 纯 tick 触发信号不支持延迟执行策略 {timing}")
 
     if timing == "immediate":
         return ExecutionPlan(

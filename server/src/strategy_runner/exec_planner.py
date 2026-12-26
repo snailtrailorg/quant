@@ -20,18 +20,13 @@ from typing import Any
 from src.data_platform import exec_intent as EI
 from src.data_platform.specs import MarketSpec
 from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol
-from src.scheduler.tasks import build_exec_basis_by_day
-from src.strategy_framework.backtest import _bar_ts_aware
+from src.strategy_framework import execution_kernel as EK
 from src.strategy_framework.execution_gateway import aware_iso
 from src.strategy_framework.execution_policy import ExecutionPlan, resolve_execution_plan
-from src.strategy_framework.execution_rules import resolve_volume_from_rules
 from src.strategy_framework.strategy import Action, Signal
 
 logger = logging.getLogger("exec_planner")
 GRACE_S = 30.0
-# next_open 竞价窗（09:15-09:25）结束时尚无当日分钟 bar，须等 09:30 首根已收 bar 才得开盘价
-OPEN_DELAY = timedelta(minutes=6)
-OPEN_GRACE_S = 390.0
 
 
 def _parse_dt(v: Any) -> datetime | None:
@@ -55,7 +50,7 @@ def _t_plus_of(symbol: str, market: str) -> int:
 
 
 def _day_key(ts: Any, spec: MarketSpec) -> str | None:
-    dt = _bar_ts_aware(ts, spec.tzinfo())
+    dt = EK.to_aware_dt(ts, spec.tzinfo())
     return spec.day_key(dt) if dt is not None else None
 
 
@@ -161,105 +156,39 @@ def _to_epoch(v) -> float:
     return dt.timestamp() if dt is not None else 0.0
 
 
-def _open_anchor_price(day_min_bars_sorted: list[dict], spec: MarketSpec, day: str,
-                       anchor_cutoff_dt: datetime, _now: datetime) -> float | None:
-    open_hm = None
-    for s in (spec.sessions or []):
-        if s.get("phase") == "open":
-            try:
-                parts = str(s.get("start", "")).split(":")
-                m = int(parts[0]) * 60 + int(parts[1])
-                open_hm = m if open_hm is None else min(open_hm, m)
-            except (ValueError, IndexError):
-                continue
-    if open_hm is None:
-        open_hm = 0 if spec.market == "crypto" else 9 * 60 + 30
-    cutoff = min(anchor_cutoff_dt, _now)
-    for b in day_min_bars_sorted:
-        dt = _bar_ts_aware(b.get("ts"), spec.tzinfo())
-        if dt is None or dt > cutoff:
-            continue
-        local = dt.astimezone(spec.tzinfo())
-        hm = local.hour * 60 + local.minute
-        if open_hm <= hm <= open_hm + 1:
-            px = float(b.get("open") or 0)
-            if px > 0:
-                return px
-    return None
-
-
 def window_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec, ctx: dict,
                  *, now: datetime | None = None) -> dict:
-    """执行窗基准：VWAP/open/high/low/suspended + 前一业务日 close（先过滤窗口再统计）。"""
-    ctx["exec_basis_fallback"] = False
+    """执行窗基准薄 IO 包装：拉 bars 后委托 kernel.compute_window_basis（三端同核）。"""
     now_dt = now or datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
-    _now_ts = now_dt.timestamp()
+    now_ts = now_dt.timestamp()
     sym = intent["symbol"]
     a = _parse_dt(intent["execute_after"]) or now_dt
     b = _parse_dt(intent["execute_by"]) or (a + timedelta(minutes=5))
     min_bars = _fetch_bars(ctx, "bar_1min", sym, a - timedelta(days=1), b + timedelta(days=1))
-    day = spec.day_key(a)
     tz = spec.tzinfo()
-    day_min_bars = sorted(
-        [x for x in min_bars if _day_key(x.get("ts"), spec) == day],
-        key=lambda x: (_bar_ts_aware(x.get("ts"), tz) or now_dt))
-    _bar_ts = [t for x in day_min_bars
-               for t in [_bar_ts_aware(x.get("ts"), tz)]
-               if t is not None and t.timestamp() <= _now_ts]
-    if _bar_ts:
-        ctx["exec_last_bar_ts"] = max(t.timestamp() for t in _bar_ts)
-
-    basis_map = build_exec_basis_by_day(day_min_bars, plan, tzinfo=tz)
-    basis = basis_map.get(day)
+    day = spec.day_key(a)
+    day_min_bars = [x for x in min_bars if _day_key(x.get("ts"), spec) == day]
+    bar_ts = [t for x in day_min_bars
+              for t in [EK.to_aware_dt(x.get("ts"), tz)]
+              if t is not None and t.timestamp() <= now_ts]
+    if bar_ts:
+        ctx["exec_last_bar_ts"] = max(t.timestamp() for t in bar_ts)
     daily_bars = _fetch_bars(ctx, "bar_daily", sym, a - timedelta(days=10), b + timedelta(days=1))
-    by_day_daily = {_day_key(x.get("ts"), spec): x for x in daily_bars}
-    daily = by_day_daily.get(day) or {}
-    days_sorted = sorted(d for d in by_day_daily if d and d < str(day))
-    prev_close = float(by_day_daily[days_sorted[-1]].get("close") or 0) if days_sorted else 0.0
-
-    is_vwap = intent.get("exec_policy") == "next_vwap"
-    is_next_open = intent.get("exec_policy") == "next_open"
-    anchor_cutoff = (b + OPEN_DELAY) if is_next_open else b
-    anchor_px = _open_anchor_price(day_min_bars, spec, day, anchor_cutoff, now_dt)
-    daily_open = float(daily.get("open") or 0)
-    day_open = anchor_px or (daily_open if daily_open > 0 else None)
-
-    if basis is not None and basis.get("suspended") and not is_next_open:
-        return {"exec_price": None, "basis": "open", "exec_fallback": "",
-                "fallback_reason": "suspended", "exec_high": None, "exec_low": None,
-                "exec_ref_close": prev_close, "suspended": True}
-    if is_vwap and basis is not None and basis.get("basis") == "vwap" and basis.get("vwap"):
-        return {"exec_price": float(basis["vwap"]), "basis": "vwap", "exec_fallback": "",
-                "fallback_reason": basis.get("fallback_reason") or "",
-                "exec_high": basis.get("high"), "exec_low": basis.get("low"),
-                "exec_ref_close": prev_close, "suspended": False}
-
-    ctx["exec_basis_fallback"] = True
-    if is_next_open:
-        price = day_open
-    else:
-        price = float((basis or {}).get("open") or 0) or day_open
-    fb = "open" if is_vwap else ""
-    fb_reason = (basis or {}).get("fallback_reason") or (
-        "no_minute_bars" if basis is None else "open_basis")
-    if not price or price <= 0:
-        return {"exec_price": None, "basis": "open", "exec_fallback": fb,
-                "fallback_reason": fb_reason, "exec_high": None, "exec_low": None,
-                "exec_ref_close": prev_close, "suspended": False}
-    return {"exec_price": float(price), "basis": "open", "exec_fallback": fb,
-            "fallback_reason": fb_reason,
-            "exec_high": (basis or {}).get("high"), "exec_low": (basis or {}).get("low"),
-            "exec_ref_close": prev_close, "suspended": False}
+    info = EK.compute_window_basis(
+        policy=intent.get("exec_policy") or plan.policy,
+        minute_bars=min_bars, day=day or "", daily_bars=daily_bars,
+        execute_by=intent["execute_by"], sessions=list(plan.sessions or []),
+        vwap_minutes=plan.vwap_minutes, tzinfo=tz, now=now_dt,
+        day_key_fn=lambda ts: _day_key(ts, spec),
+        open_sessions=list(spec.sessions or []))
+    ctx["exec_basis_fallback"] = bool(info.get("fallback_reason"))
+    return info
 
 
 def _limit_locked(action: str, price: float, high, low, ref_close: float) -> bool:
-    if not ref_close or high is None or low is None or float(high) != float(low) or float(high) <= 0:
-        return False
-    one_word = float(high)
-    return (action == "BUY" and one_word > ref_close and price >= one_word) or (
-        action == "SELL" and one_word < ref_close and price <= one_word)
+    return EK.is_limit_locked(action, price, high, low, ref_close)
 
 
 CMD_VALID_S = 20.0
@@ -277,7 +206,7 @@ def _lot_size_of(symbol: str, market: str) -> int:
 
 
 def _account_cash_held(strategy) -> tuple[float, float]:
-    provider = getattr(strategy, "_bt_portfolio_provider", None)
+    provider = getattr(strategy, "portfolio_provider", None)
     if callable(provider):
         try:
             vals = provider()
@@ -300,38 +229,34 @@ def _account_cash_held(strategy) -> tuple[float, float]:
 def _resolve_volume(strategy, intent: dict, exec_price: float, *, market: str,
                     lot_size: float = 100, cash: float | None = None,
                     held: float | None = None) -> float:
-    """纯数量计算：不改 strategy._execution_rules，不调 strategy._resolve_volume，异常 fail-closed 0。"""
+    """纯数量计算：委托 kernel.resolve_intent_volume，异常 fail-closed 0。"""
     try:
-        vt = intent.get("volume_type") or "SHARES"
-        if vt == "SHARES" and intent.get("volume_explicit"):
-            return float(intent["volume_explicit"])
+        vt = str(intent.get("volume_type") or "SHARES").upper()
+        if cash is None or held is None:
+            c0, h0 = _account_cash_held(strategy)
+            cash = c0 if cash is None else cash
+            held = h0 if held is None else held
         rules = {
             "volume_type": vt,
             "volume": intent["volume"] if intent.get("volume") is not None else 100,
             "volume_pct": intent["volume_pct"] if intent.get("volume_pct") is not None else 10,
         }
-        if vt != "SHARES" or cash is None or held is None:
-            if vt == "SHARES" and cash is None and held is None:
-                cash, held = 0.0, 0.0
-            else:
-                c0, h0 = _account_cash_held(strategy)
-                cash = c0 if cash is None else cash
-                held = h0 if held is None else held
-        return float(resolve_volume_from_rules(
-            rules, intent["action"], float(exec_price), float(cash or 0.0), float(held or 0.0),
-            market == "crypto", lot_size=max(1, int(lot_size or 100))))
+        return EK.resolve_intent_volume(
+            volume_explicit=intent.get("volume_explicit"), rules=rules,
+            action=intent["action"], price=float(exec_price),
+            cash=float(cash or 0.0), sellable=float(held or 0.0),
+            is_crypto=(market == "crypto"), lot_size=max(1, int(lot_size or 100)))
     except Exception as e:
         logger.warning("意图数量解析失败（fail-closed 0）: %s", e)
         return 0.0
 
 
 def _signal_from_intent(intent: dict, *, action=None, volume: float = 0,
-                        price: float = 0, audit: str = ""):
+                        price: float = 0, exec_meta: dict | None = None):
     sig = Signal(action=Action[action or intent["action"]], volume=volume, price=price,
-                 reason=str(intent.get("reason") or "")[:400])
+                 reason=str(intent.get("reason") or "")[:400], exec_meta=exec_meta)
     sig.price_type = intent.get("price_type") or "LIMIT"
     sig.order_validity = intent.get("order_validity") or "DAY"
-    sig._exec_audit = audit
     sig.intent_id = int(intent["id"]) if intent.get("id") is not None else None
     sig.slice_index = intent.get("slice_index")
     return sig
@@ -354,21 +279,20 @@ def _execute_paper(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpe
                         iid, fill["volume"], fill["price"])
             return "done"
         return ""
-    is_open = intent.get("exec_policy") == "next_open"
     b = _parse_dt(intent["execute_by"])
     if b is None:
         return ""
-    deadline = b + timedelta(seconds=(OPEN_GRACE_S if is_open else GRACE_S))
+    deadline = b + timedelta(seconds=GRACE_S)
     if now > deadline:
         return _exp("window_missed")
     a = _parse_dt(intent["execute_after"]) or b
     sess0 = _parse_dt(plan.sessions[0][0]) if plan.sessions else a
-    ready_at = (b + OPEN_DELAY) if is_open else max(b, sess0)
+    ready_at = max(b, sess0)
     if now < ready_at:
         return ""
     if info is None:
         info = window_basis(intent, plan, spec, ctx, now=now)
-    if info.get("suspended") and not is_open:
+    if info.get("suspended"):
         return _exp("suspended")
     price = info.get("exec_price")
     if price is None or float(price) <= 0:
@@ -410,15 +334,18 @@ def _execute_paper(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpe
         return ""
 
     exec_ts = aware_iso(now, spec.tzinfo())
-    audit = EI.reason_tag(iid, exec_ts=exec_ts, basis=info["basis"],
-                          exec_fallback=info["exec_fallback"],
-                          signal_ts=str(intent.get("knowledge_ts") or ""))
-    sig = _signal_from_intent(intent, volume=vol, price=price, audit=audit)
+    kts = str(intent.get("knowledge_ts") or "")
+    meta = EK.make_exec_meta(
+        intent_id=iid, policy=intent.get("exec_policy") or plan.policy,
+        basis=info["basis"], exec_fallback=info["exec_fallback"],
+        knowledge_ts=kts, signal_ts=kts, exec_ts=exec_ts,
+        fallback_reason=info.get("fallback_reason") or "")
+    sig = _signal_from_intent(intent, volume=vol, price=price, exec_meta=meta)
     sig.slice_index = None
     err = None
     ret = None
     try:
-        ret = strategy.place_order(sig, _exec_gateway_bypass=True)
+        ret = strategy.execute_order_now(sig)
     except Exception as e:
         err = e
         logger.warning("EXEC_INTENT paper 下单异常 id=%s: %s", iid, e)
@@ -467,21 +394,7 @@ def _slice_due_times(plan: ExecutionPlan, slices: int) -> list[datetime]:
 
 def _slice_volumes(total: float, slices: int, *, is_crypto: bool,
                    lot_size: float = 100) -> list[float]:
-    """整手商余切片：每片 >=lot 且 sum==整手对齐总量（杜绝四舍五入负尾片超买）。"""
-    if slices <= 0 or total <= 0:
-        return []
-    n_in = int(slices)
-    if is_crypto:
-        v = total / n_in
-        return [v] * (n_in - 1) + [total - v * (n_in - 1)]
-    lot = max(1, int(lot_size or 100))
-    aligned = int(total // lot) * lot
-    if aligned <= 0:
-        return []
-    total_lots = aligned // lot
-    n = min(n_in, total_lots)
-    base, rem = divmod(total_lots, n)
-    return [float((base + 1) * lot if i < rem else base * lot) for i in range(n)]
+    return EK.slice_volumes(total, slices, is_crypto=is_crypto, lot_size=lot_size)
 
 
 def _elapsed_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec,
@@ -493,10 +406,10 @@ def _elapsed_basis(intent: dict, plan: ExecutionPlan, spec: MarketSpec,
     tz = spec.tzinfo()
     elapsed = []
     for b in bars:
-        dt = _bar_ts_aware(b.get("ts"), tz)
+        dt = EK.to_aware_dt(b.get("ts"), tz)
         if dt is not None and a <= dt <= now:
             elapsed.append(b)
-    elapsed.sort(key=lambda b: _bar_ts_aware(b.get("ts"), tz))
+    elapsed.sort(key=lambda b: EK.to_aware_dt(b.get("ts"), tz))
     pos_bars = [b for b in elapsed
                 if float(b.get("volume") or 0) > 0 and float(b.get("close") or 0) > 0]
     if pos_bars:
@@ -566,20 +479,23 @@ def _execute_live(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpec
     is_crypto = (spec.market == "crypto")
     ref_close = float(info.get("exec_ref_close") or 0)
 
+    is_open = intent.get("exec_policy") == "next_open"
+    _info = info or {}
+    open_px = float(_info.get("exec_price") or 0) if is_open else 0.0
     planned = float(intent.get("planned_volume") or 0)
     if planned <= 0:
-        e_px, _, _ = _elapsed_basis(intent, plan, spec, ctx, now)
+        e_px, _, _ = (open_px, _info.get("exec_high"), _info.get("exec_low")) if is_open \
+            else _elapsed_basis(intent, plan, spec, ctx, now)
         p = e_px if e_px > 0 else ref_close
         planned = _resolve_volume(ctx["strategy"], intent, p, market=spec.market,
                                   lot_size=lot)
-    is_open = intent.get("exec_policy") == "next_open"
     b = _parse_dt(intent["execute_by"])
-    if is_open and b is not None:
-        vols = _slice_volumes(planned, 1, is_crypto=is_crypto, lot_size=lot)
-        due = [b + OPEN_DELAY]
+    vols = _slice_volumes(planned, max(1, int(plan.slices or 1)),
+                          is_crypto=is_crypto, lot_size=lot)
+    if is_open:
+        # 批240：与 paper 同以窗口末 b(09:31) 为首根分钟 bar 收盘就绪点，杜绝 09:30 未落表时错失
+        due = [b] if b is not None else []
     else:
-        vols = _slice_volumes(planned, max(1, int(plan.slices or 1)),
-                              is_crypto=is_crypto, lot_size=lot)
         due = _slice_due_times(plan, len(vols)) if vols else []
         if due:
             while len(due) < len(vols):
@@ -607,7 +523,13 @@ def _execute_live(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpec
         if (ctx.get("closing") and ctx["closing"].is_set()) or (
                 ctx.get("stop_check") and ctx["stop_check"]()):
             break
-        px, hi, lo = _elapsed_basis(intent, plan, spec, ctx, now)
+        if is_open:
+            # 批240：next_open 与 paper/回测同核取 kernel open 锚（含首根分钟 high/low 保护带）
+            px, hi, lo = open_px, _info.get("exec_high"), _info.get("exec_low")
+            basis = _info.get("basis") or "open"
+        else:
+            px, hi, lo = _elapsed_basis(intent, plan, spec, ctx, now)
+            basis = "elapsed"
         if px <= 0:
             logger.warning("EXEC_INTENT live 切片无有效价 id=%s k=%s（下轮再试）", iid, k)
             continue
@@ -618,15 +540,18 @@ def _execute_live(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpec
 
         not_after_dt = now + timedelta(seconds=CMD_VALID_S)
         try:
-            audit = EI.reason_tag(
-                iid, exec_ts=aware_iso(now, spec.tzinfo()), basis="elapsed",
-                exec_fallback=(info or {}).get("exec_fallback") or "",
-                signal_ts=str(intent.get("knowledge_ts") or "")) + f" slice={k+1}/{len(vols)}"
-            sig = _signal_from_intent(intent, volume=float(v), price=float(px), audit=audit)
+            kts = str(intent.get("knowledge_ts") or "")
+            meta = EK.make_exec_meta(
+                intent_id=iid, policy=intent.get("exec_policy") or plan.policy,
+                basis=basis,
+                exec_fallback=_info.get("exec_fallback") or "",
+                knowledge_ts=kts, signal_ts=kts,
+                exec_ts=aware_iso(now, spec.tzinfo()), slice_index=k,
+                fallback_reason=_info.get("fallback_reason") or "")
+            sig = _signal_from_intent(intent, volume=float(v), price=float(px), exec_meta=meta)
             sig.intent_id = iid
             sig.slice_index = k
             sig.not_after_ts = not_after_dt.timestamp()
-            sig.reason = (sig.reason + f" | intent_id={iid} slice={k+1}/{len(vols)}").strip()
         except Exception as e:
             logger.warning("EXEC_INTENT 构造切片信号失败 id=%s k=%s: %s", iid, k, e)
             continue
@@ -636,7 +561,7 @@ def _execute_live(ctx: dict, intent: dict, plan: ExecutionPlan, spec: MarketSpec
             continue
         sid = None
         try:
-            sid = strategy.place_order(sig, _exec_gateway_bypass=True)
+            sid = strategy.execute_order_now(sig)
         except Exception as e:
             logger.warning("EXEC_INTENT live 切片异常 id=%s k=%s: %s", iid, k, e)
         if sid is not None:
@@ -784,21 +709,20 @@ def run_once(ctx: dict, *, now: datetime | None = None) -> dict:
                 a, b = _parse_dt(intent.get("execute_after")), _parse_dt(intent.get("execute_by"))
                 if a is None or b is None:
                     continue
-                is_open = intent.get("exec_policy") == "next_open"
-                eff_b = b + OPEN_DELAY if is_open else b
-                settle_from = (eff_b + timedelta(seconds=15.0)) if is_open else b
                 cache = ctx.setdefault("_win_basis_cache", {})
                 info = None
 
-                if now < settle_from and not intent.get("stop_reason"):
-                    if now < a:
+                is_open = intent.get("exec_policy") == "next_open"
+                within_submit = (now <= b + timedelta(seconds=GRACE_S)) if is_open else (now < b)
+                if within_submit and not intent.get("stop_reason"):
+                    if now < (b if is_open else a):
                         continue
                     if iid not in cache or now_ts - float(cache[iid][0]) >= 15.0:
                         info = window_basis(intent, plan, spec, ctx, now=now)
                         cache[iid] = (now_ts, info)
                     else:
                         info = cache[iid][1]
-                    if info.get("suspended") and not is_open:
+                    if info.get("suspended"):
                         pl = (float(intent["planned_volume"])
                               if intent.get("planned_volume") and float(intent["planned_volume"]) > 0
                               else None)

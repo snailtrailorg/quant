@@ -318,7 +318,7 @@ class MarketSpec:
         return []
 
     def next_open_window(self, ts) -> tuple[str, str] | None:
-        """下一交易日集合竞价挂单窗（A股 09:15-09:25）；无竞价则用连续竞价首段起点起 1 分钟窗。"""
+        """下一交易日首个连续竞价 open 段起点起 1 分钟窗（A股 09:30-09:31，不取集合竞价）。"""
         tz = self.tzinfo()
         dt = _to_dt(ts, tz)
         if dt is None:
@@ -328,25 +328,6 @@ class MarketSpec:
             day = base_day + timedelta(days=offset)
             if not self.is_trading_day(day):
                 continue
-            segs = [(s.get("phase"), str(s.get("start", "")), str(s.get("end", "")))
-                    for s in (self.sessions or [])]
-            def _mins(txt: str) -> int | None:
-                try:
-                    p = txt.split(":")
-                    return int(p[0]) * 60 + int(p[1])
-                except (ValueError, IndexError):
-                    return None
-            day_start = datetime.combine(day, time(0, 0), tzinfo=tz)
-            auction = next(((_mins(a), _mins(b)) for p, a, b in segs
-                            if p == "auction" and _mins(a) is not None and _mins(b) is not None), None)
-            if auction is not None:
-                a, b = auction
-                pre = next((_mins(pa) for p, pa, _pb in segs
-                            if p == "pre" and _mins(pa) is not None and _mins(pa) < a
-                            and (a - _mins(pa)) <= 10), None)
-                start_m = pre if pre is not None else a
-                return ((day_start + timedelta(minutes=start_m)).isoformat(timespec="seconds"),
-                        (day_start + timedelta(minutes=b)).isoformat(timespec="seconds"))
             opens = self._open_segments(day)
             if opens:
                 o, c = opens[0]

@@ -21,9 +21,10 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
     "pending": frozenset({"pending", "executing", "done", "expired", "cancelled", "failed"}),
     "executing": frozenset({"executing", "done", "expired", "cancelled", "failed"}),
 }
+# 与 strategy_framework.execution_kernel 纯常量逐字同构（层1 持久化侧）
 EXPIRE_REASONS = frozenset({
     "window_missed", "suspended", "no_price", "no_volume_or_sellable",
-    "risk_rejected", "limit_lock", "no_session",
+    "risk_rejected", "limit_lock", "no_session", "insufficient_funds_or_position",
 })
 
 _COLS = (
@@ -216,13 +217,6 @@ def intent_metrics(task_id: int, *, now: datetime | None = None) -> dict:
     }
 
 
-def reason_tag(intent_id: int, *, exec_ts: str, basis: str,
-               exec_fallback: str = "", signal_ts: str = "") -> str:
-    """结构化审计串（写 paper_trade_log.reason 与 live order.reason，便于无 schema 变更排障）。"""
-    return (f"intent_id={intent_id} exec_ts={exec_ts} basis={basis} "
-            f"exec_fallback={exec_fallback} signal_ts={signal_ts}")
-
-
 def signals_key(intent_id: int) -> str:
     return f"exec:intent:signals:{intent_id}"
 
@@ -298,7 +292,7 @@ SLICE_STATUS = frozenset({"claiming", "submitted", "rejected", "aborted"})
 
 _WAL_SQL_COLS = (
     "strategy_id,symbol,action,volume,price,signal_id,status,account_code,"
-    "bar_fingerprint,intent_id,slice_index,error"
+    "bar_fingerprint,intent_id,slice_index,error,exec_meta"
 )
 
 
@@ -306,6 +300,7 @@ def _wal_vals(order: dict, signal_id: int | None, account_code: str, status: str
               intent_id: int | None, slice_index: int | None,
               bar_fingerprint: dict | None, error: str | None) -> tuple:
     from src.data_platform.jsonb import jsonb
+    _meta = order.get("exec_meta")
     return (
         order.get("strategy_id"), order.get("symbol"), order.get("action"),
         int(order.get("volume", 0) or 0), float(order.get("price", 0) or 0),
@@ -313,6 +308,7 @@ def _wal_vals(order: dict, signal_id: int | None, account_code: str, status: str
         int(intent_id) if intent_id is not None else None,
         int(slice_index) if slice_index is not None else None,
         (str(error)[:500] if error is not None else None),
+        jsonb(_meta) if _meta else None,
     )
 
 
@@ -321,7 +317,7 @@ def _insert_wal_row(conn, *, order: dict, signal_id: int | None, account_code: s
                     bar_fingerprint: dict | None, error: str | None = None) -> int:
     cur = conn.execute(
         f"INSERT INTO order_log ({_WAL_SQL_COLS}) VALUES "
-        f"({','.join(['%s'] * 12)}) RETURNING id",
+        f"({','.join(['%s'] * 13)}) RETURNING id",
         _wal_vals(order, signal_id, account_code, status, intent_id, slice_index,
                   bar_fingerprint, error))
     return int(cur.fetchone()[0])

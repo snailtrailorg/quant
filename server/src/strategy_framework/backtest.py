@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import threading
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -16,39 +15,25 @@ from typing import Callable
 import numpy as np
 
 from .adapters import ExecutionAdapter, Order, Position
-from .execution_policy import ExecutionPlan, resolve_execution_plan
-from .strategy import Action, Signal, Strategy, StrategyConfig
+from .execution_kernel import (
+    EXPIRE_REASONS, INTENT_TERMINAL_STATES,
+    Intent as BacktestIntent, basis_from_aggregates, bar_close_ts,
+    make_exec_meta, make_intent_metrics, resolve_intent_volume, to_aware_dt,
+)
+from .execution_policy import resolve_execution_plan
+from .execution_rules import resolve_volume_from_rules
+from .strategy import Signal, Strategy, StrategyConfig
+from .tick_policy import assert_backtest_allowed, is_tick_triggered_signal
 from src.quant_common.event_sources import normalize_source
 from src.quant_common.markets import MARKET_EXECUTION_DEFAULTS, market_of_symbol   # 批203/236：市场派生与 T+N 兜底声明
-from src.data_platform.specs import InstrumentSpec, MarketSpec
+from src.data_platform.specs import InstrumentSpec, MarketSpec, lot_size_of
 
 logger = logging.getLogger("backtest")
-_patch_lock = threading.Lock()
 
 
 def _bar_ts_aware(ts, tzinfo):
-    """bar 事件 ts → 市场时区 aware datetime；naive 按市场时区解释（非 UTC）。"""
-    if isinstance(ts, datetime):
-        dt = ts
-    else:
-        s = str(ts or "").strip().replace("Z", "+00:00")
-        if not s:
-            return None
-        try:
-            dt = datetime.fromisoformat(s)
-        except ValueError:
-            dt = None
-            for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-                try:
-                    dt = datetime.strptime(s, fmt)
-                    break
-                except ValueError:
-                    continue
-            if dt is None:
-                return None
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=tzinfo)
-    return dt.astimezone(tzinfo)
+    """兼容入口：委托层2纯内核 to_aware_dt（bar 事件 ts → 市场时区 aware datetime）。"""
+    return to_aware_dt(ts, tzinfo)
 
 
 def _iso_ts(dt) -> str:
@@ -76,26 +61,6 @@ def _close_anchor_ts(bar_ts, spec) -> datetime | None:
 
 
 @dataclass
-class BacktestIntent:
-    """回测待执行意图（批236；字段与方案 §3.3 exec_intent 同构，批237 可复用）。"""
-    intent_key: str
-    task_id: str
-    source: str
-    event_ts: str
-    knowledge_ts: str
-    seq: int
-    action: str
-    rules: dict
-    reason: str
-    plan: ExecutionPlan
-    status: str = "pending"       # pending | done | expired
-    expire_reason: str = ""
-    planned_volume: float = 0.0
-    filled_volume: float = 0.0
-    signal_ts: str = ""
-
-
-@dataclass
 class Trade:
     """一笔成交。"""
     ts: datetime
@@ -107,6 +72,7 @@ class Trade:
     signal_ts: str = ""       # 批236：信号知识时刻（与成交时刻双记）
     basis: str = ""           # 批236：vwap | open | current
     exec_fallback: str = ""   # 批236："" | "open"
+    exec_meta: dict | None = None  # 批240：结构化执行审计元数据
 
 
 @dataclass
@@ -275,7 +241,6 @@ class BacktestEngine:
         import copy as _copy
         _cfg_eff = _copy.copy(config)
         _cfg_eff.execution_rules = _rules
-        from .tick_policy import assert_backtest_allowed
         try:
             assert_backtest_allowed(config)
         except ValueError as _e:
@@ -365,9 +330,7 @@ class BacktestEngine:
         frozen: list[tuple[str, float]] = []  # [(buy_day_key, volume)]，按业务日冻结
         day_state = {"day": ""}
 
-        # 回测模式：跳过风控（monkey-patch，线程安全）；数量由执行规则在策略层解析（与实盘同口径）
-        import src.strategy_framework.strategy as strat_mod
-        original_place_order = strat_mod.Strategy.place_order
+        # 回测模式：跳过风控（实例级 order_dispatcher，零全局类修改）；数量由执行规则在策略层解析
         cash = self.initial_capital
         position = 0
 
@@ -391,72 +354,75 @@ class BacktestEngine:
             frozen[:] = kept   # 剪除已解冻条目，避免长回测 O(N²)
             return total
 
-        strategy._bt_portfolio_provider = lambda: (cash, max(0, position - _frozen_qty(day_state["day"])))
+        strategy.portfolio_provider = lambda: (cash, max(0, position - _frozen_qty(day_state["day"])))
 
-        def _bt_place_order(self, sig: Signal):
+        def _bt_dispatch_order(st: Strategy, sig: Signal):
+            """批240：回测实例级下单分派器（替代全局 Strategy.place_order monkey-patch）。"""
             nonlocal intent_seq
-            vol = getattr(sig, "volume", None)
-            if vol is None:
-                vol = shares_per_trade
-            if not vol or vol <= 0:
-                logger.warning("回测信号数量<=0，丢弃: %s %s (%s)", self.symbol, sig.action.name, sig.reason)
-                return
-            src = getattr(self, "_bt_event_source", "") or _source_default
+            src = sig.origin_source or getattr(st, "_exec_event_source", "") or _source_default
             cur_bar_dt = _bar_ts_aware(adapter._current_bar.get("ts"), _tz)
-            kts = getattr(self, "_bt_event_knowledge_ts", "") or _iso_ts(cur_bar_dt)
-            # auto：仅 bar_daily 走市场延迟默认；盘中/legacy 源沿用即时成交口径（零回归）
-            # 盘中 auto/immediate 不经 resolve_execution_plan 的「闭市归一 next_open」——
-            # 既有分钟/legacy 回测 bar 常在合成/非连续时段，必须同 bar 收盘成交
-            timing = _rules["exec_timing"]
+            kts = sig.origin_knowledge_ts or getattr(st, "_exec_knowledge_ts", "") or _iso_ts(cur_bar_dt)
+            event_ts = sig.origin_event_ts or _iso_ts(cur_bar_dt)
             try:
-                if src != "bar_daily" and timing in ("", "immediate"):
-                    plan = ExecutionPlan(
-                        policy="immediate", knowledge_ts=kts, execute_after=kts,
-                        execute_by=kts, sessions=[(kts, kts)], vwap_minutes=0,
-                        price_basis="current", slices=1)
-                else:
-                    plan = resolve_execution_plan(
-                        _market, src, kts, exec_timing=timing,
-                        exec_vwap_min=_rules["exec_vwap_min"], spec=spec)
+                plan = resolve_execution_plan(
+                    _market, src, kts, exec_timing=_rules["exec_timing"],
+                    exec_vwap_min=_rules["exec_vwap_min"], spec=spec,
+                    tick_signal=is_tick_triggered_signal(config))
             except ValueError as e:
-                _log_fn(f"EXEC_INTENT REJECT {self.symbol} {sig.action.name} source={src} kts={kts}: {e}", "error")
+                _log_fn(f"EXEC_INTENT REJECT {st.symbol} {sig.action.name} source={src} kts={kts}: {e}", "error")
                 return
+            vol_explicit = (float(sig.volume) if getattr(sig, "vol_explicit", False) and sig.volume else None)
             if plan.policy == "immediate":
-                # T+1 业务日冻结：当日买入不可卖（按日冻结，次日释放）
-                if sig.action.name == "SELL" and _t_plus > 0:
-                    sellable = max(0, position - _frozen_qty(day_state["day"]))
-                    if vol > sellable:
-                        _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {vol}，T+{_t_plus} 冻结）",
-                                "warning")
-                        vol = sellable
-                    if vol <= 0:
-                        return
-                order = Order(
-                    symbol=self.symbol,
-                    action=sig.action.name,
-                    volume=vol,
-                    price=sig.price or adapter._current_bar.get("close", 0),
-                )
-                adapter.send_order(order)
+                base_px = float(sig.price or adapter._current_bar.get("close", 0) or 0)
+                sellable = max(0.0, position - _frozen_qty(day_state["day"]))
+                is_crypto = st._is_crypto()
+                lot = lot_size_of(config.symbol, _market)
+                raw_req = (vol_explicit if vol_explicit is not None else float(resolve_volume_from_rules(
+                    _rules, sig.action.name, base_px, cash, sellable, is_crypto, lot_size=lot)))
+                if sig.action.name == "SELL" and _t_plus > 0 and raw_req > sellable:
+                    _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {raw_req}，T+{_t_plus} 冻结）",
+                            "warning")
+                vol = resolve_intent_volume(
+                    volume_explicit=vol_explicit, rules=_rules, action=sig.action.name,
+                    price=base_px, cash=cash, sellable=sellable,
+                    is_crypto=is_crypto, lot_size=lot)
+                if not vol or vol <= 0:
+                    logger.warning("回测信号数量<=0，丢弃: %s %s (%s)", st.symbol, sig.action.name, sig.reason)
+                    return
+                exec_ts_val = to_aware_dt(plan.execute_after, _tz) or cur_bar_dt
+                _meta = make_exec_meta(
+                    policy="immediate", basis="current",
+                    knowledge_ts=kts, signal_ts=kts, exec_ts=_iso_ts(exec_ts_val))
+                n_before = len(adapter.trades)
+                adapter.send_order(Order(symbol=st.symbol, action=sig.action.name,
+                                         volume=vol, price=base_px,
+                                         reason=str(sig.reason or ""), exec_meta=_meta),
+                                   exec_ts=exec_ts_val)
+                if len(adapter.trades) > n_before:
+                    _t = adapter.trades[-1]
+                    _t.signal_ts = kts
+                    _t.basis = "current"
+                    _t.exec_meta = _meta
                 return
             intent_seq += 1
-            event_ts = _iso_ts(cur_bar_dt)
             intent = BacktestIntent(
                 intent_key=hashlib.sha256(
                     f"{config.id}|{src}|{event_ts}|{sig.action.name}|{intent_seq}".encode()
                 ).hexdigest(),
-                task_id=str(config.id), source=src, event_ts=event_ts, knowledge_ts=kts,
-                seq=intent_seq, action=sig.action.name, rules=dict(_rules),
-                reason=str(sig.reason or ""), plan=plan, signal_ts=kts,
+                plan=plan, action=sig.action.name,
+                task_id=str(config.id), strategy_id=str(config.id or ""),
+                symbol=str(config.symbol or ""), market=_market,
+                source=src, event_ts=event_ts, knowledge_ts=kts,
+                signal_ts=kts, seq=intent_seq, volume_explicit=vol_explicit,
+                rules=dict(_rules), reason=str(sig.reason or ""),
             )
             intents.append(intent)
             intent_stats["created"] += 1
-            _log_fn(f"EXEC_INTENT CREATE key={intent.intent_key[:12]} {self.symbol} "
+            _log_fn(f"EXEC_INTENT CREATE key={intent.intent_key[:12]} {st.symbol} "
                     f"{intent.action} source={src} kts={kts} policy={plan.policy} "
                     f"execute_after={plan.execute_after} execute_by={plan.execute_by}", "info")
 
-        with _patch_lock:
-            strat_mod.Strategy.place_order = _bt_place_order
+        strategy.order_dispatcher = _bt_dispatch_order
 
         # 回测日志（ptrade 批 1）：显式收集器——run_logs 是 run 局部变量，strategy._log_fn 注入收集，
         # 无全局 handler/contextvar/setLevel 共享状态，进程内并发天然安全
@@ -480,16 +446,21 @@ class BacktestEngine:
             accounted: dict[int, Trade] = {}  # id→Trade 强引用配账（防 id 复用 + deferred ts!=bar.ts）
 
             def _dispatch_event(source: str, ts: str, payload: dict):
-                """事件入口：同步写 origin（source/knowledge_ts）供 _bt_place_order 消费。"""
+                """事件入口：绑定显式 origin（盘中 bar=收盘时刻；日线=收盘锚点）。"""
                 aware = _bar_ts_aware(ts, _tz)
-                kts = _iso_ts(aware) if aware is not None else str(ts or "")
-                strategy._bt_event_source = source
-                strategy._bt_event_knowledge_ts = kts
+                kts = _iso_ts(bar_close_ts(ts, source, _tz)) if aware is not None else str(ts or "")
+                strategy.bind_event_origin(source, _iso_ts(aware) or str(ts or ""), kts)
                 strategy.process_event(strategy._make_event(source, kts, payload))
 
             def _expire_intent(intent: BacktestIntent, reason: str):
-                intent.status = "expired"
-                intent.expire_reason = reason
+                if intent.status in INTENT_TERMINAL_STATES:
+                    return
+                if reason not in EXPIRE_REASONS:
+                    orig_reason = reason
+                    reason = ("limit_lock" if "limit" in str(reason)
+                              else "suspended" if "suspend" in str(reason) else "window_missed")
+                    _log_fn(f"EXEC_INTENT EXPIRE reason 归一 {orig_reason}->{reason}", "warning")
+                intent.transition("expired", expire_reason=reason)
                 intent_stats["expired"] += 1
                 _log_fn(f"EXEC_INTENT EXPIRE key={intent.intent_key[:12]} {config.symbol} "
                         f"{intent.action} policy={intent.plan.policy} reason={reason} "
@@ -549,45 +520,46 @@ class BacktestEngine:
                         continue
                     if target is None or (bar_day and target > bar_day):
                         continue
-                    # 分钟驱动：窗口未走完（bar_ts < execute_by）不提前成交
-                    if not _daily_driven and bar_dt is not None and exec_ts is not None and bar_dt < exec_ts:
+                    # 分钟驱动：窗口未走完（当前 bar 收盘 < execute_by）不提前成交（防全窗 VWAP 前视）
+                    _freq = str(bar.get("freq") or (bars[0].get("freq", "1min") if bars else "1min")).lower()
+                    cur_close = bar_close_ts(bar.get("ts"), _freq, _tz) or bar_dt
+                    if not _daily_driven and cur_close is not None and exec_ts is not None and cur_close < exec_ts:
                         continue
+                    intent.transition("executing")
                     basis = (exec_basis_by_day or {}).get(bar_day)
-                    if basis is not None and basis.get("suspended"):
+                    anchor_open = (basis or {}).get("open")
+                    if intent.plan.policy == "next_open" and not anchor_open and not _daily_driven:
+                        _bdt = _bar_ts_aware(bar.get("ts"), _tz)
+                        if _bdt is not None:
+                            _l = _bdt.astimezone(_tz)
+                            _hm = _l.hour * 60 + _l.minute
+                            if 9 * 60 + 30 <= _hm <= 9 * 60 + 31 and float(bar.get("open") or 0) > 0:
+                                anchor_open = float(bar["open"])
+                    info = basis_from_aggregates(
+                        policy=intent.plan.policy, agg=basis, anchor_open=anchor_open,
+                        daily_open=bar.get("open"), prev_close=ref_close)
+                    if info.get("suspended"):
                         _expire_intent(intent, "suspended")
                         continue
-                    is_vwap = intent.plan.policy == "next_vwap"
-                    fallback_reason = ((basis or {}).get("fallback_reason")
-                                       or ("no_minute_bars" if basis is None else "open_basis"))
-                    if is_vwap and basis and basis.get("basis") == "vwap" and basis.get("vwap"):
-                        exec_price = float(basis["vwap"])
-                        exec_basis = "vwap"
-                        exec_fallback = ""
-                    else:
-                        # open 降级：有分钟基准取分钟 open；无分钟基准取当日日线 open
-                        raw = (basis or {}).get("open")
-                        exec_price = float(raw or 0) or float(bar.get("open") or 0)
-                        exec_basis = "open"
-                        exec_fallback = "open" if is_vwap else ""
-                    if exec_price <= 0:
+                    exec_price = info.get("exec_price")
+                    if not exec_price or exec_price <= 0:
                         _expire_intent(intent, "no_price")
                         continue
-                    sellable = max(0, position - _frozen_qty(bar_day))
-                    tmp_sig = Signal(action=Action.BUY if intent.action == "BUY" else Action.SELL,
-                                     volume=0)
-                    try:
-                        vol = strategy._resolve_volume(tmp_sig, exec_price)
-                    except Exception as e:
-                        _expire_intent(intent, f"volume_resolve_failed:{e}")
-                        continue
-                    raw_vol = vol
-                    if intent.action == "SELL":
-                        vol = min(vol, sellable)
-                        if raw_vol > vol:
-                            _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {raw_vol}，T+{_t_plus} 冻结）",
-                                    "warning")
-                    if not strategy._is_crypto():
-                        vol = int(vol)
+                    exec_basis = info["basis"]
+                    exec_fallback = info["exec_fallback"]
+                    fallback_reason = info["fallback_reason"]
+                    sellable = max(0.0, position - _frozen_qty(bar_day))
+                    lot = lot_size_of(config.symbol, _market)
+                    raw_vol = (intent.volume_explicit if intent.volume_explicit is not None else float(
+                        resolve_volume_from_rules(intent.rules, intent.action, exec_price,
+                                                  cash, sellable, strategy._is_crypto(), lot_size=lot)))
+                    vol = resolve_intent_volume(
+                        volume_explicit=intent.volume_explicit, rules=intent.rules,
+                        action=intent.action, price=exec_price, cash=cash,
+                        sellable=sellable, is_crypto=strategy._is_crypto(), lot_size=lot)
+                    if intent.action == "SELL" and raw_vol > sellable:
+                        _log_fn(f"EXEC_INTENT SELL 截断到可卖仓 {sellable}（请求 {raw_vol}，T+{_t_plus} 冻结）",
+                                "warning")
                     if vol <= 0:
                         _expire_intent(intent, "no_volume_or_sellable")
                         continue
@@ -597,7 +569,12 @@ class BacktestEngine:
                     exec_low = float(exec_low) if exec_low is not None else bar.get("low")
                     before_rej = len(adapter.rejected_limit)
                     oid = adapter.send_order(
-                        Order(symbol=config.symbol, action=intent.action, volume=vol, price=exec_price),
+                        Order(symbol=config.symbol, action=intent.action, volume=vol, price=exec_price,
+                              reason=intent.reason, exec_meta=make_exec_meta(
+                                  policy=intent.plan.policy, basis=exec_basis,
+                                  exec_fallback=exec_fallback, knowledge_ts=intent.knowledge_ts,
+                                  signal_ts=intent.signal_ts or intent.knowledge_ts,
+                                  exec_ts=_iso_ts(exec_ts))),
                         exec_ts=exec_ts, exec_price=exec_price,
                         exec_high=exec_high, exec_low=exec_low,
                         exec_ref_close=ref_close,
@@ -611,13 +588,18 @@ class BacktestEngine:
                     trade.signal_ts = intent.knowledge_ts
                     trade.basis = exec_basis
                     trade.exec_fallback = exec_fallback
+                    trade.exec_meta = make_exec_meta(
+                        policy=intent.plan.policy, basis=exec_basis,
+                        exec_fallback=exec_fallback,
+                        knowledge_ts=intent.knowledge_ts,
+                        signal_ts=intent.signal_ts or intent.knowledge_ts,
+                        exec_ts=_iso_ts(exec_ts),
+                        fallback_reason=fallback_reason if exec_fallback else "")
                     accounted[id(trade)] = trade
                     if not _account_trade(trade, bar_day):
-                        intent.status = "expired"
-                        intent.expire_reason = "insufficient_funds_or_position"
-                        intent_stats["expired"] += 1
+                        _expire_intent(intent, "insufficient_funds_or_position")
                         continue
-                    intent.status = "done"
+                    intent.transition("done")
                     intent.planned_volume = float(vol)
                     intent.filled_volume = float(vol)
                     intent_stats["done"] += 1
@@ -704,10 +686,11 @@ class BacktestEngine:
                                     fbp.setdefault("symbol", config.symbol)
                                     _dispatch_event(ft, str(_fb.get("ts") or ""), fbp)
                 elif _freqs:
-                    strategy._bt_event_source = "bar_daily" if _daily_driven else _source_default
-                    strategy._bt_event_knowledge_ts = (
+                    strategy.bind_event_origin(
+                        "bar_daily" if _daily_driven else _source_default,
+                        _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)),
                         _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
-                        else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
+                        else _iso_ts(bar_close_ts(bar.get("ts"), _source_default, _tz)))
                     for f in _freqs:
                         if f in ("bar_1min", "bar_minute"):
                             strategy.dispatch_bar(bar, f, list(history))
@@ -722,10 +705,11 @@ class BacktestEngine:
                             _fhist.setdefault(_ft, []).append(_fb)
                             strategy.dispatch_bar(_fb, _ft, list(_fhist[_ft]))
                 else:
-                    strategy._bt_event_source = "bar_daily" if _daily_driven else _source_default
-                    strategy._bt_event_knowledge_ts = (
+                    strategy.bind_event_origin(
+                        "bar_daily" if _daily_driven else _source_default,
+                        _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)),
                         _iso_ts(_close_anchor_ts(bar.get("ts"), spec)) if _daily_driven
-                        else _iso_ts(_bar_ts_aware(bar.get("ts"), _tz)))
+                        else _iso_ts(bar_close_ts(bar.get("ts"), _source_default, _tz)))
                     strategy.on_bar(bar, history=history)
                 # 当前 bar 入历史
                 history.append(bar)
@@ -785,9 +769,8 @@ class BacktestEngine:
 
             final_value = cash
         finally:
-            # 恢复（线程安全）
-            with _patch_lock:
-                strat_mod.Strategy.place_order = original_place_order
+            strategy.order_dispatcher = None
+            strategy.portfolio_provider = None
 
         # 计算指标
         return self._calculate(
@@ -880,6 +863,7 @@ class BacktestEngine:
                 "ts": (t.ts.isoformat() if hasattr(t.ts, "isoformat") else str(t.ts)), "symbol": t.symbol, "action": t.action,
                 "volume": t.volume, "price": t.price, "commission": round(t.commission, 2),
                 "signal_ts": t.signal_ts, "basis": t.basis, "exec_fallback": t.exec_fallback,
+                "exec_meta": t.exec_meta,
             } for t in trades],
             metrics={
                 "initial_capital": initial,
@@ -898,7 +882,16 @@ class BacktestEngine:
                 "total_trades": len(trades),
                 "commission_rate": self.commission_rate,
                 "rolling": rolling,
-                **({"execution_intents": dict(intent_stats)} if intent_stats is not None else {}),
+                **({"execution_intents": {
+                    **dict(intent_stats),
+                    **make_intent_metrics(
+                        expired=intent_stats.get("expired", 0),
+                        done=intent_stats.get("done", 0),
+                        pending=max(0, int(intent_stats.get("created", 0))
+                                    - int(intent_stats.get("done", 0))
+                                    - int(intent_stats.get("expired", 0))),
+                    ),
+                }} if intent_stats is not None else {}),
             },
             logs=run_logs or [],
         )

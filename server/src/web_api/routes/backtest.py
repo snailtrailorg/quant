@@ -238,7 +238,7 @@ def create_backtest_api(body: dict = Body(...),
     # 批36a-4：validate_params_against_defs 接线（现状唯一未接的写端点——strategy/live-task 已接）
     with get_conn() as conn:
         cur = conn.execute(
-            "SELECT params, factors, type, trigger_on, subscribes_tick, exec_timing, exec_vwap_min "
+            "SELECT params, factors, type, trigger_on, subscribes_tick, exec_timing, exec_vwap_min, drive_freq "
             "FROM strategy_config WHERE id=%s", (strategy_id,))
         srow = cur.fetchone()
         if not srow:
@@ -271,6 +271,7 @@ def create_backtest_api(body: dict = Body(...),
             "factors": _factors, "params": sparams,
             "trigger_on": srow[3] if len(srow) > 3 else None,
             "subscribes_tick": bool(srow[4]) if len(srow) > 4 else False,
+            "drive_freq": srow[7] if len(srow) > 7 else "",
         })
     except ValueError as e:
         raise ApiError(400, "TICK_NOT_BACKTESTABLE", str(e)) from e

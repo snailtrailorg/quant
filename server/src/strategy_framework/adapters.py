@@ -32,8 +32,9 @@ class Order:
     price: float = 0.0
     order_type: str = "limit"  # limit / market
     client_id: str = ""
-    exec_audit: str = ""       # 批237：执行意图审计串（空=既有路径零回归）
     intent_id: int | None = None  # 批239：延迟 paper 意图归属（写 paper_trade_log.intent_id）
+    reason: str = ""              # 批240：策略原始原因（不再拼审计串）
+    exec_meta: dict | None = None # 批240：结构化执行审计元数据（写 paper_trade_log.exec_meta）
 
 
 @dataclass
@@ -76,15 +77,17 @@ class ExecutionAdapter(ABC):
                 logger.warning("paper 成交记账缺 live_task_id，记录将被丢弃（订单 %s %s）",
                                order.symbol, order.action)
                 return
-            _audit = str(getattr(order, "exec_audit", "") or "")
-            _reason = "纸上成交（订单未进入市场）" + (f" | {_audit}" if _audit else "")
+            from src.data_platform.jsonb import jsonb
+            _reason = str(getattr(order, "reason", "") or "纸上成交")[:500]
+            _meta = getattr(order, "exec_meta", None)
             with get_conn() as conn:
                 conn.execute(
                     "INSERT INTO paper_trade_log "
-                    "(live_task_id, symbol, action, volume, price, reason, intent_id) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    "(live_task_id, symbol, action, volume, price, reason, intent_id, exec_meta) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                     (tid, order.symbol, order.action, order.volume, order.price, _reason,
-                     getattr(order, "intent_id", None)))
+                     getattr(order, "intent_id", None),
+                     jsonb(_meta) if _meta else None))
                 conn.commit()
         except Exception as e:
             logger.warning("paper_trade_log 写入失败（不阻断）: %s", e)

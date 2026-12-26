@@ -520,7 +520,7 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
         source_default=drive_freq or "bar_1min")
     if is_paper and tid is not None:
         from src.strategy_runner.exec_planner import paper_portfolio
-        strategy._bt_portfolio_provider = lambda: paper_portfolio(
+        strategy.portfolio_provider = lambda: paper_portfolio(
             tid, initial_capital, symbol, _mkt, spec=MarketSpec.of(_mkt) if _mkt else None)
 
     # ——— 批 118：needs 声明真源 → 暖机自适应 + 判定三分支（装载后、暖机前）———
@@ -868,6 +868,7 @@ def main():
         assert_live_allowed({
             "type": s_type, "factors": factors, "params": params,
             "trigger_on": trigger_on, "subscribes_tick": subscribes_tick,
+            "drive_freq": drive_freq,
         }, task_mode)
     except ValueError as e:
         logger.error("tick 策略实盘边界拒绝启动: %s", e)

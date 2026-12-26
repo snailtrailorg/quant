@@ -60,6 +60,19 @@ def get_task_snapshot_params(tid: int) -> tuple | None:
             "SELECT strategy_snapshot, params FROM live_task WHERE id=%s", (tid,)).fetchone()
 
 
+def get_task_rule_context(tid: int) -> tuple | None:
+    """任务执行规则上下文（现规则、标的、策略快照）——PUT 编辑时逐键叠加与 tick 闸门真源。
+
+    快照是真源（策略可能在建任务后被改过）；None=任务不存在。
+    返回 (execution_rules_raw, symbol, strategy_snapshot_raw)，json 解析留给调用方。
+    """
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        return conn.execute(
+            "SELECT execution_rules, symbol, strategy_snapshot FROM live_task WHERE id=%s",
+            (tid,)).fetchone()
+
+
 def update_task_fields(tid: int, fields: dict) -> bool:
     """按**白名单键**更新任务可编辑字段（name/initial_capital/params）。
 

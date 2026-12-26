@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from src.data_platform import exec_intent as EI
 from src.quant_common.markets import market_of_symbol
 from src.strategy_framework.execution_policy import ExecutionPlan, resolve_execution_plan
+from src.strategy_framework.tick_policy import is_tick_triggered_signal
 
 if TYPE_CHECKING:
     from src.strategy_framework.strategy import Signal
@@ -55,33 +56,37 @@ class ExecutionGateway:
             self.spec = MarketSpec.of(self.market)
         self.execution_rules = dict(self.execution_rules or {})
 
-    def resolve_plan(self, source: str, knowledge_ts: str) -> ExecutionPlan:
+    def resolve_plan(self, source: str, knowledge_ts: str, *, tick_signal: bool = False) -> ExecutionPlan:
         return resolve_execution_plan(
             self.market, source, knowledge_ts,
             exec_timing=self.execution_rules.get("exec_timing", ""),
             exec_vwap_min=int(self.execution_rules.get("exec_vwap_min", 5) or 5),
-            spec=self.spec)
+            spec=self.spec, tick_signal=tick_signal)
 
     def submit(self, strategy, sig: Signal, *, price: float,
                source: str | None = None, event_ts: str | None = None,
                knowledge_ts: str | None = None,
                trigger_on: str | None = None, seq: int | None = None) -> int | None:
         """即时→同步 place_order；延迟→幂等落 exec_intent。返回 intent_id（即时为 None）。"""
-        src = source or getattr(strategy, "_exec_event_source", "") or self.source_default
-        kts = aware_iso(knowledge_ts or getattr(strategy, "_exec_knowledge_ts", None),
+        src = (source or getattr(sig, "origin_source", "")
+               or getattr(strategy, "_exec_event_source", "") or self.source_default)
+        kts = aware_iso(knowledge_ts or getattr(sig, "origin_knowledge_ts", "")
+                        or getattr(strategy, "_exec_knowledge_ts", None),
                         self.spec.tzinfo() if self.spec else None)
         if not kts:
             kts = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        ets = aware_iso(event_ts or getattr(strategy, "_exec_event_ts", kts),
+        ets = aware_iso(event_ts or getattr(sig, "origin_event_ts", "")
+                        or getattr(strategy, "_exec_event_ts", kts),
                         self.spec.tzinfo() if self.spec else None) or kts
         try:
-            plan = self.resolve_plan(src, kts)
+            plan = self.resolve_plan(
+                src, kts, tick_signal=is_tick_triggered_signal(getattr(strategy, "config", None)))
         except ValueError as e:
             logger.error("执行策略解析失败（fail-closed 拒单）task=%s %s %s source=%s kts=%s: %s",
                          self.task_id, self.symbol, sig.action.name, src, kts, e)
             return None
         if plan.policy == "immediate":
-            strategy.place_order(sig, _exec_gateway_bypass=True)
+            strategy.execute_order_now(sig)
             return None
         action = sig.action.name
         if seq is None:
@@ -93,7 +98,7 @@ class ExecutionGateway:
         rules = self.execution_rules
         # 仅代码显式传入 volume 才冻结数量；规则派生量（PERCENT/ALL_IN/SHARES 默认）
         # 在执行窗按当时账户口径重算，与批236 回测一致。
-        explicit = bool(getattr(sig, "_vol_explicit", False))
+        explicit = bool(getattr(sig, "vol_explicit", False))
         row = {
             "intent_key": intent_key,
             "task_id": self.task_id,

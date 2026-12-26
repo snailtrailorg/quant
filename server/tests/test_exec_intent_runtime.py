@@ -56,7 +56,8 @@ def _strategy(*, paper=True, rules=None):
     st._execution_rules = rules or _rules()
     st._is_crypto.return_value = False
     st._held_volume.return_value = 1000
-    st._bt_portfolio_provider = lambda: (100_000.0, 1000)
+    st.portfolio_provider = lambda: (100_000.0, 1000)
+    st.execute_order_now.side_effect = lambda sig: st.place_order(sig)
     st._resolve_volume.side_effect = lambda sig, px: 250.0 if (
         st._execution_rules["volume_type"] == "PERCENT") else 100.0
     return st
@@ -159,15 +160,16 @@ def test_paper_vwap_fills_only_at_window_end_with_audit(monkeypatch):
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:00+00:00"))
     assert repo.rows[iid]["status"] == "pending"
     st.place_order.assert_not_called()
-    # 窗口末：按全窗 VWAP 成交，审计串落 sig._exec_audit
+    # 窗口末：按全窗 VWAP 成交，结构化审计落 sig.exec_meta
     PL.run_once(ctx, now=_aware("2026-12-28T01:35:00+00:00"))
     assert repo.rows[iid]["status"] == "done"
     assert repo.rows[iid]["planned_volume"] == 100
     assert repo.rows[iid]["avg_fill_price"] == pytest.approx(10.2)
     sig = st.place_order.call_args.args[0]
-    assert "intent_id=1" in sig._exec_audit and "basis=vwap" in sig._exec_audit
-    assert "exec_ts=" in sig._exec_audit and "signal_ts=" in sig._exec_audit
-    assert st.place_order.call_args.kwargs == {"_exec_gateway_bypass": True}
+    assert sig.exec_meta["intent_id"] == 1 and sig.exec_meta["basis"] == "vwap"
+    assert sig.exec_meta["policy"] == "next_vwap"
+    assert bool(sig.exec_meta["exec_ts"]) and bool(sig.exec_meta["signal_ts"])
+    assert st.execute_order_now.call_args.kwargs == {}
 
 
 def test_paper_missing_minute_bars_falls_back_to_daily_open(monkeypatch):
@@ -179,8 +181,8 @@ def test_paper_missing_minute_bars_falls_back_to_daily_open(monkeypatch):
     PL.run_once(ctx, now=_aware("2026-12-28T01:35:00+00:00"))
     assert repo.rows[iid]["status"] == "done"
     assert repo.rows[iid]["avg_fill_price"] == pytest.approx(10.3)
-    assert "basis=open" in st.place_order.call_args.args[0]._exec_audit
-    assert "exec_fallback=open" in st.place_order.call_args.args[0]._exec_audit
+    meta = st.place_order.call_args.args[0].exec_meta
+    assert meta["basis"] == "open" and meta["exec_fallback"] == "open"
 
 
 def test_paper_suspended_and_one_word_limit_lock_expire(monkeypatch):
@@ -210,7 +212,7 @@ def test_paper_t_plus_freeze_and_percent_volume_recompute(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
     st._execution_rules = _rules(volume_type="PERCENT", volume_pct=50)
-    st._bt_portfolio_provider = lambda: (100_000.0, 1000)
+    st.portfolio_provider = lambda: (100_000.0, 1000)
     _wire_paper(st, repo)
     iid = _intent(repo, volume_type="PERCENT", volume_pct=50)
     ctx = _ctx(repo, st, bars=_min_bars())
@@ -222,7 +224,7 @@ def test_paper_t_plus_freeze_and_percent_volume_recompute(monkeypatch):
     repo2, gw2 = _gateway(monkeypatch)
     st2 = _strategy()
     _wire_paper(st2, repo2)
-    st2._bt_portfolio_provider = lambda: (100_000.0, 100)
+    st2.portfolio_provider = lambda: (100_000.0, 100)
     _intent(repo2, action="SELL", volume_explicit=500)
     PL.run_once(_ctx(repo2, st2, bars=_min_bars()), now=_aware("2026-12-28T01:35:00+00:00"))
     assert st2.place_order.call_args.args[0].volume == 100
@@ -269,7 +271,8 @@ def test_live_slices_and_trade_log_reconciliation(monkeypatch):
     # 第 1 分钟投第 1 片
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
     assert st.place_order.call_count == 1
-    assert "slice=1/3" in st.place_order.call_args.args[0].reason
+    assert st.place_order.call_args.args[0].exec_meta["slice_index"] == 0
+    assert st.place_order.call_args.args[0].exec_meta["basis"] == "elapsed"
     assert _sub_sids(repo, iid) == [100]
     # 重启恢复：同一时刻不重复投已发切片
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:20+00:00"))
@@ -335,7 +338,7 @@ def test_immediate_zero_regression_no_intent(monkeypatch):
               knowledge_ts="2026-12-28T01:31:00+00:00")
     assert repo.rows == {}
     st.place_order.assert_called_once()
-    assert st.place_order.call_args.kwargs == {"_exec_gateway_bypass": True}
+    assert st.execute_order_now.call_args.kwargs == {}
     assert aware_iso("2026-12-28T09:31:00+08:00", SPEC.tzinfo()) == "2026-12-28T01:31:00+00:00"
 
 
@@ -478,13 +481,14 @@ def test_place_order_via_cmd_returns_signal_id_and_appends_audit(monkeypatch):
 
     r = _R()
     monkeypatch.setattr("src.quant_common.redis_client.business_redis", lambda **k: r)
-    sig = Signal(action=Action.BUY, volume=100, price=10.0, reason="intent")
-    sig._exec_audit = "intent_id=9 basis=vwap"
+    sig = Signal(action=Action.BUY, volume=100, price=10.0, reason="intent",
+                 exec_meta={"intent_id": 9, "basis": "vwap"})
     out = st._place_order_via_cmd(sig, {"symbol": st.symbol, "action": "BUY",
                                         "volume": 100, "price": 10.0,
                                         "reason": "intent", "strategy_id": "s"})
     assert out == 4242
-    assert "intent_id=9 basis=vwap" in r.pushed["order"]["reason"]
+    assert r.pushed["order"]["reason"] == "intent"
+    assert r.pushed["order"]["exec_meta"] == {"intent_id": 9, "basis": "vwap"}
 
 
 def test_same_event_two_distinct_signals_not_swallowed(monkeypatch):
@@ -545,25 +549,52 @@ def test_live_slice_ignores_future_high_low(monkeypatch):
     assert 9.8 <= st.place_order.call_args.args[0].price <= 10.2
 
 
-def test_live_next_open_waits_for_auction_close(monkeypatch):
+def test_live_next_open_fires_at_continuous_open(monkeypatch):
+    """批240：next_open = 次日 09:30–09:31，单切片与 paper 同在窗口末 b(09:31) 就绪投片。"""
     repo, _ = _gateway(monkeypatch)
     st = _strategy(paper=False)
     st.place_order.side_effect = lambda *a, **k: 902
     iid = _intent(repo, policy="next_open", volume_explicit=500,
-                  exec_after="2026-12-28T01:15:00+00:00",
-                  execute_by="2026-12-28T01:25:00+00:00", vwap_minutes=0)
+                  exec_after="2026-12-28T01:30:00+00:00",
+                  execute_by="2026-12-28T01:31:00+00:00", vwap_minutes=0)
     first_bar = [{"ts": "2026-12-28T01:30:00+00:00", "open": 10.4,
                   "high": 10.5, "low": 10.3, "close": 10.4,
                   "volume": 100.0, "amount": 1040.0}]
     ctx = _ctx(repo, st, bars=first_bar, paper=False)
-    PL.run_once(ctx, now=_aware("2026-12-28T01:25:10+00:00"))
-    assert st.place_order.call_count == 0     # 竞价窗结束尚无当日分钟 bar
+    PL.run_once(ctx, now=_aware("2026-12-28T01:29:50+00:00"))
+    assert st.place_order.call_count == 0     # 未到开窗
+    PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
+    assert st.place_order.call_count == 0     # 首根分钟 bar 尚未收盘，不提前投
+    PL.run_once(ctx, now=_aware("2026-12-28T01:31:00+00:00"))
+    assert st.place_order.call_count == 1
+    assert st.place_order.call_args.args[0].price == pytest.approx(10.4)
+    assert st.place_order.call_args.args[0].exec_meta["basis"] == "open"
+    assert st.place_order.call_args.args[0].volume == 500
+    assert st.execute_order_now.call_args.kwargs == {}
+    assert _sub_sids(repo, iid) == [902]
+    assert repo.list_slices(iid)[0]["slice_index"] == 0
+
+
+def test_live_next_open_grace_waits_for_first_minute_bar(monkeypatch):
+    """批240 双盲审B P1-2：09:30 首根 bar 未落表时不得错失，b+GRACE_S 内就绪即成交。"""
+    repo, _ = _gateway(monkeypatch)
+    st = _strategy(paper=False)
+    st.place_order.side_effect = lambda *a, **k: 903
+    iid = _intent(repo, policy="next_open", volume_explicit=500,
+                  exec_after="2026-12-28T01:30:00+00:00",
+                  execute_by="2026-12-28T01:31:00+00:00", vwap_minutes=0)
+    ctx = _ctx(repo, st, bars=[], paper=False)   # 09:30:10 时 PG 尚无分钟 bar
+    PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
+    assert st.place_order.call_count == 0
+    assert repo.rows[iid]["status"] == "pending"
+    ctx["exec_bars_provider"]("bar_1min", "", None, None).append(
+        {"ts": "2026-12-28T01:30:00+00:00", "open": 10.4,
+         "high": 10.5, "low": 10.3, "close": 10.4,
+         "volume": 100.0, "amount": 1040.0})
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
     assert st.place_order.call_count == 1
     assert st.place_order.call_args.args[0].price == pytest.approx(10.4)
-    assert st.place_order.call_args.args[0].volume == 500
-    assert _sub_sids(repo, iid) == [902]
-    assert repo.list_slices(iid)[0]["slice_index"] == 0
+    assert st.place_order.call_args.args[0].exec_meta["basis"] == "open"
 
 
 def test_paper_portfolio_first_row_sell_no_unbound_dk():

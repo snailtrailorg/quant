@@ -197,8 +197,9 @@ def test_t_plus_business_day_freeze_blocks_same_day_sell():
             _py_cfg(_rules(exec_timing="immediate"), drive_freq="bar_1min", code=code),
             bars, market_spec=spec, t_plus_days=1)
     assert [t["action"] for t in res.trades] == ["BUY", "SELL"]  # 当日 SELL 被 T+1 拦；次日放行
-    assert res.trades[0]["ts"] == "2026-12-24T09:31:00+08:00"
-    assert res.trades[1]["ts"] == "2026-12-25T09:31:00+08:00"
+    # 批240：即时执行锚点=bar 收盘时刻（bar_1min 09:31 收盘=09:32）
+    assert res.trades[0]["ts"] == "2026-12-24T09:32:00+08:00"
+    assert res.trades[1]["ts"] == "2026-12-25T09:32:00+08:00"
     assert "EXEC_INTENT SELL 截断到可卖仓" in " | ".join(lg["msg"] for lg in res.logs)
 
 
@@ -229,7 +230,8 @@ def test_immediate_regression_legacy_bars_and_crypto():
             _py_cfg(_rules(), drive_freq="bar_minute", code=code), legacy_bars, t_plus_days=1)
     assert len(r1.trades) == 1
     assert r1.trades[0]["price"] == pytest.approx(10.0)
-    assert r1.trades[0]["ts"] == legacy_bars[0]["ts"].isoformat()
+    # 批240：naive 00:00 日锚点按 market tz 补时区，bar_minute 收盘=+1min
+    assert r1.trades[0]["ts"] == "2026-01-01T00:01:00+08:00"
     # crypto 24x7 日线 auto → immediate，不延迟
     c_bars = [{"symbol": "BTCUSDT.XBIN", "freq": "1D", "ts": f"2026-12-2{d}T00:00:00+00:00",
                "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0,
@@ -280,7 +282,7 @@ def test_new_exec_path_has_no_market_name_branch():
     src = (Path(__file__).resolve().parents[1] / "src/strategy_framework/backtest.py").read_text()
     tree = ast.parse(src)
     targets = {"_bar_ts_aware", "_bar_source_default", "_close_anchor_ts",
-               "_bt_place_order", "_execute_due_intents"}
+               "_bt_dispatch_order", "_execute_due_intents"}
     found = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in targets:
@@ -290,3 +292,6 @@ def test_new_exec_path_has_no_market_name_branch():
             assert not any(s in ("astock", "crypto") for s in strs), node.name
     assert found == targets
     assert "resolve_execution_plan(" in src
+    # 批240：禁止类级 Strategy.place_order monkey-patch
+    assert "Strategy.place_order =" not in src
+    assert "strategy.order_dispatcher = _bt_dispatch_order" in src

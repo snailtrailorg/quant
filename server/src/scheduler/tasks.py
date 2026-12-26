@@ -1741,60 +1741,10 @@ def _finalize_backtest_run_status(conn, run_id: int):
 
 
 def build_exec_basis_by_day(minute_bars: list[dict], plan, *, tzinfo) -> dict[str, dict]:
-    """批236/批239：bar_1min → 窗口内执行基准（VWAP/open/high/low/suspended）。
-
-    批239：严格先按 plan.sessions 窗口过滤再统计（窗口外 bar 不污染 open/volume/suspended），
-    先按 ts 升序排列保证窗口内首根 open 确定；VWAP 逐 bar 补算缺失 amount（amount<=0 用 close*vol）。
-    """
-    from src.strategy_framework.backtest import _bar_ts_aware
-
-    windows: list[tuple[int, int]] = []
-    for s, e in (getattr(plan, "sessions", None) or []):
-        ds, de = _bar_ts_aware(s, tzinfo), _bar_ts_aware(e, tzinfo)
-        if ds is not None and de is not None:
-            windows.append((ds.hour * 60 + ds.minute, de.hour * 60 + de.minute))
-    prepared = []
-    for b in minute_bars or []:
-        dt = _bar_ts_aware(b.get("ts"), tzinfo)
-        if dt is not None:
-            prepared.append((dt, b))
-    prepared.sort(key=lambda x: x[0])
-    grouped: dict[str, list[dict]] = {}
-    for dt, b in prepared:
-        hm = dt.hour * 60 + dt.minute
-        if windows and not any(o <= hm < c for o, c in windows):
-            continue
-        day = dt.astimezone(tzinfo).strftime("%Y-%m-%d")
-        grouped.setdefault(day, []).append(b)
-    out: dict[str, dict] = {}
-    for day, bars in grouped.items():
-        first_px = next((float(b.get("open") or b.get("close") or 0) for b in bars
-                         if float(b.get("open") or b.get("close") or 0) > 0), 0.0)
-        pos_bars = [b for b in bars
-                    if float(b.get("volume") or 0) > 0 and float(b.get("close") or 0) > 0]
-        v = sum(float(b.get("volume") or 0) for b in pos_bars)
-        amt = sum((float(b.get("amount") or 0) if float(b.get("amount") or 0) > 0
-                   else float(b.get("close") or 0) * float(b.get("volume") or 0)) for b in pos_bars)
-        highs = [float(b.get("high") or b.get("close") or 0) for b in pos_bars]
-        lows = [float(b.get("low") or b.get("close") or 0) for b in pos_bars]
-        if first_px <= 0:
-            out[day] = {"open": None, "vwap": None, "basis": "open",
-                        "fallback_reason": "no_minute_bars", "high": None, "low": None,
-                        "suspended": True}
-            continue
-        if not pos_bars or v <= 0:
-            out[day] = {"open": first_px, "vwap": None, "basis": "open",
-                        "fallback_reason": "no_volume", "high": None, "low": None,
-                        "suspended": False}
-            continue
-        vwap = (amt / v) if v > 0 else None
-        ok = bool(vwap and vwap > 0)
-        out[day] = {"open": first_px, "vwap": vwap if ok else None,
-                    "basis": "vwap" if ok else "open",
-                    "fallback_reason": "" if ok else "no_volume",
-                    "high": max(highs) if highs else None,
-                    "low": min(lows) if lows else None, "suspended": False}
-    return out
+    """批236/批239 兼容入口（批240 委托层2 纯内核，三端唯一基准聚合算法）。"""
+    from src.strategy_framework.execution_kernel import build_window_basis_by_day
+    return build_window_basis_by_day(
+        minute_bars, list(getattr(plan, "sessions", None) or []), tzinfo)
 
 
 @app.task(name="src.scheduler.tasks.backtest_symbol_task",
@@ -1851,6 +1801,7 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             "params": _probe_params,
             "trigger_on": sc[12] if len(sc) > 12 else None,
             "subscribes_tick": bool(sc[11]) if len(sc) > 11 else False,
+            "drive_freq": sc[3] if len(sc) > 3 else "",
         })
     except ValueError as _e:
         _msg = str(_e)
@@ -1961,7 +1912,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
         from src.data_platform.specs import MarketSpec
         from src.quant_common.event_sources import normalize_source
         from src.quant_common.markets import market_of_symbol
-        from src.strategy_framework.backtest import _bar_ts_aware, _close_anchor_ts
+        from src.strategy_framework.backtest import _close_anchor_ts
+        from src.strategy_framework.execution_kernel import to_aware_dt
         from src.strategy_framework.execution_policy import resolve_execution_plan
         from src.strategy_framework.execution_rules import normalize_execution_rules
         _market = market_of_symbol(symbol)
@@ -1978,8 +1930,8 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
             _first_dt = _close_anchor_ts(bars[0].get("ts"), _spec)
             _last_dt = _close_anchor_ts(bars[-1].get("ts"), _spec)
         else:
-            _first_dt = _bar_ts_aware(bars[0].get("ts"), _spec.tzinfo())
-            _last_dt = _bar_ts_aware(bars[-1].get("ts"), _spec.tzinfo())
+            _first_dt = to_aware_dt(bars[0].get("ts"), _spec.tzinfo())
+            _last_dt = to_aware_dt(bars[-1].get("ts"), _spec.tzinfo())
         if _last_dt is not None:
             try:
                 _plan_probe = resolve_execution_plan(
@@ -1997,12 +1949,12 @@ def backtest_symbol_task(self, run_id: int, symbol: str):
                     _minute_bars = [
                         b for b in (dict(zip(BAR_COLUMNS, r)) for r in _mframe.rows)
                         if (lambda d: d is not None and _first_day <= d <= _last_day)(
-                            _spec.day_key(_bar_ts_aware(b.get("ts"), _spec.tzinfo())))
+                            _spec.day_key(to_aware_dt(b.get("ts"), _spec.tzinfo())))
                     ]
                     exec_basis_by_day = build_exec_basis_by_day(
                         _minute_bars, _plan_probe, tzinfo=_spec.tzinfo())
                     _expected_days = {
-                        _spec.day_key(_bar_ts_aware(b.get("ts"), _spec.tzinfo())) for b in bars}
+                        _spec.day_key(to_aware_dt(b.get("ts"), _spec.tzinfo())) for b in bars}
                     _expected_days.discard(None)
                     _missing = sum(1 for d in _expected_days
                                    if (exec_basis_by_day.get(d) or {}).get("basis") != "vwap")

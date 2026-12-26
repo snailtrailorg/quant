@@ -294,15 +294,17 @@ class TdExec:
             bf = cmd.get("bar_fingerprint")
             with get_conn() as conn:
                 if cmd.get("verb") == "place-order":
+                    _meta = o.get("exec_meta")
                     conn.execute(
                         "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,"
-                        "status,account_code,bar_fingerprint,intent_id,slice_index,error,ts) "
-                        "VALUES (%s,%s,%s,%s,%s,%s,'rejected',%s,%s,%s,%s,%s,now())",
+                        "status,account_code,bar_fingerprint,intent_id,slice_index,error,ts,exec_meta) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,'rejected',%s,%s,%s,%s,%s,now(),%s)",
                         (o.get("strategy_id"), o.get("symbol"), o.get("action"),
                          int(o.get("volume", 0) or 0), float(o.get("price", 0) or 0),
                          cmd.get("signal_id"), self.td_code,
                          jsonb(bf) if bf else None,
-                         o.get("intent_id"), o.get("slice_index"), (code or reason)[:500]))
+                         o.get("intent_id"), o.get("slice_index"), (code or reason)[:500],
+                         jsonb(_meta) if _meta else None))
                 conn.commit()
         except Exception as e:  # noqa: BLE001
             logger.warning("reject order_log 落账失败（不阻断回执）: %s", e)

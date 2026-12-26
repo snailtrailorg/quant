@@ -10,8 +10,8 @@ from src.quant_common.redis_client import business_redis
 
 # 批 86-B：纸上交易数据面下沉层 1（no_sql 闸门——routes 的 SQL 计数只许调低不许调高）
 from src.data_platform.paper_trade import (
-    get_task_equity_source, get_task_snapshot_params, get_virtual_account_id,
-    list_paper_task_rows, update_task_fields)
+    get_task_equity_source, get_task_rule_context, get_task_snapshot_params,
+    get_virtual_account_id, list_paper_task_rows, update_task_fields)
 
 
 from ..auth import assert_task_perm, audit_log, require_perm, require_perm_any
@@ -153,13 +153,14 @@ def create_live_task(body: dict = Body(...),
         _sc_factors = row[6] if isinstance(row[6], list) else json.loads(row[6] or "[]")
     except (ValueError, TypeError):
         _sc_factors = []
-    # 批233：tick 策略仅支持 paper（建任务侧闸；独立于 backtest_verified，不可绕过）
+    # 批240：纯 tick 触发信号仅支持 paper（建任务侧闸；独立于 backtest_verified，不可绕过）
     from src.strategy_framework.tick_policy import assert_live_allowed
     try:
         assert_live_allowed({
             "type": row[2], "factors": _sc_factors, "params": sc_params,
             "trigger_on": row[18] if len(row) > 18 else None,
             "subscribes_tick": bool(row[16]),
+            "drive_freq": row[10],
         }, "paper" if is_paper else "live")
     except ValueError as e:
         raise ApiError(400, "TICK_LIVE_REQUIRES_HISTORICAL_REPLAY", str(e)) from e
@@ -182,17 +183,18 @@ def create_live_task(body: dict = Body(...),
 
     # 执行规则（任务级）：逐键叠加 市场默认 < 策略配置 < 请求显式覆盖；创建时固化
     from src.strategy_framework.execution_rules import effective_execution_rules
-    from src.strategy_framework.tick_policy import uses_tick
+    from src.strategy_framework.tick_policy import is_tick_triggered_signal
     _strategy_cfg = {"exec_timing": row[13], "exec_vwap_min": row[14]}
     try:
         execution_rules = effective_execution_rules(body.get("execution_rules"),
                                                     strategy_cfg=_strategy_cfg, symbol=symbol)
     except ValueError as _e:
         raise ApiError(400, "EXEC_POLICY_INVALID", str(_e))
-    if execution_rules["exec_timing"] in ("next_open", "next_vwap") and uses_tick({
+    if execution_rules["exec_timing"] in ("next_open", "next_vwap") and is_tick_triggered_signal({
             "type": row[2], "factors": _sc_factors, "params": sc_params,
             "trigger_on": row[18] if len(row) > 18 else None,
-            "subscribes_tick": bool(row[16])}):
+            "subscribes_tick": bool(row[16]),
+            "drive_freq": row[10]}):
         raise ApiError(400, "EXEC_POLICY_UNSUPPORTED",
                        "tick 策略不支持显式延迟执行策略（next_open/next_vwap）")
 
@@ -450,11 +452,29 @@ def update_live_task(tid: int, body: dict = Body(...),
             raise ApiError(400, "PARAM_INVALID", f"参数值错误: {_err}")
         _fields["params"] = json.dumps(_merged)
     if "execution_rules" in body:
-        from src.strategy_framework.execution_rules import normalize_execution_rules
+        from src.strategy_framework.execution_rules import effective_execution_rules
+        from src.strategy_framework.tick_policy import is_tick_triggered_signal
+        _rctx = get_task_rule_context(tid)
+        if _rctx is None:
+            raise ApiError(404, "LIVE_TASK_NOT_FOUND", f"任务 {tid} 不存在")
+        _er_raw, _symbol, _snap_raw = _rctx
+        _snap = _snap_raw if isinstance(_snap_raw, dict) else (
+            json.loads(_snap_raw or "{}") if isinstance(_snap_raw, str) else {})
+        _existing_er = _er_raw if isinstance(_er_raw, dict) else (
+            json.loads(_er_raw or "{}") if isinstance(_er_raw, str) else None)
         try:
-            _er = normalize_execution_rules(body["execution_rules"])
+            # 已固化任务规则高于策略快照默认：部分 PUT 只叠加显式键，不回退已固化 exec_timing
+            _er = effective_execution_rules(
+                body["execution_rules"],
+                strategy_cfg=None if _existing_er else {
+                    "exec_timing": _snap.get("exec_timing"),
+                    "exec_vwap_min": _snap.get("exec_vwap_min")},
+                symbol=_symbol, defaults=_existing_er)
         except ValueError as _e:
-            raise ApiError(400, "EXECUTION_RULES_INVALID", str(_e))
+            raise ApiError(400, "EXEC_POLICY_INVALID", str(_e)) from _e
+        if _er["exec_timing"] in ("next_open", "next_vwap") and is_tick_triggered_signal(_snap):
+            raise ApiError(400, "EXEC_POLICY_UNSUPPORTED",
+                           "纯 tick 触发信号不支持显式延迟执行策略（next_open/next_vwap）")
         _fields["execution_rules"] = json.dumps(_er, ensure_ascii=False)
     if not _fields:
         raise ApiError(400, "NOTHING_TO_UPDATE", "无可更新字段（name/params/initial_capital/execution_rules）")
