@@ -8,8 +8,10 @@ def test_td_exec_injects_operator_into_order(monkeypatch):
 
     seen = {}
 
-    def fake_execute(adapter, *, account_id, order, signal_id, bar_fingerprint, req_id):
-        seen.update(order=order, account=account_id, req_id=req_id)
+    def fake_execute(adapter, *, account_id, order, signal_id, bar_fingerprint, req_id,
+                     intent_id=None, slice_index=None, not_after=None):
+        seen.update(order=order, account=account_id, req_id=req_id,
+                    intent_id=intent_id, slice_index=slice_index, not_after=not_after)
         return {"accepted": True}
 
     monkeypatch.setattr(trading_mod, "execute_place_order", fake_execute)

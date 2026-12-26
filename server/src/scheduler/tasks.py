@@ -1741,10 +1741,10 @@ def _finalize_backtest_run_status(conn, run_id: int):
 
 
 def build_exec_basis_by_day(minute_bars: list[dict], plan, *, tzinfo) -> dict[str, dict]:
-    """批236：bar_1min → 按业务日的执行窗口基准（VWAP/open/high/low/suspended）。
+    """批236/批239：bar_1min → 窗口内执行基准（VWAP/open/high/low/suspended）。
 
-    窗口按 plan.sessions 的 (HH:MM, HH:MM) 时钟段逐日求交（跨午休多段）；
-    VWAP=sum(amount)/sum(volume)，金额缺失用 sum(close*volume)/sum(volume)。
+    批239：严格先按 plan.sessions 窗口过滤再统计（窗口外 bar 不污染 open/volume/suspended），
+    先按 ts 升序排列保证窗口内首根 open 确定；VWAP 逐 bar 补算缺失 amount（amount<=0 用 close*vol）。
     """
     from src.strategy_framework.backtest import _bar_ts_aware
 
@@ -1753,50 +1753,47 @@ def build_exec_basis_by_day(minute_bars: list[dict], plan, *, tzinfo) -> dict[st
         ds, de = _bar_ts_aware(s, tzinfo), _bar_ts_aware(e, tzinfo)
         if ds is not None and de is not None:
             windows.append((ds.hour * 60 + ds.minute, de.hour * 60 + de.minute))
-    by_day: dict[str, dict] = {}
+    prepared = []
     for b in minute_bars or []:
         dt = _bar_ts_aware(b.get("ts"), tzinfo)
-        if dt is None:
-            continue
-        day = dt.astimezone(tzinfo).strftime("%Y-%m-%d")
-        item = by_day.setdefault(day, {"open": None, "bars": 0, "positive_bars": 0,
-                                       "volume_sum": 0.0, "amount_sum": 0.0,
-                                       "close_vol_sum": 0.0, "highs": [], "lows": []})
-        item["bars"] += 1
-        vol = float(b.get("volume") or 0)
-        px = float(b.get("close") or 0)
-        if item["open"] is None and px > 0:
-            item["open"] = float(b.get("open") or px)
-        if vol > 0 and px > 0:
-            item["positive_bars"] += 1
+        if dt is not None:
+            prepared.append((dt, b))
+    prepared.sort(key=lambda x: x[0])
+    grouped: dict[str, list[dict]] = {}
+    for dt, b in prepared:
         hm = dt.hour * 60 + dt.minute
         if windows and not any(o <= hm < c for o, c in windows):
             continue
-        if vol > 0:
-            item["volume_sum"] += vol
-            item["amount_sum"] += float(b.get("amount") or 0)
-            item["close_vol_sum"] += px * vol
-            item["highs"].append(float(b.get("high") or px))
-            item["lows"].append(float(b.get("low") or px))
+        day = dt.astimezone(tzinfo).strftime("%Y-%m-%d")
+        grouped.setdefault(day, []).append(b)
     out: dict[str, dict] = {}
-    for day, item in by_day.items():
-        if item["open"] is None or item["positive_bars"] == 0:
-            # 无正价分钟=停牌（expired）；有正价但零量=no_volume 降级到分钟 open（非停牌）
-            suspended = item["open"] is None
-            out[day] = {"open": item["open"], "vwap": None, "basis": "open",
-                        "fallback_reason": "no_minute_bars" if suspended else "no_volume",
-                        "high": None, "low": None, "suspended": suspended}
+    for day, bars in grouped.items():
+        first_px = next((float(b.get("open") or b.get("close") or 0) for b in bars
+                         if float(b.get("open") or b.get("close") or 0) > 0), 0.0)
+        pos_bars = [b for b in bars
+                    if float(b.get("volume") or 0) > 0 and float(b.get("close") or 0) > 0]
+        v = sum(float(b.get("volume") or 0) for b in pos_bars)
+        amt = sum((float(b.get("amount") or 0) if float(b.get("amount") or 0) > 0
+                   else float(b.get("close") or 0) * float(b.get("volume") or 0)) for b in pos_bars)
+        highs = [float(b.get("high") or b.get("close") or 0) for b in pos_bars]
+        lows = [float(b.get("low") or b.get("close") or 0) for b in pos_bars]
+        if first_px <= 0:
+            out[day] = {"open": None, "vwap": None, "basis": "open",
+                        "fallback_reason": "no_minute_bars", "high": None, "low": None,
+                        "suspended": True}
             continue
-        v = item["volume_sum"]
-        vwap = (item["amount_sum"] / v if item["amount_sum"] > 0
-                else item["close_vol_sum"] / v) if v > 0 else None
+        if not pos_bars or v <= 0:
+            out[day] = {"open": first_px, "vwap": None, "basis": "open",
+                        "fallback_reason": "no_volume", "high": None, "low": None,
+                        "suspended": False}
+            continue
+        vwap = (amt / v) if v > 0 else None
         ok = bool(vwap and vwap > 0)
-        out[day] = {"open": item["open"], "vwap": vwap if ok else None,
+        out[day] = {"open": first_px, "vwap": vwap if ok else None,
                     "basis": "vwap" if ok else "open",
                     "fallback_reason": "" if ok else "no_volume",
-                    "high": max(item["highs"]) if item["highs"] else None,
-                    "low": min(item["lows"]) if item["lows"] else None,
-                    "suspended": False}
+                    "high": max(highs) if highs else None,
+                    "low": min(lows) if lows else None, "suspended": False}
     return out
 
 

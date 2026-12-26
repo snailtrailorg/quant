@@ -9,6 +9,9 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import datetime, timezone
+from contextlib import contextmanager
+
+from src.data_platform.order_states import ORDER_FINAL_STATES
 
 logger = logging.getLogger("exec_intent")
 
@@ -28,7 +31,7 @@ _COLS = (
     "event_ts, signal_ts, trigger_on, seq, action, volume_explicit, volume_type, "
     "volume, volume_pct, planned_volume, price_type, order_validity, reason, "
     "exec_policy, execute_after, execute_by, vwap_minutes, status, filled_volume, "
-    "avg_fill_price, expire_reason, created_at, updated_at"
+    "avg_fill_price, expire_reason, created_at, updated_at, place_attempted_at, stop_reason"
 )
 _INSERT_COLS = (
     "intent_key, task_id, strategy_id, symbol, market, source, knowledge_ts, "
@@ -283,3 +286,336 @@ def has_open_orders(signal_ids: list[int]) -> bool:
             "AND status IN ('submitting','submitted') LIMIT 1",
             (list(signal_ids),)).fetchone()
     return row is not None
+
+
+# ————————————————————————————————————————————————————————————————
+# 批239 收口批 A：PG 切片状态机、事务 WAL 闸与原子终态（本段只用 SQL/PG 锁，零 Redis）
+# 固定锁序：① exec_intent 行 FOR UPDATE → ② exec_intent_slice 行 → ③ order_log 写入。
+# 所有写函数均显式 commit（conn.transaction() 或 conn.commit()）后才返回。
+# ————————————————————————————————————————————————————————————————
+
+SLICE_STATUS = frozenset({"claiming", "submitted", "rejected", "aborted"})
+
+_WAL_SQL_COLS = (
+    "strategy_id,symbol,action,volume,price,signal_id,status,account_code,"
+    "bar_fingerprint,intent_id,slice_index,error"
+)
+
+
+def _wal_vals(order: dict, signal_id: int | None, account_code: str, status: str,
+              intent_id: int | None, slice_index: int | None,
+              bar_fingerprint: dict | None, error: str | None) -> tuple:
+    from src.data_platform.jsonb import jsonb
+    return (
+        order.get("strategy_id"), order.get("symbol"), order.get("action"),
+        int(order.get("volume", 0) or 0), float(order.get("price", 0) or 0),
+        signal_id, status, str(account_code), jsonb(bar_fingerprint) if bar_fingerprint else None,
+        int(intent_id) if intent_id is not None else None,
+        int(slice_index) if slice_index is not None else None,
+        (str(error)[:500] if error is not None else None),
+    )
+
+
+def _insert_wal_row(conn, *, order: dict, signal_id: int | None, account_code: str,
+                    status: str, intent_id: int | None, slice_index: int | None,
+                    bar_fingerprint: dict | None, error: str | None = None) -> int:
+    cur = conn.execute(
+        f"INSERT INTO order_log ({_WAL_SQL_COLS}) VALUES "
+        f"({','.join(['%s'] * 12)}) RETURNING id",
+        _wal_vals(order, signal_id, account_code, status, intent_id, slice_index,
+                  bar_fingerprint, error))
+    return int(cur.fetchone()[0])
+
+
+def slice_req_id(intent_id: int, slice_index: int) -> str:
+    return hashlib.sha256(
+        f"exec-slice:{int(intent_id)}:{int(slice_index)}".encode()).hexdigest()[:12]
+
+
+def list_slices(intent_id: int) -> list[dict]:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT slice_index,status,volume,req_id,not_after,signal_id,order_row_id,"
+            "reject_reason,updated_at FROM exec_intent_slice WHERE intent_id=%s "
+            "ORDER BY slice_index", (int(intent_id),))
+        cols = [d[0] for d in (cur.description or [])]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def claim_slice(intent_id: int, slice_index: int, *, volume: float, req_id: str,
+                not_after: datetime) -> bool:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            "INSERT INTO exec_intent_slice (intent_id, slice_index, volume, status, req_id, not_after) "
+            "VALUES (%s,%s,%s,'claiming',%s,%s) ON CONFLICT (intent_id, slice_index) DO NOTHING "
+            "RETURNING id",
+            (int(intent_id), int(slice_index), float(volume), req_id, not_after))
+        row = cur.fetchone()
+    return row is not None
+
+
+def update_slice(intent_id: int, slice_index: int, *, status: str,
+                 signal_id: int | None = None, order_row_id: int | None = None,
+                 reject_reason: str | None = None,
+                 expected: tuple[str, ...] = ("claiming",)) -> bool:
+    if status not in SLICE_STATUS:
+        raise ValueError(f"非法 exec_intent_slice.status: {status}")
+    sets = ["status=%s", "updated_at=now()"]
+    args: list = [status]
+    for k, v in (("signal_id", signal_id), ("order_row_id", order_row_id),
+                 ("reject_reason", reject_reason)):
+        if v is not None:
+            sets.append(f"{k}=%s")
+            args.append(v)
+    args.extend([int(intent_id), int(slice_index), list(expected)])
+    from src.data_platform.db import get_conn
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            f"UPDATE exec_intent_slice SET {','.join(sets)} "
+            "WHERE intent_id=%s AND slice_index=%s AND status = ANY(%s)", tuple(args))
+        ok = (cur.rowcount or 0) > 0
+    return ok
+
+
+def get_order_for_slice(intent_id: int, slice_index: int) -> dict | None:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT id, signal_id, status, error FROM order_log "
+            "WHERE intent_id=%s AND slice_index=%s ORDER BY id DESC LIMIT 1",
+            (int(intent_id), int(slice_index)))
+        r = cur.fetchone()
+        if not r:
+            return None
+        return {"id": int(r[0]), "signal_id": r[1], "status": r[2], "error": r[3]}
+
+
+def try_start_slice_wal(intent_id: int, slice_index: int, *, account_code: str,
+                        order: dict, signal_id: int | None,
+                        bar_fingerprint: dict | None) -> tuple[int | None, str | None]:
+    from src.data_platform.db import get_conn
+    iid, sidx = int(intent_id), int(slice_index)
+    with get_conn() as conn, conn.transaction():
+        r = conn.execute(
+            "SELECT status, stop_reason FROM exec_intent WHERE id=%s FOR UPDATE", (iid,)).fetchone()
+        reason = None
+        if not r or r[0] != "executing" or r[1] is not None:
+            reason = "INTENT_NOT_EXECUTABLE"
+        if reason is None:
+            srow = conn.execute(
+                "UPDATE exec_intent_slice SET status='submitted', "
+                "signal_id=COALESCE(%s, signal_id), updated_at=now() "
+                "WHERE intent_id=%s AND slice_index=%s AND status='claiming' RETURNING id",
+                (signal_id, iid, sidx)).fetchone()
+            if not srow:
+                reason = "SLICE_NOT_CLAIMING"
+        if reason is None:
+            oid = _insert_wal_row(
+                conn, order=order, signal_id=signal_id, account_code=account_code,
+                status="submitting", intent_id=iid, slice_index=sidx,
+                bar_fingerprint=bar_fingerprint, error=None)
+            conn.execute(
+                "UPDATE exec_intent_slice SET order_row_id=%s, updated_at=now() "
+                "WHERE intent_id=%s AND slice_index=%s", (oid, iid, sidx))
+            out = (oid, None)
+        else:
+            conn.execute(
+                "UPDATE exec_intent_slice SET status='rejected', reject_reason=%s, updated_at=now() "
+                "WHERE intent_id=%s AND slice_index=%s AND status='claiming'",
+                (reason, iid, sidx))
+            _insert_wal_row(
+                conn, order=order, signal_id=signal_id, account_code=account_code,
+                status="rejected", intent_id=iid, slice_index=sidx,
+                bar_fingerprint=bar_fingerprint, error=reason)
+            out = (None, reason)
+    return out
+
+
+def reject_slice_with_wal(intent_id: int | None, slice_index: int | None, *,
+                          account_code: str, order: dict, signal_id: int | None,
+                          bar_fingerprint: dict | None, reason: str) -> int:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn, conn.transaction():
+        if intent_id is not None and slice_index is not None:
+            conn.execute(
+                "UPDATE exec_intent_slice SET status='rejected', reject_reason=%s, updated_at=now() "
+                "WHERE intent_id=%s AND slice_index=%s AND status='claiming'",
+                (reason[:200], int(intent_id), int(slice_index)))
+        oid = _insert_wal_row(
+            conn, order=order, signal_id=signal_id, account_code=account_code,
+            status="rejected", intent_id=intent_id, slice_index=slice_index,
+            bar_fingerprint=bar_fingerprint, error=reason)
+    return oid
+
+
+def _bridge_cond(conn, intent_id: int, alias: str = "o") -> tuple[str, list]:
+    iid = int(intent_id)
+    sids = [int(r[0]) for r in conn.execute(
+        "SELECT signal_id FROM exec_intent_slice WHERE intent_id=%s AND signal_id IS NOT NULL",
+        (iid,)).fetchall()]
+    if sids:
+        return f"({alias}.intent_id = %s OR {alias}.signal_id = ANY(%s))", [iid, sids]
+    return f"{alias}.intent_id = %s", [iid]
+
+
+def list_unsettled_intent_orders(intent_id: int) -> list[dict]:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        cond, cargs = _bridge_cond(conn, intent_id, "o")
+        args = cargs + [list(ORDER_FINAL_STATES)]
+        cur = conn.execute(
+            f"SELECT o.id, o.status, o.vt_orderid, o.client_order_id, o.symbol FROM order_log o "
+            f"WHERE {cond} AND o.status <> ALL(%s) ORDER BY o.id", tuple(args))
+        return [{"id": int(r[0]), "status": r[1], "vt_orderid": r[2],
+                 "client_order_id": r[3], "symbol": r[4]} for r in cur.fetchall()]
+
+
+def reconcile_intent_fills(intent_id: int) -> tuple[float, float]:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        cond, cargs = _bridge_cond(conn, intent_id, "o")
+        rows = conn.execute(
+            f"SELECT t.volume, t.price FROM trade_log t JOIN order_log o ON o.id = t.order_id "
+            f"WHERE {cond}", tuple(cargs)).fetchall()
+    total = sum(float(r[0] or 0) for r in rows)
+    avg = (sum(float(r[0] or 0) * float(r[1] or 0) for r in rows) / total) if total > 0 else 0.0
+    return total, avg
+
+
+def mark_intent_stopping(intent_id: int, reason: str, *,
+                         planned_volume: float | None = None) -> bool:
+    if not reason or reason not in EXPIRE_REASONS:
+        raise ValueError(f"非法停机原因: {reason}")
+    from src.data_platform.db import get_conn
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            "UPDATE exec_intent SET status='executing', stop_reason=%s, "
+            "planned_volume=COALESCE(planned_volume, %s), updated_at=now() "
+            "WHERE id=%s AND status IN ('pending','executing')",
+            (reason, planned_volume, int(intent_id)))
+        ok = (cur.rowcount or 0) > 0
+    return ok
+
+
+def finish_live_intent(intent_id: int, *, expire_reason: str | None,
+                       planned_volume: float | None = None) -> tuple[str, float, float]:
+    from src.data_platform.db import get_conn
+    iid = int(intent_id)
+    with get_conn() as conn, conn.transaction():
+        r = conn.execute("SELECT status FROM exec_intent WHERE id=%s FOR UPDATE", (iid,)).fetchone()
+        if not r or r[0] not in ("pending", "executing"):
+            out = ("", 0.0, 0.0)
+        else:
+            cl_cnt = int(conn.execute(
+                "SELECT count(*) FROM exec_intent_slice WHERE intent_id=%s AND status='claiming'",
+                (iid,)).fetchone()[0])
+            if cl_cnt > 0:
+                out = ("blocked", 0.0, 0.0)
+            else:
+                cond, cargs = _bridge_cond(conn, iid, "o")
+                open_row = conn.execute(
+                    f"SELECT 1 FROM order_log o WHERE {cond} AND o.status <> ALL(%s) LIMIT 1",
+                    tuple(cargs + [list(ORDER_FINAL_STATES)])).fetchone()
+                if open_row:
+                    out = ("blocked", 0.0, 0.0)
+                else:
+                    frows = conn.execute(
+                        f"SELECT t.volume, t.price FROM trade_log t JOIN order_log o "
+                        f"ON o.id = t.order_id WHERE {cond}", tuple(cargs)).fetchall()
+                    filled = sum(float(x[0] or 0) for x in frows)
+                    avg = (sum(float(x[0] or 0) * float(x[1] or 0) for x in frows) / filled
+                           if filled > 0 else 0.0)
+                    if filled > 0:
+                        cur = conn.execute(
+                            "UPDATE exec_intent SET status='done', filled_volume=%s, avg_fill_price=%s, "
+                            "expire_reason=NULL, stop_reason=NULL, "
+                            "planned_volume=COALESCE(planned_volume, %s), updated_at=now() "
+                            "WHERE id=%s AND status IN ('pending','executing')",
+                            (filled, avg, planned_volume, iid))
+                        out = ("done", filled, avg) if (cur.rowcount or 0) > 0 else ("", 0.0, 0.0)
+                    else:
+                        rsn = expire_reason if expire_reason in EXPIRE_REASONS else "window_missed"
+                        cur = conn.execute(
+                            "UPDATE exec_intent SET status='expired', expire_reason=%s, "
+                            "stop_reason=NULL, planned_volume=COALESCE(planned_volume, %s), "
+                            "updated_at=now() WHERE id=%s AND status IN ('pending','executing')",
+                            (rsn, planned_volume, iid))
+                        out = ("expired", 0.0, 0.0) if (cur.rowcount or 0) > 0 else ("", 0.0, 0.0)
+    return out
+
+
+@contextmanager
+def paper_intent_lock(intent_id: int):
+    import psycopg
+    from src.data_platform.db import get_conn_url
+    key = int(intent_id) & 0x7FFFFFFF
+    conn = psycopg.connect(
+        get_conn_url(), autocommit=True, connect_timeout=5,
+        options="-c statement_timeout=15000 -c lock_timeout=10000")
+    try:
+        conn.execute("SELECT pg_advisory_lock(239002, %s)", (key,))
+        try:
+            yield
+        finally:
+            try:
+                conn.execute("SELECT pg_advisory_unlock(239002, %s)", (key,))
+            except Exception as e:
+                logger.warning("paper advisory unlock 异常（将由关连释放）iid=%s: %s", intent_id, e)
+    finally:
+        conn.close()
+
+
+def get_paper_fill(intent_id: int) -> dict | None:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        r = conn.execute(
+            "SELECT volume, price FROM paper_trade_log WHERE intent_id=%s ORDER BY id LIMIT 1",
+            (int(intent_id),)).fetchone()
+        return {"volume": float(r[0]), "price": float(r[1])} if r else None
+
+
+def claim_paper_attempt(intent_id: int) -> bool:
+    from src.data_platform.db import get_conn
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            "UPDATE exec_intent SET place_attempted_at=now(), updated_at=now() "
+            "WHERE id=%s AND place_attempted_at IS NULL AND status='executing' RETURNING id",
+            (int(intent_id),))
+        row = cur.fetchone()
+    return row is not None
+
+
+def finish_paper_done(intent_id: int, planned_volume: float | None = None) -> bool:
+    from src.data_platform.db import get_conn
+    iid = int(intent_id)
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            "WITH f AS (SELECT volume, price FROM paper_trade_log WHERE intent_id=%s ORDER BY id LIMIT 1) "
+            "UPDATE exec_intent e SET status='done', filled_volume=f.volume, avg_fill_price=f.price, "
+            "expire_reason=NULL, stop_reason=NULL, "
+            "planned_volume=COALESCE(e.planned_volume, %s), updated_at=now() FROM f "
+            "WHERE e.id=%s AND e.status = ANY(%s)",
+            (iid, planned_volume, iid, ["pending", "executing"]))
+        ok = (cur.rowcount or 0) > 0
+    return ok
+
+
+def finish_paper_expired(intent_id: int, reason: str, *,
+                         planned_volume: float | None = None) -> str:
+    if reason not in EXPIRE_REASONS:
+        raise ValueError(f"非法 expire_reason: {reason}")
+    from src.data_platform.db import get_conn
+    iid = int(intent_id)
+    with get_conn() as conn, conn.transaction():
+        cur = conn.execute(
+            "UPDATE exec_intent e SET status='expired', expire_reason=%s, stop_reason=NULL, "
+            "planned_volume=COALESCE(e.planned_volume, %s), updated_at=now() "
+            "WHERE e.id=%s AND e.status=ANY(%s) "
+            "AND NOT EXISTS (SELECT 1 FROM paper_trade_log WHERE intent_id=e.id)",
+            (reason, planned_volume, iid, ["pending", "executing"]))
+        ok = (cur.rowcount or 0) > 0
+    if ok:
+        return "expired"
+    return "done" if finish_paper_done(iid, planned_volume=planned_volume) else ""

@@ -109,7 +109,8 @@ def _paper_strategy():
         adapter.send_order(Order(
             symbol=sig.symbol, action=sig.action.name,
             volume=float(sig.volume), price=float(sig.price),
-            exec_audit=str(getattr(sig, "_exec_audit", "") or "")))
+            exec_audit=str(getattr(sig, "_exec_audit", "") or ""),
+            intent_id=getattr(sig, "intent_id", None)))
         return adapter.n
 
     st.place_order = _paper_place

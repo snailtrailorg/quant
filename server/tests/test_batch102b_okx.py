@@ -757,7 +757,7 @@ class TestMigration0137Shape:
             revs[mod.revision] = str(mod.down_revision)
         heads = set(revs) - set(revs.values())
         # 0228（策略类型重定义 combo/python + 删 factor_def.domain）；前序 0227（预置因子前缀）
-        assert heads == {"0232"}, f"head 不是唯一 0232：{sorted(heads)}"
+        assert heads == {"0233"}, f"head 不是唯一 0233：{sorted(heads)}"
 
     def test_expand_only_no_ddl(self):
         """expand-only：upgrade 零 DDL（阶段 4 破坏性门不拦；回滚只回代码）。"""

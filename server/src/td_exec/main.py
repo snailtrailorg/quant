@@ -282,30 +282,35 @@ class TdExec:
         self._hb.beat(seq=self._hb_seq, enabled=int(self._enabled), working=0,
                       connected=0, conn=0)
 
-    def _reject(self, cmd: dict) -> None:
-        """close 进行中：主循环直接写 reject 回执（不投线程、不排队）。"""
+    def _reject(self, cmd: dict, reason: str = "系统处置中，请稍后或先取消当前处置",
+                code: str | None = None) -> None:
+        """拒单落 order_log(rejected)（含 intent_id/slice_index，不依赖 signal_log 子查询）并写一次回执。"""
         from src.strategy_runner import trading
-        req_id = cmd.get("req_id") or ""
-        reason = "系统处置中，请稍后或先取消当前处置"
-        sig_id = cmd.get("signal_id")
-        if sig_id:
-            try:
-                from src.data_platform.db import get_conn
-                from src.data_platform.jsonb import jsonb
-                bf = cmd.get("bar_fingerprint")
-                with get_conn() as conn:
+        req_id = cmd.get("req_id") or cmd.get("id") or ""
+        o = cmd.get("order") or {}
+        try:
+            from src.data_platform.db import get_conn
+            from src.data_platform.jsonb import jsonb
+            bf = cmd.get("bar_fingerprint")
+            with get_conn() as conn:
+                if cmd.get("verb") == "place-order":
                     conn.execute(
                         "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,"
-                        "status,account_code,bar_fingerprint) "
-                        "SELECT strategy_id,symbol,action,volume,price,id,'rejected',%s,%s "
-                        "FROM signal_log WHERE id=%s",
-                        (self.td_code, jsonb(bf) if bf else None, sig_id))
-                    conn.commit()
-            except Exception as e:  # noqa: BLE001
-                logger.warning("reject 信号账回写失败 sig=%s: %s", sig_id, e)
-        trading.write_cmd_result(req_id, {
-            "req_id": req_id, "verb": cmd.get("verb") or "", "phase": "done",
-            "accepted": False, "reason": reason})
+                        "status,account_code,bar_fingerprint,intent_id,slice_index,error,ts) "
+                        "VALUES (%s,%s,%s,%s,%s,%s,'rejected',%s,%s,%s,%s,%s,now())",
+                        (o.get("strategy_id"), o.get("symbol"), o.get("action"),
+                         int(o.get("volume", 0) or 0), float(o.get("price", 0) or 0),
+                         cmd.get("signal_id"), self.td_code,
+                         jsonb(bf) if bf else None,
+                         o.get("intent_id"), o.get("slice_index"), (code or reason)[:500]))
+                conn.commit()
+        except Exception as e:  # noqa: BLE001
+            logger.warning("reject order_log 落账失败（不阻断回执）: %s", e)
+        res = {"req_id": req_id, "verb": cmd.get("verb") or "", "phase": "done",
+               "accepted": False, "reason": reason}
+        if code is not None:
+            res["code"] = code
+        trading.write_cmd_result(req_id, res)
 
     def _run_close(self, cmd: dict) -> None:
         try:
@@ -330,8 +335,36 @@ class TdExec:
         result = trading.execute_place_order(
             self._adapter, account_id=self.td_code, order=o,
             signal_id=cmd.get("signal_id"), bar_fingerprint=cmd.get("bar_fingerprint"),
-            req_id=req_id)
+            req_id=req_id,
+            intent_id=(int(o["intent_id"]) if o.get("intent_id") is not None else None),
+            slice_index=(int(o["slice_index"]) if o.get("slice_index") is not None else None),
+            not_after=o.get("not_after"))
         trading.write_cmd_result(req_id, {"req_id": req_id, "verb": "place-order",
+                                          "phase": "done", **result})
+
+    def _cancel_order(self, cmd: dict) -> None:
+        """批239：定向撤单（服务端钉死 td_code 归属，异常也写回执）。"""
+        from src.strategy_runner import trading
+        req_id = cmd.get("req_id") or cmd.get("id") or ""
+        if not req_id:
+            import uuid as _u
+            req_id = _u.uuid4().hex[:12]
+        o = cmd.get("order") or {}
+        raw_ids = o.get("order_row_ids") if isinstance(o.get("order_row_ids"), list) else []
+        row_ids = []
+        for x in raw_ids:
+            try:
+                row_ids.append(int(x))
+            except (TypeError, ValueError):
+                continue
+        try:
+            result = trading.execute_cancel_orders(
+                self._adapter, order_row_ids=row_ids, account_id=self.td_code, req_id=req_id)
+        except Exception as e:  # noqa: BLE001
+            logger.exception("cancel-order 执行异常 req=%s", req_id)
+            result = {"accepted": False, "reason": f"CANCEL_ERROR: {e}"[:200], "requested": 0,
+                      "results": []}
+        trading.write_cmd_result(req_id, {"req_id": req_id, "verb": "cancel-order",
                                           "phase": "done", **result})
 
     def _dispatch(self, cmd: dict) -> None:
@@ -339,9 +372,12 @@ class TdExec:
         req_id = cmd.get("req_id") or ""
         if not getattr(self, "_enabled", True):
             from src.strategy_runner import trading
-            trading.write_cmd_result(req_id, {
-                "req_id": req_id, "verb": verb, "phase": "done", "accepted": False,
-                "code": "IFACE_IDLE", "reason": "接口已停用（空闲）"})
+            if verb == "place-order":
+                self._reject(cmd, reason="接口已停用（空闲）", code="IFACE_IDLE")
+            else:
+                trading.write_cmd_result(req_id, {
+                    "req_id": req_id, "verb": verb, "phase": "done", "accepted": False,
+                    "code": "IFACE_IDLE", "reason": "接口已停用（空闲）"})
             # M7 iface_idle_dispatch：向空闲接口下发=配置/路由错误，必须可见（notify 同标题 1min 去重）
             def _warn_idle():
                 try:
@@ -369,6 +405,8 @@ class TdExec:
                 self._place_order(cmd)
             except Exception:
                 logger.exception("place-order 执行异常 req=%s", req_id)
+        elif verb == "cancel-order":
+            self._cancel_order(cmd)
         else:
             try:
                 self.worker._handle(cmd)

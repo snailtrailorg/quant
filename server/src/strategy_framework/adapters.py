@@ -33,6 +33,7 @@ class Order:
     order_type: str = "limit"  # limit / market
     client_id: str = ""
     exec_audit: str = ""       # 批237：执行意图审计串（空=既有路径零回归）
+    intent_id: int | None = None  # 批239：延迟 paper 意图归属（写 paper_trade_log.intent_id）
 
 
 @dataclass
@@ -80,9 +81,10 @@ class ExecutionAdapter(ABC):
             with get_conn() as conn:
                 conn.execute(
                     "INSERT INTO paper_trade_log "
-                    "(live_task_id, symbol, action, volume, price, reason) "
-                    "VALUES (%s,%s,%s,%s,%s,%s)",
-                    (tid, order.symbol, order.action, order.volume, order.price, _reason))
+                    "(live_task_id, symbol, action, volume, price, reason, intent_id) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (tid, order.symbol, order.action, order.volume, order.price, _reason,
+                     getattr(order, "intent_id", None)))
                 conn.commit()
         except Exception as e:
             logger.warning("paper_trade_log 写入失败（不阻断）: %s", e)

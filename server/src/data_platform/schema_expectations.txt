@@ -37,7 +37,8 @@ data_source :: code,name,provider,market,credentials_encrypted,params,capabiliti
 data_source_usage :: id,ts,provider,api_name,calls,success,latency_ms,interface_code
 dividend :: ts_code,end_date,ann_date,div_proc,stk_div,cash_div,cash_div_tax,record_date,ex_date,pay_date
 email_outbox :: id,to_email,subject,html_body,status,attempts,next_attempt_at,last_error,created_at,sent_at,provider_id,provider_attempts
-exec_intent :: id,intent_key,task_id,strategy_id,symbol,market,source,knowledge_ts,event_ts,signal_ts,trigger_on,seq,action,volume_explicit,volume_type,volume,volume_pct,planned_volume,price_type,order_validity,reason,exec_policy,execute_after,execute_by,vwap_minutes,status,filled_volume,avg_fill_price,expire_reason,created_at,updated_at
+exec_intent :: id,intent_key,task_id,strategy_id,symbol,market,source,knowledge_ts,event_ts,signal_ts,trigger_on,seq,action,volume_explicit,volume_type,volume,volume_pct,planned_volume,price_type,order_validity,reason,exec_policy,execute_after,execute_by,vwap_minutes,status,filled_volume,avg_fill_price,expire_reason,created_at,updated_at,place_attempted_at,stop_reason
+exec_intent_slice :: id,intent_id,slice_index,volume,status,req_id,not_after,signal_id,order_row_id,reject_reason,created_at,updated_at
 factor_code_backup_0200 :: name,code,needs,needs_history,drive_freq,revision
 factor_code_backup_0201 :: name,code,needs,needs_history,revision
 factor_def :: id,description,code,params,created_at,updated_at,type,template_key,read_only,derived_from,owner_user_id,identifier,name,input,window
@@ -63,8 +64,8 @@ moneyflow :: ts_code,trade_date,buy_sm_vol,buy_sm_amount,sell_sm_vol,sell_sm_amo
 namechange :: ts_code,name,start_date,end_date,ann_date,change_reason
 notifications :: id,level,category,title,body,source_ref,status,created_at,acked_by,acked_at,code,dispatch
 order_event :: id,order_id,client_order_id,req_id,ts,stage,status,source,detail,error
-order_log :: id,ts,strategy_id,symbol,action,volume,price,status,signal_id,client_order_id,error,vt_orderid,bar_fingerprint,account_code
-paper_trade_log :: id,live_task_id,ts,symbol,action,volume,price,reason
+order_log :: id,ts,strategy_id,symbol,action,volume,price,status,signal_id,client_order_id,error,vt_orderid,bar_fingerprint,account_code,intent_id,slice_index
+paper_trade_log :: id,live_task_id,ts,symbol,action,volume,price,reason,intent_id
 perm_resource :: kind,res_id,group_key,sort_order,label_json,enabled,updated_by,updated_at
 permission :: id,subject_type,subject_id,dimension,resource,effect,note,updated_by,updated_at
 pledge_stat :: ts_code,end_date,pledge_count,unrest_pledge,rest_pledge,total_share,pledge_ratio

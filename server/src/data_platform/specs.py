@@ -381,6 +381,18 @@ def is_market_open(market: str, ts=None) -> bool:
     return MarketSpec.of(market).is_open_at(ts)
 
 
+def lot_size_of(symbol: str, market: str) -> int:
+    """每手数量（非 crypto 读 InstrumentSpec.lot_size，异常回退 100；crypto 返回 1 但不走整手）。"""
+    if market == "crypto":
+        return 1
+    try:
+        lot = int(InstrumentSpec.of(symbol).lot_size)
+        if lot >= 1:
+            return lot
+    except Exception as e:
+        logger.warning("lot_size_of 读取失败回退 100 %s: %s", symbol, e)
+    return 100
+
 def get_default_max_age_ms(market: str, source: str) -> int:
     return MarketSpec.of(market).get_default_max_age_ms(source)
 

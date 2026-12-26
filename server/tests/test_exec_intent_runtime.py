@@ -1,7 +1,7 @@
 """批237 执行意图运行时：paper/live 窗口成交 / 幂等 / 重启恢复 / 对账 / 指标 / 回归。"""
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +12,7 @@ from src.strategy_framework import execution_policy as EP
 from src.strategy_framework.execution_gateway import ExecutionGateway, aware_iso
 from src.strategy_framework.strategy import Action, Signal, StrategyConfig
 from src.strategy_runner import exec_planner as PL
+from tests.fixtures.fake_exec_intent import FakeEIStore
 
 ASTOCK_SESSIONS = [
     {"phase": "auction", "start": "09:15", "end": "09:25", "cancel": False},
@@ -27,97 +28,10 @@ def _aware(s: str) -> datetime:
     return datetime.fromisoformat(s)
 
 
-class FakeRepo:
-    """内存 exec_intent 仓库；覆盖 EI 模块函数（不依赖 dev DB）。"""
 
-    def __init__(self, monkeypatch):
-        self.rows: dict[int, dict] = {}
-        self.seq: dict[tuple, int] = {}
-        self.signals: dict[int, list[int]] = {}
-        self.cursor_broken = False
-        self.fills: dict[int, tuple[float, float]] = {}
-        self.alerts: list[tuple] = []
-        for name in ("next_seq", "insert_intent", "get_pending_intents", "get_intent",
-                     "transition", "list_intents", "intent_metrics",
-                     "record_signal_id", "get_signal_ids", "reconcile_live_fills",
-                     "has_open_orders"):
-            monkeypatch.setattr(EI, name, getattr(self, name))
 
-    def next_seq(self, task_id, source, event_ts, action, *, fingerprint=""):
-        if fingerprint:
-            import hashlib as _hl
-            return int.from_bytes(_hl.sha256(fingerprint.encode()).digest()[:4], "big") & 0x7FFFFFFF
-        return max([int(r["seq"]) for r in self.rows.values()
-                    if (r["task_id"], r["source"], r["event_ts"], r["action"])
-                    == (task_id, source, event_ts, action)] or [0]) + 1
-
-    def insert_intent(self, row):
-        key = row["intent_key"]
-        for r in self.rows.values():
-            if r["intent_key"] == key:
-                return None
-        iid = max(self.rows, default=0) + 1
-        self.rows[iid] = {"id": iid, "status": "pending", "filled_volume": 0.0,
-                          "planned_volume": None, "avg_fill_price": None,
-                          "expire_reason": None, **row}
-        return iid
-
-    def get_pending_intents(self, task_id, *, limit=200):
-        return [r for r in self.rows.values()
-                if r["task_id"] == task_id and r["status"] in ("pending", "executing")][:limit]
-
-    def get_intent(self, intent_id):
-        return self.rows.get(intent_id)
-
-    def transition(self, intent_id, *, status, planned_volume=None, filled_volume=None,
-                   avg_fill_price=None, expire_reason=None, expected_states=None):
-        r = self.rows.get(intent_id)
-        if not r:
-            return False
-        sources = expected_states or tuple(EI.ALLOWED_TRANSITIONS)
-        if r["status"] not in sources or status not in EI.ALLOWED_TRANSITIONS.get(r["status"], ()):
-            return False
-        r["status"] = status
-        for k, v in (("planned_volume", planned_volume), ("filled_volume", filled_volume),
-                     ("avg_fill_price", avg_fill_price), ("expire_reason", expire_reason)):
-            if v is not None:
-                r[k] = v
-        return True
-
-    def list_intents(self, task_id, *, limit=100):
-        return [r for r in reversed(list(self.rows.values()))
-                if r["task_id"] == task_id][:limit]
-
-    def intent_metrics(self, task_id, *, now=None):
-        now = now or datetime.now(timezone.utc)
-        rows = [r for r in self.rows.values() if r["task_id"] == task_id]
-        pend = [max(0, (now - _aware(r["execute_after"])).total_seconds())
-                for r in rows if r["status"] == "pending"]
-        done = [r for r in rows if r["status"] == "done"]
-        return {"pending_count": len(pend),
-                "oldest_pending_age_s": round(max(pend), 1) if pend else 0.0,
-                "expired_count": sum(1 for r in rows if r["status"] == "expired"),
-                "done_count": len(done),
-                "partial_count": sum(1 for r in done
-                                     if (r["filled_volume"] or 0) < (r["planned_volume"] or 0)),
-                "failed_count": sum(1 for r in rows if r["status"] == "failed")}
-
-    def record_signal_id(self, intent_id, signal_id):
-        if signal_id is None or self.cursor_broken:
-            return False
-        self.signals.setdefault(intent_id, []).append(int(signal_id))
-        return True
-
-    def get_signal_ids(self, intent_id):
-        if self.cursor_broken:
-            return None
-        return list(self.signals.get(intent_id, []))
-
-    def reconcile_live_fills(self, signal_ids):
-        return self.fills.get(tuple(signal_ids), (0.0, 0.0))
-
-    def has_open_orders(self, signal_ids):
-        return False
+class FakeRepo(FakeEIStore):
+    pass
 
 
 def _rules(**kw):
@@ -146,6 +60,37 @@ def _strategy(*, paper=True, rules=None):
     st._resolve_volume.side_effect = lambda sig, px: 250.0 if (
         st._execution_rules["volume_type"] == "PERCENT") else 100.0
     return st
+
+
+def _wire_paper(st, repo, *, reject=False):
+    def _pl(sig, **kw):
+        if reject:
+            return None
+        repo.paper_fills[sig.intent_id] = {"volume": float(sig.volume), "price": float(sig.price)}
+        return 777
+    st.place_order.side_effect = _pl
+    return st
+
+
+def _wire_live_ack(repo, start=900, status="submitted"):
+    seq = {"n": start}
+    def _pl(sig, **kw):
+        seq["n"] += 1
+        repo.add_order_row(intent_id=sig.intent_id, slice_index=sig.slice_index,
+                           signal_id=seq["n"], status=status, price=sig.price, volume=sig.volume)
+        return seq["n"]
+    return _pl
+
+
+def _sub_sids(repo, iid):
+    return [s["signal_id"] for s in repo.list_slices(iid)
+            if s["status"] == "submitted" and s.get("signal_id") is not None]
+
+
+def _run_settled(ctx, t):
+    PL.run_once(ctx, now=t)
+    from datetime import timedelta as _td
+    PL.run_once(ctx, now=t + _td(seconds=6))
 
 
 def _intent(repo, *, policy="next_vwap", action="BUY", exec_after="2026-12-28T01:30:00+00:00",
@@ -206,6 +151,7 @@ def test_daily_signal_only_creates_pending_intent(monkeypatch):
 def test_paper_vwap_fills_only_at_window_end_with_audit(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
+    _wire_paper(st, repo)
     iid = _intent(repo)
     bars = _min_bars()
     ctx = _ctx(repo, st, bars=bars)
@@ -227,6 +173,7 @@ def test_paper_vwap_fills_only_at_window_end_with_audit(monkeypatch):
 def test_paper_missing_minute_bars_falls_back_to_daily_open(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
+    _wire_paper(st, repo)
     iid = _intent(repo)
     ctx = _ctx(repo, st, bars=[])
     PL.run_once(ctx, now=_aware("2026-12-28T01:35:00+00:00"))
@@ -239,6 +186,7 @@ def test_paper_missing_minute_bars_falls_back_to_daily_open(monkeypatch):
 def test_paper_suspended_and_one_word_limit_lock_expire(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
+    _wire_paper(st, repo)
     iid1 = _intent(repo)
     PL.run_once(_ctx(repo, st, bars=[]), now=_aware("2026-12-28T01:35:10+00:00"))
     assert repo.rows[iid1]["status"] == "done"  # 无分钟 bar 降级 open
@@ -262,16 +210,18 @@ def test_paper_t_plus_freeze_and_percent_volume_recompute(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
     st._execution_rules = _rules(volume_type="PERCENT", volume_pct=50)
-    st._resolve_volume.side_effect = lambda sig, px: 250.0
     st._bt_portfolio_provider = lambda: (100_000.0, 1000)
+    _wire_paper(st, repo)
     iid = _intent(repo, volume_type="PERCENT", volume_pct=50)
     ctx = _ctx(repo, st, bars=_min_bars())
     PL.run_once(ctx, now=_aware("2026-12-28T01:35:00+00:00"))
-    assert repo.rows[iid]["planned_volume"] == 250
-    assert st.place_order.call_args.args[0].volume == 250
+    # 真公式：cash 10万×50% / 10.2 向下整手 = 4900（不再用 stub 假数 250）
+    assert repo.rows[iid]["planned_volume"] == 4900
+    assert st.place_order.call_args.args[0].volume == 4900
     # T+1 冻结：SELL 截断到可卖仓 100
     repo2, gw2 = _gateway(monkeypatch)
     st2 = _strategy()
+    _wire_paper(st2, repo2)
     st2._bt_portfolio_provider = lambda: (100_000.0, 100)
     _intent(repo2, action="SELL", volume_explicit=500)
     PL.run_once(_ctx(repo2, st2, bars=_min_bars()), now=_aware("2026-12-28T01:35:00+00:00"))
@@ -293,7 +243,8 @@ def test_idempotency_and_restart_recovery(monkeypatch):
     assert iid3 == 2
     # executing 状态重启续跑
     repo.rows[iid1]["status"] = "executing"
-    PL.run_once(_ctx(repo, _strategy(), bars=_min_bars("2026-12-26")),
+    st2 = _wire_paper(_strategy(), repo)
+    PL.run_once(_ctx(repo, st2, bars=_min_bars("2026-12-26")),
                 now=_aware("2026-12-26T01:35:00+00:00"))
     assert repo.rows[iid1]["status"] == "done"
 
@@ -311,8 +262,7 @@ def test_window_missed_expires_with_no_backfill(monkeypatch):
 def test_live_slices_and_trade_log_reconciliation(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy(paper=False)
-    sid_seq = iter(range(100, 110))
-    st.place_order.side_effect = lambda *a, **k: next(sid_seq)
+    st.place_order.side_effect = _wire_live_ack(repo, start=99)
     iid = _intent(repo, volume_explicit=500, vwap_minutes=3,
                   execute_by="2026-12-28T01:33:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
@@ -320,19 +270,25 @@ def test_live_slices_and_trade_log_reconciliation(monkeypatch):
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
     assert st.place_order.call_count == 1
     assert "slice=1/3" in st.place_order.call_args.args[0].reason
-    assert repo.get_signal_ids(iid) == [100]
+    assert _sub_sids(repo, iid) == [100]
     # 重启恢复：同一时刻不重复投已发切片
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:20+00:00"))
     assert st.place_order.call_count == 1
     # 后续分钟继续投片
     PL.run_once(ctx, now=_aware("2026-12-28T01:32:10+00:00"))
-    assert repo.get_signal_ids(iid) == [100, 101, 102]
-    # 窗口过期对账：trade_log 有成交 → done（部分成交）
-    repo.fills[tuple(repo.get_signal_ids(iid))] = (300.0, 10.25)
-    PL.run_once(ctx, now=_aware("2026-12-28T01:34:00+00:00"))
+    assert _sub_sids(repo, iid) == [100, 101, 102]
+    # 全部 3 片终态且有 trade_log 成交（部分成交 planned=500 > filled=300 → partial_count 生效）
+    for o in repo.orders:
+        o["status"] = "all_traded"
+    for oid, pr in zip([o["id"] for o in repo.orders], (10.0, 10.25, 10.5)):
+        repo.trades.append({"order_id": oid, "volume": 100.0, "price": pr})
+    _run_settled(ctx, _aware("2026-12-28T01:34:00+00:00"))
     assert repo.rows[iid]["status"] == "done"
     assert repo.rows[iid]["filled_volume"] == 300.0
+    assert repo.rows[iid]["planned_volume"] == 500.0
     assert repo.rows[iid]["avg_fill_price"] == pytest.approx(10.25)
+    m = repo.intent_metrics(7)
+    assert m["partial_count"] == 1
 
 
 def test_paper_portfolio_t_plus_freeze_and_next_day_release():
@@ -387,7 +343,7 @@ def test_immediate_zero_regression_no_intent(monkeypatch):
 def test_paper_rejected_order_never_marks_done(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy()
-    st.place_order.return_value = None   # 风控 / WAL 拒绝
+    st.place_order.side_effect = lambda *a, **k: None   # 风控 / WAL 拒绝（明确未成交）
     iid = _intent(repo)
     PL.run_once(_ctx(repo, st, bars=_min_bars()), now=_aware("2026-12-28T01:35:00+00:00"))
     assert repo.rows[iid]["status"] == "expired"
@@ -418,7 +374,7 @@ def test_live_slice_price_uses_only_elapsed_bars(monkeypatch):
     PL.run_once(ctx, now=_aware("2026-12-28T01:32:10+00:00"))
     # 第 3 片只用已走过的 01:30+01:32（VWAP=15），绝不用未来 01:33 的 99
     assert st.place_order.call_args.args[0].price == pytest.approx(15.0)
-    assert len(repo.get_signal_ids(iid)) == 3
+    assert len(repo.list_slices(iid)) == 3
 
 
 def test_live_slice_sessions_and_lot_alignment():
@@ -479,15 +435,17 @@ def test_planner_isolates_single_intent_exception(monkeypatch):
     iid2 = _intent(repo)
     orig = PL._execute_paper
 
-    def _boom(ctx, intent, *a, **k):
+    orig = PL._execute_paper
+    # iid2 需真实落 paper_fills 才 done：在 orig 外包一层落账模拟
+    def _wrapped(ctx, intent, *a, **k):
         if intent["id"] == iid1:
             raise RuntimeError("boom")
+        repo.paper_fills[intent["id"]] = {"volume": 100.0, "price": 10.2}
         return orig(ctx, intent, *a, **k)
-
-    monkeypatch.setattr(PL, "_execute_paper", _boom)
+    monkeypatch.setattr(PL, "_execute_paper", _wrapped)
     PL.run_once(_ctx(repo, st, bars=_min_bars()), now=_aware("2026-12-28T01:35:00+00:00"))
     assert any(c == "intent.planner_error" for _, _, c in repo.alerts)
-    assert repo.rows[iid1]["status"] == "executing"
+    assert repo.rows[iid1]["status"] == "pending"   # CAS 在 _execute_paper 内，异常前未到 executing
     assert repo.rows[iid2]["status"] == "done"
 
 
@@ -541,20 +499,32 @@ def test_same_event_two_distinct_signals_not_swallowed(monkeypatch):
     assert repo.rows[1]["seq"] != repo.rows[2]["seq"]
 
 
-def test_live_cursor_failure_fails_closed(monkeypatch):
+def test_live_redis_cursor_outage_never_fails_intent(monkeypatch):
+    """映射旧 test_live_cursor_failure_fails_closed：不再把 Redis 游标故障当 failed 弃单。"""
     repo, _ = _gateway(monkeypatch)
     st = _strategy(paper=False)
-    st.place_order.side_effect = lambda *a, **k: 900
-    iid = _intent(repo, volume_explicit=500, vwap_minutes=2,
+    st.place_order.side_effect = _wire_live_ack(repo, start=899)
+    monkeypatch.setattr(EI, "get_signal_ids", lambda *a: (_ for _ in ()).throw(AssertionError("no redis")))
+    monkeypatch.setattr(EI, "record_signal_id", lambda *a: (_ for _ in ()).throw(AssertionError("no redis")))
+    iid = _intent(repo, volume_explicit=200, vwap_minutes=2,
                   execute_by="2026-12-28T01:32:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
     assert st.place_order.call_count == 1
-    repo.cursor_broken = True
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:10+00:00"))
-    assert repo.rows[iid]["status"] == "failed"
-    assert st.place_order.call_count == 1   # 游标不可读 → 不再投片（防重复）
-    assert any(c == "intent.planner_error" for _, _, c in repo.alerts)
+    assert st.place_order.call_count == 2
+    # 推进过窗口末：在途委托仍在 order_log（submitted）→ 不终态、绝不 failed
+    PL.run_once(ctx, now=_aware("2026-12-28T01:33:00+00:00"))
+    assert repo.rows[iid]["status"] == "executing"
+    assert repo.rows[iid]["status"] != "failed"
+    # 委托终态且成交到齐 → 正常 done
+    for o in repo.orders:
+        o["status"] = "all_traded"
+    repo.trades.append({"order_id": repo.orders[0]["id"], "volume": 200.0, "price": 10.2})
+    _run_settled(ctx, _aware("2026-12-28T01:33:10+00:00"))
+    assert repo.rows[iid]["status"] == "done"
+    idxs = [c.args[0].slice_index for c in st.place_order.call_args_list]
+    assert idxs == [0, 1]   # 两片各投一次、无重投（第 1 片成交 200 且 planned=200 → done）
 
 
 def test_live_slice_ignores_future_high_low(monkeypatch):
@@ -592,7 +562,8 @@ def test_live_next_open_waits_for_auction_close(monkeypatch):
     assert st.place_order.call_count == 1
     assert st.place_order.call_args.args[0].price == pytest.approx(10.4)
     assert st.place_order.call_args.args[0].volume == 500
-    assert len(repo.get_signal_ids(iid)) == 1
+    assert _sub_sids(repo, iid) == [902]
+    assert repo.list_slices(iid)[0]["slice_index"] == 0
 
 
 def test_paper_portfolio_first_row_sell_no_unbound_dk():
@@ -622,17 +593,18 @@ def test_seq_fits_int4_and_distinct_fingerprints():
 def test_live_reconciliation_defers_while_orders_open(monkeypatch):
     repo, _ = _gateway(monkeypatch)
     st = _strategy(paper=False)
-    st.place_order.side_effect = lambda *a, **k: 903
+    st.place_order.side_effect = _wire_live_ack(repo, start=902)
     iid = _intent(repo, volume_explicit=500, vwap_minutes=1,
                   execute_by="2026-12-28T01:31:00+00:00")
     ctx = _ctx(repo, st, bars=_min_bars(), paper=False)
-    monkeypatch.setattr(EI, "has_open_orders", lambda sids: bool(sids))
+    # 在场单（submitted）在 order_log → 持续保持 executing 并触发定向撤单（不依赖 Redis has_open_orders）
     PL.run_once(ctx, now=_aware("2026-12-28T01:30:10+00:00"))
     PL.run_once(ctx, now=_aware("2026-12-28T01:31:20+00:00"))
     assert repo.rows[iid]["status"] == "executing"   # 未决委托在场，不误报 expired
-    monkeypatch.setattr(EI, "has_open_orders", lambda sids: False)
-    repo.fills[tuple(repo.get_signal_ids(iid))] = (500.0, 10.2)
-    PL.run_once(ctx, now=_aware("2026-12-28T01:31:40+00:00"))
+    for o in repo.orders:
+        o["status"] = "all_traded"
+    repo.trades.append({"order_id": repo.orders[0]["id"], "volume": 500.0, "price": 10.2})
+    _run_settled(ctx, _aware("2026-12-28T01:31:40+00:00"))
     assert repo.rows[iid]["status"] == "done"
 
 

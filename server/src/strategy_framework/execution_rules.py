@@ -139,7 +139,7 @@ def legacy_execution_rules(params):
     return normalize_execution_rules(raw, defaults=_DEFAULT_ASTOCK, strict=False)
 
 
-def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False):
+def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False, lot_size: int = 100):
     """执行规则 → 下单数量（live Strategy 与 BacktestEngine 唯一同口径实现）。
 
     action: "BUY"/"SELL" 或带 name 的对象；
@@ -147,6 +147,7 @@ def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False)
     """
     act = getattr(action, "name", action)
     is_sell = str(act).upper() == "SELL"
+    lot = max(1, int(lot_size or 100))
     r = normalize_execution_rules(rules, strict=False)
     vt = r["volume_type"]
     if vt == "SHARES":
@@ -160,7 +161,7 @@ def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False)
                 return held
             if is_crypto:
                 return max(0.0, held * pct)
-            return max(0, int(held * pct / 100) * 100)
+            return max(0, int(held * pct / lot) * lot)
         if price <= 0:
             return 0
         if vt == "ALL_IN":
@@ -169,6 +170,6 @@ def resolve_volume_from_rules(rules, action, price, cash, held, is_crypto=False)
             base = cash * pct
         if is_crypto:
             return max(0.0, base / price)
-        return max(0, int(base / price / 100) * 100)
+        return max(0, int(base / price / lot) * lot)
     except Exception:
         raise

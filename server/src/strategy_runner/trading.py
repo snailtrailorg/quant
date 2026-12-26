@@ -21,6 +21,7 @@ import logging
 from src.data_platform.tz import as_utc  # 批 56b 盲审 B：trade_log ts 收口（vnpy datetime naive——pin UTC 后裸写=错 8h）
 from src.quant_common.domain import Direction, OrderState, OrderStatus, Trade
 from src.strategy_runner.legacy_translate import status_of, to_domain_trade
+from src.data_platform.order_states import ORDER_FINAL_STATES, ORDER_OPEN_POLL_STATES
 
 logger = logging.getLogger("strategy_runner.trading")
 
@@ -66,7 +67,7 @@ def frozen_allows(action: str, frozen: dict) -> bool:
     return is_flat_or_reduce({"action": action})
 
 
-ORDER_FINAL_STATES = ("all_traded", "cancelled", "rejected", "part_cancelled")   # 终态集（part_cancelled=部成后撤/不排队，XTP status 3）
+# ORDER_FINAL_STATES 从 data_platform.order_states 单源导入并在本模块命名空间 re-export
 
 
 def _client_id_of(d, adapter, vt: str) -> str:
@@ -587,7 +588,7 @@ def _cancel_working_orders(adapter, account_id: str | None = None, broker_query=
                     "SELECT vt_orderid, symbol FROM order_log WHERE account_code=%s "
                     "AND status = ANY(%s) AND vt_orderid IS NOT NULL AND vt_orderid <> '' "
                     "ORDER BY id DESC LIMIT 200",
-                    (account_id, ["submitted", "submitting", "partial", "unknown"])).fetchall()
+                    (account_id, list(ORDER_OPEN_POLL_STATES))).fetchall()
             logger.info("撤单 DB 兜底: account=%s rows=%d", account_id, len(rows))
             for vt, sym in rows:
                 if vt in _seen:
@@ -845,7 +846,8 @@ def submit_manual_order(adapter, account_id, operator: str, req_id: str,
 
 # ——— 批188：形态X 共同路径下单（td_exec 唯一咽喉）———
 
-def _wal_insert_order(account_id, order, signal_id, bar_fingerprint, status: str = "submitting"):
+def _wal_insert_order(account_id, order, signal_id, bar_fingerprint, status: str = "submitting",
+                      *, intent_id=None, slice_index=None):
     """写 order_log（返回行 id；失败 None）。bar_fingerprint 传 dict→jsonb。"""
     try:
         from src.data_platform.db import get_conn
@@ -853,11 +855,12 @@ def _wal_insert_order(account_id, order, signal_id, bar_fingerprint, status: str
         with get_conn() as conn:
             cur = conn.execute(
                 "INSERT INTO order_log (ts,strategy_id,symbol,action,volume,price,signal_id,status,"
-                "account_code,bar_fingerprint) VALUES (now(),%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                "account_code,bar_fingerprint,intent_id,slice_index) VALUES (now(),%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                 (order.get("strategy_id"), order.get("symbol"), order.get("action"),
                  int(order.get("volume", 0) or 0), float(order.get("price", 0) or 0),
                  signal_id, status, account_id,
-                 jsonb(bar_fingerprint) if bar_fingerprint else None))
+                 jsonb(bar_fingerprint) if bar_fingerprint else None,
+                 intent_id, slice_index))
             oid = cur.fetchone()[0]
             conn.commit()
             return oid
@@ -892,35 +895,74 @@ def _update_order_status_row(oid, status: str, *, client_order_id=None, error=No
 
 
 def execute_place_order(adapter, *, account_id, order, signal_id=None,
-                        bar_fingerprint=None, req_id: str = "") -> dict:
+                        bar_fingerprint=None, req_id: str = "",
+                        intent_id=None, slice_index=None, not_after=None) -> dict:
     """批188 形态X：td_exec 共同路径下单（唯一咽喉）。
 
     check_order → order_log(submitting) → 合规校验 → adapter.send_order → 回填 → 返回回执。
-    风控/合规/记账/发单全在此一次完成——策略进程不碰 adapter（禁第二真源）。
+    批239：intent_id/slice_index 同时非 None 的延迟切片走执行端围栏（not_after 过期拒执、
+    风控拒写 reject_slice_with_wal、通过走层1 原子 try_start_slice_wal 锁内翻转 slice 状态）。
     """
+    import time as _time
     from src.risk_control.risk import RiskControl
     from src.strategy_framework.adapters import Order
+    from src.data_platform import exec_intent as EI
+
+    is_slice = intent_id is not None and slice_index is not None
+
+    # 执行端围栏 ①：命令已超 not_after 一律拒执（绝不调用 check_order/adapter，不写 submitting）
+    if is_slice and not_after is not None and _time.time() > float(not_after):
+        oid = EI.reject_slice_with_wal(
+            int(intent_id), int(slice_index), account_code=str(account_id), order=order,
+            signal_id=signal_id, bar_fingerprint=bar_fingerprint, reason="CMD_EXPIRED")
+        record_order_event(stage="send", source="td_exec", order_id=oid, status="rejected",
+                           req_id=req_id, error="CMD_EXPIRED",
+                           detail={"symbol": order.get("symbol")})
+        return {"accepted": False, "reason": "CMD_EXPIRED"}
 
     # 1. 风控（唯一咽喉）
     try:
         decision = RiskControl.get().check_order(order, account_id, paper=False)
     except Exception as e:
         logger.exception("check_order 异常（fail-closed）req=%s", req_id)
+        if is_slice:
+            rsn = f"RISK_ERROR: {e}"[:200]
+            EI.reject_slice_with_wal(
+                int(intent_id), int(slice_index), account_code=str(account_id), order=order,
+                signal_id=signal_id, bar_fingerprint=bar_fingerprint, reason=rsn)
+            record_order_event(stage="risk_reject", source="td_exec", status="rejected",
+                               req_id=req_id, error=rsn, detail={"symbol": order.get("symbol")})
         return {"accepted": False, "reason": f"RISK_ERROR: {e}"}
     if not decision.approved:
-        _wal_insert_order(account_id, order, signal_id, bar_fingerprint, "rejected")
+        if is_slice:
+            EI.reject_slice_with_wal(
+                int(intent_id), int(slice_index), account_code=str(account_id), order=order,
+                signal_id=signal_id, bar_fingerprint=bar_fingerprint,
+                reason=str(decision.reason or "RISK_REJECT"))
+        else:
+            _wal_insert_order(account_id, order, signal_id, bar_fingerprint, "rejected")
         record_order_event(stage="risk_reject", source="td_exec", status="rejected",
                            req_id=req_id, detail={"symbol": order.get("symbol")},
                            error=decision.reason)
         return {"accepted": False, "reason": decision.reason}
     final = decision.adjusted if decision.adjusted is not None else order
 
-    # 2. WAL order_log(submitting)
-    oid = _wal_insert_order(account_id, final, signal_id, bar_fingerprint, "submitting")
-    if oid is None:
-        record_order_event(stage="wal_error", source="td_exec", req_id=req_id,
-                           detail={"symbol": final.get("symbol")})
-        return {"accepted": False, "reason": "WAL_FAILED"}
+    # 2. WAL order_log(submitting)（切片走层1 原子闸：锁 intent + slice claiming→submitted + WAL 同事务）
+    if is_slice:
+        oid, reason = EI.try_start_slice_wal(
+            int(intent_id), int(slice_index), account_code=str(account_id), order=final,
+            signal_id=signal_id, bar_fingerprint=bar_fingerprint)
+        if oid is None:
+            record_order_event(stage="wal_error", source="td_exec", status="rejected",
+                               req_id=req_id, error=reason or "INTENT_NOT_EXECUTABLE",
+                               detail={"symbol": final.get("symbol")})
+            return {"accepted": False, "reason": reason or "INTENT_NOT_EXECUTABLE"}
+    else:
+        oid = _wal_insert_order(account_id, final, signal_id, bar_fingerprint, "submitting")
+        if oid is None:
+            record_order_event(stage="wal_error", source="td_exec", req_id=req_id,
+                               detail={"symbol": final.get("symbol")})
+            return {"accepted": False, "reason": "WAL_FAILED"}
 
     # 3. 合规校验
     try:
@@ -1560,5 +1602,142 @@ def reconcile_orders(adapter, sid, symbol=None) -> None:
                        code="reconcile.wal")
         except Exception as e:
             logger.warning("WAL 残留检查失败: %s", e)
-    except Exception as e:
+    except Exception as e:  # noqa: S112 —— 单条异常订单对象跳过不中断整批撤单映射
         logger.warning("启动对账失败: %s", e)
+
+
+
+STALE_NO_BROKER_S = 60.0
+
+
+def execute_cancel_orders(adapter, *, order_row_ids: list[int], account_id: str,
+                          req_id: str = "") -> dict:
+    """批239：定向撤单——严格按 order_log.account_code 归属过滤，不碰 cancel-all、不跨账号。
+
+    requested 仅表示已向 adapter 发出撤单调用（未经券商确认）；planner 以 order_log.status
+    离开未终结集为准。对无 key 且经券商 query_orders 核实无同 symbol 在途单满 60s 的行做守卫收敛。
+    """
+    import time as _time
+    ids: list[int] = []
+    for x in order_row_ids or []:
+        try:
+            ids.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return {"accepted": True, "requested": 0, "results": []}
+    if not account_id:
+        return {"accepted": False, "reason": "ACCOUNT_MISSING", "requested": 0, "results": []}
+
+    from src.data_platform.db import get_conn
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, status, vt_orderid, client_order_id, symbol, ts FROM order_log "
+            "WHERE id = ANY(%s) AND account_code=%s",
+            (ids, str(account_id))).fetchall()
+    by_id = {int(r[0]): r for r in rows}
+
+    results: list[dict] = []
+    pending = []
+    for rid in ids:
+        r = by_id.get(rid)
+        if not r:
+            results.append({"order_row_id": rid, "result": "skipped", "detail": "not_found_or_other_account"})
+        elif r[1] in ORDER_FINAL_STATES:
+            results.append({"order_row_id": rid, "result": "skipped", "detail": "already_final"})
+        else:
+            pending.append(r)
+
+    broker_ok = False
+    broker_map: dict[str, object] = {}
+    broker_working: list = []
+    if pending:
+        try:
+            q = adapter.query_orders()
+            if q is not None:
+                broker_ok = True
+                for o in q or []:
+                    try:
+                        vt_raw = str(getattr(o, "vt_orderid", "") or "")
+                        vt_pure = vt_raw.rsplit(".", 1)[-1]
+                        cid = _client_id_of(o, adapter, vt_raw) or str(getattr(o, "reference", "") or "")
+                        for k in (vt_raw, vt_pure, cid):
+                            if k:
+                                broker_map[k] = o
+                        try:
+                            from src.quant_common.domain import OrderStatus as _OS
+                            if status_of(o) not in (_OS.ALL_TRADED, _OS.CANCELLED, _OS.REJECTED):
+                                broker_working.append(o)
+                        except Exception:
+                            broker_working.append(o)
+                    except Exception:  # noqa: BLE001
+                        logger.debug("broker order status 解析异常，跳过该条映射")
+                        continue
+        except Exception as e:  # noqa: BLE001
+            logger.warning("execute_cancel_orders query_orders 失败: %s", e)
+            broker_ok = False
+
+    requested_cnt = 0
+    now_epoch = _time.time()
+    for r in pending:
+        rid, vt, cid, sym, ts = int(r[0]), (r[2] or ""), (r[3] or ""), (r[4] or ""), r[5]
+        bo = None
+        if vt:
+            bo = broker_map.get(str(vt)) or broker_map.get(str(vt).rsplit(".", 1)[-1])
+        use_key = str(vt) if vt else ""
+        if not use_key and cid:
+            bo_c = broker_map.get(str(cid))
+            if bo_c is not None:
+                use_key = str(getattr(bo_c, "vt_orderid", "") or "") or str(cid)
+        if not use_key and bo is not None:
+            use_key = str(getattr(bo, "vt_orderid", "") or "")
+
+        if use_key:
+            try:
+                adapter.cancel_order(str(use_key))
+                requested_cnt += 1
+                record_order_event(stage="cancel_request", source="td_exec", status="requested",
+                                   order_id=rid, req_id=req_id,
+                                   detail={"symbol": sym, "vt_orderid": str(use_key), "confirmed": False})
+                results.append({"order_row_id": rid, "result": "requested", "detail": "unconfirmed"})
+            except Exception as ce:
+                record_order_event(stage="cancel_request", source="td_exec", status="failed",
+                                   order_id=rid, req_id=req_id, error=str(ce)[:120],
+                                   detail={"symbol": sym, "vt_orderid": str(use_key)})
+                results.append({"order_row_id": rid, "result": "failed", "detail": str(ce)[:120]})
+            continue
+
+        # 无可用撤单 key：严格条件下做券商核实收敛（防 unknown/send_failed 永久卡死，同时不误标在途）
+        reconciled = False
+        if broker_ok and sym and ts is not None:
+            try:
+                ts_ep = ts.timestamp() if hasattr(ts, "timestamp") else None
+            except Exception:
+                ts_ep = None
+            sym_code = str(sym).split(".", 1)[0]
+            same_sym_working = [bo for bo in broker_working
+                                if sym_code and (
+                                    str(getattr(bo, "symbol", "") or "").split(".", 1)[0] == sym_code
+                                    or str(getattr(bo, "vt_symbol", "") or "").split(".", 1)[0] == sym_code)]
+            if ts_ep is not None and (now_epoch - ts_ep) >= STALE_NO_BROKER_S and not same_sym_working:
+                try:
+                    with get_conn() as conn:
+                        cur = conn.execute(
+                            "UPDATE order_log SET status='cancelled', error='broker_reconcile_not_found' "
+                            "WHERE id=%s AND account_code=%s AND status <> ALL(%s)",
+                            (rid, str(account_id), list(ORDER_FINAL_STATES)))
+                        ok_upd = (cur.rowcount or 0) > 0
+                        conn.commit()
+                    if ok_upd:
+                        reconciled = True
+                        record_order_event(stage="reconcile", source="td_exec", status="cancelled",
+                                           order_id=rid, req_id=req_id,
+                                           detail={"reason": "broker_reconcile_not_found"})
+                        results.append({"order_row_id": rid, "result": "reconciled_not_at_broker"})
+                except Exception as ue:
+                    logger.warning("无 key 撤单收敛更新失败 rid=%s: %s", rid, ue)
+        if not reconciled:
+            results.append({"order_row_id": rid, "result": "skipped",
+                            "detail": "missing_vt_or_broker_query_failed"})
+    return {"accepted": True, "requested": requested_cnt, "results": results}

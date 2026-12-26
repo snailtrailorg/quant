@@ -55,6 +55,9 @@ class Signal:
     volume_type: str = "SHARES"  # SHARES（股数）/ PERCENT（资金百分比，需账户资产）/ ALL_IN（全仓）
     price_type: str = "LIMIT"    # MARKET（市价）/ LIMIT（限价）
     order_validity: str = "DAY"  # DAY / GTC
+    intent_id: int | None = None      # 批239：延迟意图归属（正式字段）
+    slice_index: int | None = None    # 批239：live 切片序号（paper 为 None）
+    not_after_ts: float | None = None # 批239：命令最晚执行 epoch（秒）
 
 
 # ——— 信号聚合 ———
@@ -649,14 +652,12 @@ class Strategy:
         pass
 
     def _is_crypto(self) -> bool:
-        """判断是否为加密市场（无 A 股整百手约束）。
-
-        反向判断（盲审遗留 2026-08-22）：原白名单 in ("binance_perp","okx_perp") 在新增
-        加密适配器时会静默回落 A 股整百取整--小单截断恒 0 直接丢单（盲审 A-1 同族失效模式）；
-        反向 != "xtp" 的失效模式是未知适配器拿到 float 量、由网关显式拒单（响亮失败），
-        方向更安全。
-        """
-        return self.config.adapter != "xtp"
+        """按市场声明判断是否加密市场（批239 修：原 adapter!='xtp' 把 provider='paper'/'emt_emq' 的 A 股误判为 crypto）。"""
+        from src.quant_common.markets import market_of_symbol
+        m = getattr(self, "market", None)
+        if m not in ("astock", "crypto"):
+            m = market_of_symbol(self.symbol or "")
+        return m == "crypto"
 
     def _resolve_volume(self, sig: Signal, price: float) -> float:
         """执行规则三档（#12，R-F1 修订：方向感知资金口径）。
@@ -669,6 +670,9 @@ class Strategy:
         告警+降级 SHARES 100（不拒单，风险随信号下发）。
         """
         from .execution_rules import resolve_volume_from_rules
+        from ..data_platform.specs import lot_size_of
+        is_crypto = self._is_crypto()
+        lot = lot_size_of(self.symbol, "crypto" if is_crypto else "astock")
         rules = self._execution_rules
         vt = rules["volume_type"]
         is_sell = getattr(getattr(sig, "action", None), "name", "") == "SELL"
@@ -679,7 +683,7 @@ class Strategy:
             try:
                 cash, held = provider()
                 return resolve_volume_from_rules(
-                    rules, "SELL" if is_sell else "BUY", price, cash, held, self._is_crypto())
+                    rules, "SELL" if is_sell else "BUY", price, cash, held, is_crypto, lot_size=lot)
             except Exception as e:
                 logger.warning("回测执行规则数量换算失败，降级 SHARES 100: %s", e)
                 return 100.0
@@ -688,7 +692,7 @@ class Strategy:
                 held = self._held_volume()
                 if held <= 0:
                     return 0   # 无持仓可卖——SC3 拦截（非静默）
-                return resolve_volume_from_rules(rules, "SELL", price, 0, held, self._is_crypto())
+                return resolve_volume_from_rules(rules, "SELL", price, 0, held, is_crypto, lot_size=lot)
             # BUY：可用资金口径——优先快照 available_cash；无该列数据退化旧口径
             avail_cash = self._available_cash()
             if avail_cash is not None and avail_cash >= 0:
@@ -697,7 +701,7 @@ class Strategy:
                 total = self._latest_total_value()
                 held_value = self._held_value()
                 cash = max(0.0, total - held_value)
-            return resolve_volume_from_rules(rules, "BUY", price, cash, 0, self._is_crypto())
+            return resolve_volume_from_rules(rules, "BUY", price, cash, 0, is_crypto, lot_size=lot)
         except Exception as e:
             logger.warning("PERCENT/ALL_IN 资产/持仓查询失败，降级 SHARES 100: %s", e)
         return float(rules.get("volume", 100))
@@ -845,6 +849,9 @@ class Strategy:
             "operator": getattr(self, "operator", ""),
             # D2：account 身份（读方/写方 per-account 过滤的真源；runner 注入）
             "account_id": getattr(self, "account_id", None),
+            "intent_id": getattr(sig, "intent_id", None),
+            "slice_index": getattr(sig, "slice_index", None),
+            "not_after_ts": getattr(sig, "not_after_ts", None),
         }
         # 批188 形态X：live 走 td_exec 命令通道（策略只写 signal_log + 投命令 + 等回执）；
         # paper/回测保留本地路径（paper 无 td_exec）。
@@ -896,6 +903,7 @@ class Strategy:
                 price=final.get("price", price),
                 order_type="market" if sig.price_type == "MARKET" else "limit",
                 exec_audit=str(getattr(sig, "_exec_audit", "") or ""),
+                intent_id=getattr(sig, "intent_id", None),
             ))
         except Exception as e:
             record_broker_usage(self.config.adapter, sig.action.name, self.symbol,
@@ -920,7 +928,7 @@ class Strategy:
     def _place_order_via_cmd(self, sig, order):
         """批188 形态X：live 下单经 td_exec 命令通道（策略只写 signal_log + 投命令 + 等回执）。
 
-        风控/合规/WAL(order_log)/send_order 全在 td_exec 共同路径完成（唯一咽喉，禁第二真源）。
+        批239：仅回执 accepted is True 才返回 signal_id；拒单/超时/入队失败返回 None。
         """
         import json as _json
         import time as _t
@@ -929,21 +937,31 @@ class Strategy:
         aid = getattr(self, "account_id", None)
         if aid is None:
             logger.error("account_id 缺失，无法路由下单命令: %s %s", self.symbol, sig.action.name)
-            return
+            return None
         sig_id = self._log_signal_only(sig, order)
         if sig_id is None:
             logger.error("signal_log 写入失败，放弃下单（fail-closed）: %s %s",
                          self.symbol, sig.action.name)
-            return
-        # 批237：live 无 paper_trade_log，审计串随 order.reason 落入 order_log（无 schema 变更）
+            return None
+        iid = order.get("intent_id")
+        sidx = order.get("slice_index")
+        is_slice = iid is not None and sidx is not None
+        if is_slice:
+            from ..data_platform.exec_intent import slice_req_id
+            req_id = slice_req_id(int(iid), int(sidx))
+        else:
+            req_id = _uuid.uuid4().hex[:12]
+        # 审计说明：live 原 reason 审计串本批保留兼容，结构化对账走 intent_id/slice_index 列
         _audit = str(getattr(sig, "_exec_audit", "") or "")
         _reason = order.get("reason", "") + (f" | {_audit}" if _audit else "")
-        req_id = _uuid.uuid4().hex[:12]
         cmd = {
             "id": req_id, "verb": "place-order",
             "order": {"symbol": order["symbol"], "action": order["action"],
                       "volume": order["volume"], "price": order["price"],
-                      "order_type": "limit", "strategy_id": order.get("strategy_id"),
+                      "order_type": "market" if getattr(sig, "price_type", "LIMIT") == "MARKET" else "limit",
+                      "strategy_id": order.get("strategy_id"),
+                      "intent_id": iid, "slice_index": sidx,
+                      "not_after": order.get("not_after_ts"),
                       "reason": _reason},
             "signal_id": sig_id,
             "bar_fingerprint": self._bar_fingerprint(),
@@ -958,7 +976,7 @@ class Strategy:
             r.expire(f"td:cmd:{aid}", 10 * 60)
         except Exception as e:
             logger.error("下单命令入队失败: %s %s: %s", self.symbol, sig.action.name, e)
-            return None   # 未入队→允许下轮重试，不占用切片游标
+            return None
         deadline = _t.time() + 2.0
         while _t.time() < deadline:
             try:
@@ -974,13 +992,14 @@ class Strategy:
                     r.delete(f"risk:cmd:result:{req_id}")
                 except Exception:  # noqa: S110
                     pass
-                if not doc.get("accepted"):
-                    logger.warning("td_exec 拒绝下单 %s %s: %s",
-                                   self.symbol, sig.action.name, doc.get("reason"))
-                return sig_id
+                if isinstance(doc, dict) and doc.get("accepted") is True:
+                    return sig_id
+                logger.warning("td_exec 拒绝/未确认下单 %s %s: %s", self.symbol, sig.action.name, doc)
+                return None
             _t.sleep(0.05)
-        logger.warning("下单回执超时（命令已入队，td_exec 稍后处理）: %s req=%s", self.symbol, req_id)
-        return sig_id
+        logger.warning("下单回执超时（返回 None；在途由切片 PG 状态与 order_log 恢复对账）: %s %s req=%s",
+                       self.symbol, sig.action.name, req_id)
+        return None
 
     def _bar_fingerprint(self):
         from math import isfinite
@@ -1042,11 +1061,12 @@ class Strategy:
                      _src, _fat, _ver))
                 sig_id = cur.fetchone()[0]
                 cur = conn.execute(
-                    "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,status,account_code,bar_fingerprint) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
+                    "INSERT INTO order_log (strategy_id,symbol,action,volume,price,signal_id,status,account_code,bar_fingerprint,intent_id,slice_index) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
                     (self.config.id, self.symbol, final_order.get("action", sig.action.name),
                      final_order.get("volume", 100), final_order.get("price", 0), sig_id, status,
-                     self.account_id, fp))
+                     self.account_id, fp, getattr(sig, "intent_id", None),
+                     getattr(sig, "slice_index", None)))
                 order_id = cur.fetchone()[0]
                 conn.commit()
                 return sig_id, order_id
