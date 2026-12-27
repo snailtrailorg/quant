@@ -5,7 +5,7 @@
 > 配套：服务清单见 `server-services.md`；部署机制真相源 `docs/architecture/A06-部署管道架构.md`。
 
 ## 机器与访问模型
-- **prod**：`quant.snailtrail.cc`（120.24.235.98），Alibaba Cloud Linux 3（al8/RHEL8 系，内核 5.10.134），SELinux 关闭；内存 1.8G+swap；Python 3.11（shared/venv，当前在线；目标 3.12，批 247 待 prod 上产；Ansible 自用解释器与之正交）
+- **prod**：`quant.snailtrail.cc`（120.24.235.98），Alibaba Cloud Linux 3（al8/RHEL8 系，内核 5.10.134），SELinux 关闭；内存 1.8G+swap；Python 3.12.16（`shared/venv`，批 247 已上产在线，唯一声明 `deploy/inventory/group_vars/all.yml:venv_python=/usr/bin/python3.12`；Ansible 自用 `/usr/bin/python3.11` 与之正交；`ansible_ssh_use_tty: false` 兼容 no-pty 授权键）
 - **staging**：`staging.local`（彩排机，同路径/同权限/同 sudoers/真 ssh；**PG 与本地 dev 共用同一实例——dev 侧 alembic 升降级会打穿彩排前置**，批 142 实证；expectations 重跑用 chain_scratch schema 勿升真库。本地 pg_hba **按库名 trust**：quant 库免密、postgres 库与新库 md5——`-d postgres` 在管道里=密码提示读 /dev/tty 永久挂起
 - 访问：root **不直连 ssh**；michael ssh+sudo（一次性/救火）；**常态唯一通道=`deploy/.venv` 的 ansible**（deploy 密钥 ~/.ssh/quant_deploy_ed25519 + sudoers 白名单 wrapper，禁裸 ssh/scp——连上也是死路）
 
