@@ -15,7 +15,7 @@
       <template #header>
         <div style="display:flex;justify-content:space-between;align-items:center">
           <span>{{ t('secpage.postureTitle') }}</span>
-          <span v-if="stale" class="stale-warn">{{ t('secpage.stale') }}</span>
+          <span v-if="stale" class="stale-warn">{{ t('secpage.stale', { h: staleHours }) }}</span>
         </div>
       </template>
       <div class="card-grid">
@@ -43,8 +43,8 @@
             <span v-if="findingsStale" class="stale-tag">{{ t('secpage.asOf', { d: findingsAsOf || '—' }) }}</span>
           </div>
           <div class="src-dots">
-            <span v-for="n in srcCounts" :key="n.source" class="src-dot-item">
-              <span :class="['dot', srcDotClass(n.source)]" />{{ n.source }} {{ n.count }}
+            <span v-for="n in srcCounts" :key="n.scanner" class="src-dot-item">
+              <span :class="['dot', srcDotClass(n.scanner)]" />{{ n.scanner }} {{ n.count }}
             </span>
             <span v-if="!srcCounts.length" class="kpi-sub">{{ t('secpage.noVulnOpt') }}</span>
           </div>
@@ -364,14 +364,19 @@ const onRescan = async () => {
 const activeFindings = computed(() => (snap.value?.findings || []).filter(f => !f.fixed))
 const srcCounts = computed(() => {
   const m = new Map()
-  for (const f of activeFindings.value) m.set(f.source, (m.get(f.source) || 0) + 1)
-  return [...m.entries()].map(([source, count]) => ({ source, count }))
+  for (const f of activeFindings.value) m.set(f.scanner, (m.get(f.scanner) || 0) + 1)
+  return [...m.entries()].map(([scanner, count]) => ({ scanner, count }))
 })
-const srcDotClass = s => ({ 'pip-audit': 'warn', 'dnf': 'critical', 'baseline': 'info' }[s] || 'neutral')
-const stale = computed(() => {
-  if (!snap.value?.created_at) return true
-  return Date.now() - new Date(snap.value.created_at).getTime() > 26 * 3600 * 1000
+const srcDotClass = s => ({ 'grype': 'info' }[s] || 'neutral')
+const staleAgeHours = computed(() => {
+  const raw = snap.value?.created_at
+  if (!raw) return Infinity
+  const ts = Date.parse(raw)
+  return Number.isFinite(ts) ? (Date.now() - ts) / 3600000 : Infinity
 })
+const stale = computed(() => staleAgeHours.value > 26)
+const staleHours = computed(() =>
+  Number.isFinite(staleAgeHours.value) ? Math.max(0, Math.floor(staleAgeHours.value)) : '—')
 const lastScanAt = computed(() => (snap.value?.created_at ? fmtTime.m(snap.value.created_at) : '—'))
 // 批 154 补③：依赖滞后（A 区小字+D 区箭头列——检查不升级；>20 琥珀告警）
 // 键归一匹配：pip 名小写下划线/连字符混形 vs ledger 名（PyYAML/pyyaml、typing_extensions）

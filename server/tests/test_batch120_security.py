@@ -934,3 +934,45 @@ class TestMigration0149:
         assert "DROP COLUMN IF EXISTS description_en" in src
         assert "DROP COLUMN IF EXISTS description" in src
         # 对称序：en 先删（与 upgrade 添加序相反——无依赖列，纯惯例一致）
+
+
+class TestNoFindingSourceColumn:
+    """批243：0213 已删 security_finding.source；采集/查询 SQL 一律只用 scanner。"""
+
+    def test_src_sql_never_references_dropped_source(self):
+        import ast
+        import re
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1] / "src"
+        checked = 0
+        for path in root.rglob("*.py"):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr)):
+                    continue
+                if isinstance(node, ast.BinOp) and not isinstance(node.op, ast.Add):
+                    continue
+                if isinstance(node, ast.JoinedStr):
+                    sql = "".join(v.value for v in node.values
+                                  if isinstance(v, ast.Constant) and isinstance(v.value, str))
+                elif isinstance(node, ast.Constant):
+                    sql = node.value
+                else:
+                    sql = "".join(v.value for v in ast.walk(node)
+                                  if isinstance(v, ast.Constant) and isinstance(v.value, str))
+                if not isinstance(sql, str) or "security_finding" not in sql:
+                    continue
+                if not re.match(r"^\s*(SELECT|INSERT|UPDATE|DELETE|WITH)\b", sql, re.I):
+                    continue
+                checked += 1
+                assert not re.search(r"\bsource\b", sql, re.I), f"{path}: {sql}"
+        assert checked >= 5   # 守门非空（防测试自身失效）
+
+    def test_insert_and_backfill_use_scanner(self):
+        from src.health_monitor import security_collector as sc
+        ins = inspect.getsource(sc._upsert_findings)
+        assert "INSERT INTO security_finding" in ins and "scanner, pkg" in ins
+        assert "source" not in ins.split("INSERT INTO security_finding")[1].split("\"", 1)[0]
+        upd = inspect.getsource(sc._backfill_descriptions)
+        assert "WHERE scanner='grype'" in upd and "source=" not in upd

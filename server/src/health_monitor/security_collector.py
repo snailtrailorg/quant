@@ -983,7 +983,7 @@ def _upsert_findings(conn, scan_date: date, findings: list[dict]) -> list[dict]:
     事务内：既有行只推 last_seen/severity/fix_version（first_seen 不动——
     first_seen=当日 ⇒ 告警一次的判据）；**新行 INSERT 时一次性生成 description**
     （批 126：_describe LLM 一句话中文，存量行不重算——每日扫描零 LLM 成本）。
-    source='grype'（单源终裁）；存量 pip-audit/dnf 行 last_seen 停更自然沉底
+    scanner='grype'（单源终裁）；存量 pip-audit/dnf 行 last_seen 停更自然沉底
     （前端灰显——修复语义既有）。
     """
     fresh: list[dict] = []
@@ -1007,12 +1007,11 @@ def _upsert_findings(conn, scan_date: date, findings: list[dict]) -> list[dict]:
         else:
             zh, en = _describe(f)
             conn.execute(
-                # 批185 expand：**双写** scanner + source（旧代码仍读 source，可回滚）；
-                # 下一发布 contract 删 source 后只写 scanner
+                # 0213 已删 source 列：scanner 为唯一扫描器列
                 "INSERT INTO security_finding "
-                "(scanner, source, pkg, vuln_id, fix_version, severity, first_seen, last_seen, "
+                "(scanner, pkg, vuln_id, fix_version, severity, first_seen, last_seen, "
                 "last_seen_at, description, description_en, published_date) "
-                "VALUES ('grype', 'grype', %s, %s, %s, %s, %s, %s, clock_timestamp(), %s, %s, %s)",
+                "VALUES ('grype', %s, %s, %s, %s, %s, %s, clock_timestamp(), %s, %s, %s)",
                 (f["pkg"], f["vuln_id"], f.get("fix_version"), f.get("severity"),
                  scan_date, scan_date, zh or None, en or None,
                  _parse_iso_date(f.get("published"))))
@@ -1090,7 +1089,7 @@ def _backfill_descriptions(conn, scan_date: date) -> int:
     try:
         cur = conn.execute(
             "SELECT pkg, vuln_id, severity, fix_version FROM security_finding "
-            "WHERE description IS NULL ORDER BY first_seen LIMIT %s",
+            "WHERE scanner='grype' AND description IS NULL ORDER BY first_seen LIMIT %s",
             (_DESC_BACKFILL_CAP,))
         rows = cur.fetchall()
         for pkg, vuln_id, severity, fix_version in rows:
@@ -1100,7 +1099,7 @@ def _backfill_descriptions(conn, scan_date: date) -> int:
                 continue          # 失败留空=下轮再补（幂等）
             conn.execute(
                 "UPDATE security_finding SET description=%s, description_en=%s "
-                "WHERE source='grype' AND pkg=%s AND vuln_id=%s AND description IS NULL",
+                "WHERE scanner='grype' AND pkg=%s AND vuln_id=%s AND description IS NULL",
                 (zh, en or None, pkg, vuln_id))
         return len([r for r in rows])
     except Exception as e:
