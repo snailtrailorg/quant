@@ -13,3 +13,4 @@ quant-staging:
       #   在 staging 与 prod 之间产生「校不校验主机键」的分叉。
       ansible_ssh_common_args: '-o StrictHostKeyChecking=accept-new'
       ansible_python_interpreter: /usr/bin/python3
+      ansible_ssh_use_tty: false   # 与 prod 零分叉（deploy 授权键 no-pty；批247）
