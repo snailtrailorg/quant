@@ -403,6 +403,26 @@ def test_injection_failed_when_rewrite_turns_red() -> None:
 _SHARED_VENV_LITERAL = "shared/venv"
 _INTERP_BASENAME_RE = re.compile(r"^(?:python|py)[0-9.]*$")
 _JINJA_PY_VAR_RE = re.compile(r"\{\{[^}]*[Pp]ython[^}]*\}\}")
+# 批247：应用 venv 解释器声明唯一真源 = group_vars/all.yml:venv_python(_previous)；
+# 仅放行这两个经声明校验的变量，且只允许出现在下述任务中（防 ⑻c 门自失效）。
+_GROUP_VARS = Path(__file__).resolve().parents[2] / "deploy" / "inventory" / "group_vars" / "all.yml"
+_ALLOWED_VENV_PY_VARS = frozenset({"venv_python", "venv_python_previous"})
+_ALLOWED_VENV_PY_TASKS = frozenset({
+    "preflight —— venv_python 在位与版本断言",
+    "阶段 2.2 —— venv 解释器重建",
+    "rescue(2-5) —— 跨 ABI venv 还原",
+})
+
+
+def _venv_py_declarations() -> dict[str, str]:
+    """从唯一声明层读解释器路径；值形态不合规即 fail-closed（守卫不得自失效）。"""
+    text = _GROUP_VARS.read_text(encoding="utf-8")
+    decl = dict(re.findall(r"^(venv_python(?:_previous)?):\s*(/usr/bin/python3\.[0-9]+)\b.*$", text, re.M))
+    assert set(decl) == set(_ALLOWED_VENV_PY_VARS), f"venv_python 声明集漂移: {decl}"
+    for name, val in decl.items():
+        assert re.match(r"^/usr/bin/python3\.[0-9]+$", val), f"{name} 非法解释器值: {val}"
+        assert _SHARED_VENV_LITERAL not in val, f"{name} 不得直指应用 venv: {val}"
+    return decl
 
 
 def _shellish_tokens(line: str) -> list[str]:
@@ -455,10 +475,15 @@ def _app_venv_refs(text: str) -> list[tuple[int, str]]:
 
 
 def _jinja_py_refs(text: str) -> list[tuple[int, str]]:
-    """jinja 变量名含 `python`（`{{ quant_python_cmd }}`）——token 化会把 `{{`/`}}` 切碎，故按行扫。"""
+    """jinja 变量名含 `python`——token 化会把 `{{`/`}}` 切碎，故按行扫。
+
+    批247 窄白名单：仅声明层 _venv_py_declarations() 校验通过的两个变量放行，
+    其余（含 `{{ quant_python_cmd }}`、改名逃逸 `{{ venv_python_evil }}`）一律落网。
+    """
+    allow = {f"{{{{ {k} }}}}" for k in _venv_py_declarations()}
     return [(ln, m.group(0))
             for ln, line in enumerate(text.splitlines(), 1) if not line.strip().startswith("#")
-            for m in _JINJA_PY_VAR_RE.finditer(line)]
+            for m in _JINJA_PY_VAR_RE.finditer(line) if m.group(0) not in allow]
 
 
 def test_playbook_interpreters_are_all_system_python3() -> None:
@@ -488,12 +513,36 @@ def test_playbook_has_no_app_venv_literal_in_executable_position() -> None:
 
 
 def test_playbook_has_no_python_named_jinja_interpreter_var() -> None:
-    """⑻c：不得以「名字含 python 的变量」间接持有解释器（堵 `{{ quant_python_cmd }}` 逃逸）。"""
+    """⑻c：不得以「名字含 python 的变量」间接持有解释器（堵 `{{ quant_python_cmd }}` 逃逸）。
+
+    批247 唯一例外 = `all.yml:venv_python` / `venv_python_previous`（声明值形态已钉死，
+    且仅允许出现在 preflight / 阶段 2.2 / rescue(2-5) 三个显式任务中，见下条测试）。
+    """
     refs = _jinja_py_refs(_playbook_text())
     assert not refs, (
-        f"出现以 `python` 命名的 jinja 变量 {refs}——变量间接使静态判据失效；合规章法＝wrapper "
-        f"变量（`{{{{ quant_*_cmd }}}}`，名不含 `python`；其值指向的 wrapper 属装位侧）。"
+        f"出现未声明的 `python` 命名 jinja 变量 {refs}——变量间接使静态判据失效；合规章法＝wrapper "
+        f"变量（`{{{{ quant_*_cmd }}}}`，名不含 `python`）或 all.yml 唯一声明的 venv_python*。"
     )
+
+
+def test_venv_python_vars_only_in_declared_tasks() -> None:
+    """批247：放行的 venv_python* 变量只能落在声明的三个任务内（防白名单被到处滥用）。"""
+    lines = _playbook_text().splitlines()
+    allow = {f"{{{{ {k} }}}}" for k in _venv_py_declarations()}
+    seen: set[str] = set()
+    for ln, line in enumerate(lines, 1):
+        if not any(ref in line for ref in allow) or line.strip().startswith("#"):
+            continue
+        task = ""
+        for prev in reversed(lines[: ln - 1]):
+            m = re.search(r"- name:\s*(.+)$", prev)
+            if m:
+                task = m.group(1).strip()
+                break
+        matched = next((p for p in _ALLOWED_VENV_PY_TASKS if task.startswith(p)), None)
+        assert matched, f"release.yml:{ln} venv_python* 出现在未授权任务: {task}"
+        seen.add(matched)
+    assert seen == set(_ALLOWED_VENV_PY_TASKS), f"venv_python* 授权任务未全覆盖: {seen}"
 
 
 def test_interpreter_guard_catches_renamed_and_indirect_forms() -> None:
@@ -504,9 +553,11 @@ def test_interpreter_guard_catches_renamed_and_indirect_forms() -> None:
     # ① 改名执行体：basename 不再是 python（`bin/runit`）⇒ 只靠 ⑻b（shared/venv 字面）落网
     renamed = text + "\n          ansible.builtin.shell: '{{ deploy_root }}'/shared/venv/bin/runit -V\n"
     assert _app_venv_refs(renamed), "改名执行体必须被 ⑻b 抓到（basename 无关）"
-    # ② 变量间接：`{{ quant_python_cmd }}`
+    # ② 变量间接：`{{ quant_python_cmd }}` 与未声明的 `{{ venv_python_evil }}`
     indirect = text + "\n          ansible.builtin.shell: \"{{ quant_python_cmd }} -V\"\n"
     assert _jinja_py_refs(indirect), "变量间接必须被 ⑻c 抓到"
+    renamed_var = text + "\n          ansible.builtin.shell: \"{{ venv_python_evil }} -V\"\n"
+    assert _jinja_py_refs(renamed_var), "改名的 venv_python* 变量必须被 ⑻c 抓到（防白名单自失效）"
     # ③ 裸名执行体
     bare = text + "\n          ansible.builtin.shell: python3 -V\n"
     assert [t for _, t in _interpreter_tokens(bare) if t != _STAGE4_INTERPRETER] == ["python3"]

@@ -10,7 +10,7 @@ set -euo pipefail
 SERVER_DIR="/data/websites/snailtrail.cc/quant/server"
 VENV="$SERVER_DIR/venv"
 XTP_DIR="$SERVER_DIR/vendor/xtp"
-PY="python3.11"   # 写死 python3.11，项目统一
+PY="python3.12"   # 写死 python3.12，项目统一（批247；venv 解释器唯一声明 all.yml:venv_python）
 
 echo "=== vnpy_xtp 编译安装 ==="
 echo "SDK: $XTP_DIR"
@@ -35,9 +35,9 @@ if [[ ! -x "$VENV/bin/pip" ]]; then
     exit 1
 fi
 
-# 3. python3.11 检查
+# 3. python3.12 检查
 if ! command -v $PY >/dev/null 2>&1; then
-    echo "❌ $PY 不存在，先装: sudo dnf install -y python3.11"
+    echo "❌ $PY 不存在，先装: sudo dnf install -y python3.12 python3.12-devel"
     exit 1
 fi
 
@@ -45,9 +45,9 @@ fi
 echo "=== 1/4 检查编译依赖 ==="
 NEED_INSTALL=()
 command -v g++ >/dev/null 2>&1 || NEED_INSTALL+=("gcc-c++")
-PYTHON_H=$(find /usr/include/python3.11* -name "Python.h" 2>/dev/null | head -1)
+PYTHON_H=$(find /usr/include/python3.12* -name "Python.h" 2>/dev/null | head -1)
 if [[ -z "$PYTHON_H" ]]; then
-    NEED_INSTALL+=("python3.11-devel")
+    NEED_INSTALL+=("python3.12-devel")
 fi
 if [[ ${#NEED_INSTALL[@]} -gt 0 ]]; then
     echo "缺依赖: ${NEED_INSTALL[*]}，正在安装..."
@@ -77,13 +77,13 @@ else
 
     # 7. 装构建依赖（pybind11/meson/ninja）
     # vnpy_xtp 的 meson.build 硬编码用 /bin/python3 找 pybind11
-    # 写死 python3.11：symlink /bin/python3 -> python3.11 + 系统 python3.11 装 pybind11
+    # 写死 python3.12：symlink /bin/python3 -> python3.12 + 系统 python3.12 装 pybind11
     echo ""
     echo "=== 4/4 编译 vnpy_xtp ==="
     echo "  装 pybind11/meson/ninja..."
     sudo -u quant "$VENV/bin/pip" install pybind11 meson ninja
     sudo $PY -m pip install pybind11
-    # symlink /bin/python3 -> python3.11（meson 硬编码用 /bin/python3）
+    # symlink /bin/python3 -> python3.12（meson 硬编码用 /bin/python3）
     sudo ln -sf /usr/bin/$PY /bin/python3
     # 编译 vnpy_xtp
     # ⚠️ -j1 必须：vnpy_xtp 的 vnxtpmd/vnxtptd.cpp 是巨文件，ninja 默认全核并行 → cc1plus OOM 被 Kill。

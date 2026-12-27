@@ -2,8 +2,8 @@
 # EMQ 行情 + EMT 交易 pybind11 绑定编译（批 63 Phase B P1/P2/P4）
 #
 # 用法：bash server/src/strategy_framework/emd/build.sh
-# - 本地（Fedora，Python 3.10，GCC 14）编译验证用。
-# - 服务器（al8，Python 3.11，系统 GCC 8.5）部署时：GCC 8.5 不支持 EMQ 头文件的
+# - 本地（Fedora，Python 3.12，GCC 14）编译验证用。
+# - 服务器（al8，Python 3.12，系统 GCC 8.5）部署时：GCC 8.5 不支持 EMQ 头文件的
 #   `EMQ_EXCHANGE_TYPE::EMQ_EXCHANGE_UNKNOWN`（C++23 enum 作用域限定，GCC 11+ 才支持），
 #   须用 gcc-toolset-11+ 编译：
 #       scl enable gcc-toolset-11 -- bash src/strategy_framework/emd/build.sh

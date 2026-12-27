@@ -18,7 +18,7 @@
 
 | 类别 | 选型 |
 |---|---|
-| 后端 | Python 3.10/3.11 + FastAPI + Celery |
+| 后端 | Python 3.12 + FastAPI + Celery |
 | 前端 | Vue3 + Element Plus + echarts + klinecharts |
 | 数据库 | PostgreSQL 18 + pgvector |
 | 缓存/队列 | Valkey（Redis 协议兼容）|
@@ -31,7 +31,7 @@
 ### 前置条件
 
 - Linux 服务器（推荐 4 核 8GB+）
-- Python 3.10 或 3.11（不支持 3.14，vnpy 兼容性）
+- Python 3.12（不支持 3.14，vnpy 兼容性）
 - PostgreSQL 15+ + pgvector
 - Redis 或 Valkey
 - Node.js 18+（前端构建）
@@ -44,7 +44,7 @@ git clone <repo-url> quant && cd quant
 
 # 2. 后端
 cd server
-python3.11 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
 

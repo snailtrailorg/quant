@@ -5,6 +5,9 @@ deploy_release_id_regex: '^[0-9]{12}-[a-f0-9]{7,}$'
 
 # ---- 前置断言参数 ----
 deploy_min_disk_mb: 500              # 磁盘余量闸（设计稿 §3 preflight；venv 重建 1.5G 闸属 3b-1 步骤 1）
+# 批247：应用 shared/venv 目标解释器唯一声明真源（与 ansible_python_interpreter 自用解释器正交）
+venv_python: /usr/bin/python3.12
+venv_python_previous: /usr/bin/python3.11   # 一次性跨 ABI 回退（目标 release lock 标 cp311 时启用）
 deploy_trading_windows:              # 发布禁区（TZ=Asia/Shanghai；周一~周五）。闸拦**启动**时刻，
                                      # 边界含完成时长让位（2026-09-01 用户裁定：启动≠完成，全弧 ~15min）：
   - {begin: 855, end: 1135}          # 盘前让 20 分钟（竞价 9:15 前 8:55 启动截止——完成必落竞价前）

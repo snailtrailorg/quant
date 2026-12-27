@@ -156,6 +156,23 @@
   when: rollback_downgrade_to is defined and (rollback_downgrade_to | length) > 0
   changed_when: true
 
+# 批247：跨 ABI 回滚真源 = 目标 release 自带 lock 的 vnpy-xtp wheel 标签（deploy 可读 release 树）。
+# 目标为切器前 cp311 版时，用既有 rebuild 通道按目标 lock 还原 3.11 venv（其 .so 亦为 cp311）；
+# 目标已是 cp312 版则零动作。无需额外 CLI 旗标，人工 rollback.yml / rescue(6-8) 同链生效。
+- name: 回滚 —— 目标 release lock ABI 判定（未知 ABI 一律 fail-closed）
+  ansible.builtin.shell: |
+    set -o pipefail
+    grep -m1 -oE 'vnpy_xtp-[^-]+-cp[0-9]{3}-cp[0-9]{3}' '{{ deploy_root }}/releases/{{ rollback_target }}/requirements.lock' \
+      | grep -oE 'cp[0-9]{3}' | tail -1
+  register: rb_target_abi
+  changed_when: false
+  failed_when: rb_target_abi.rc != 0 or (rb_target_abi.stdout | trim) is not match('^cp[0-9]{3}$')
+
+- name: 回滚 —— 跨 ABI venv 还原（目标 lock=cp311 时）
+  ansible.builtin.command: "{{ quant_pip_cmd }} rebuild {{ venv_python_previous }} {{ rollback_target }}"
+  when: (rb_target_abi.stdout | trim) == 'cp311'
+  changed_when: true
+
 - name: 回滚 —— flip 回上一 release（原子：ln -sfn + mv -T）
   ansible.builtin.command: "{{ quant_flip_cmd }} {{ rollback_target }}"
   changed_when: true

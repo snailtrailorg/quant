@@ -40,7 +40,7 @@
 
 | 软件 | 版本 | 说明 |
 |---|---|---|
-| Python | **3.10 或 3.11（不支持 3.14）** | vnpy 4.4.0 的 PySide6 pin 所致；纯 Python 组件 3.10-3.13 均可，实盘卡点在 vnpy_xtp |
+| Python | **3.12（不支持 3.14）** | vnpy 4.4.0 的 PySide6 pin 所致；纯 Python 组件 3.10-3.13 均可，实盘卡点在 vnpy_xtp（cp312 wheel 已正位入 deps/lock） |
 | PostgreSQL | 15+（推荐 18） | 需 **pgvector** 扩展 |
 | Valkey（或 Redis） | 6.0+ | Valkey 是 Redis 协议兼容开源替代 |
 | Node.js | 18+ | 仅前端构建用，可装在控制机，服务器不需要 |
@@ -69,12 +69,12 @@ git / python3 / 能 ssh 到服务器。其余由仓库 `deploy/requirements.txt`
 **RHEL 系：**
 ```bash
 dnf install -y postgresql-server postgresql-devel valkey nginx git rsync pango cairo gdk-pixbuf2 libffi wqy-microhei-fonts
-# Python 3.11（若系统默认非 3.10/3.11）：dnf install -y python3.11 python3.11-devel gcc gcc-c++ make
+# Python 3.12（若系统默认非 3.12）：dnf install -y python3.12 python3.12-devel gcc gcc-c++ make
 ```
 **Debian 系：**
 ```bash
 apt install -y postgresql postgresql-server-dev-all valkey nginx git rsync libpango-1.0-0 libpangocairo-1.0-0 libgdk-pixbuf-2.0-0 fonts-wqy-microhei
-apt install -y python3.11 python3.11-dev gcc g++ make   # 按发行版调整
+apt install -y python3.12 python3.12-dev gcc g++ make   # 按发行版调整
 ```
 
 ### 2.2 PostgreSQL：初始化 + pgvector + 角色/库
@@ -187,7 +187,7 @@ ENABLE_LIVE_TRADING=false                   # 三级开关的总闸；装完默�
 
 **venv**（`<部署根>/shared/venv/`，quant 属主）：
 ```bash
-python3.11 -m venv <部署根>/shared/venv
+python3.12 -m venv <部署根>/shared/venv
 <部署根>/shared/venv/bin/pip install -r server/requirements.txt
 ```
 

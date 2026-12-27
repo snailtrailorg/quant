@@ -15,7 +15,7 @@
     - 脚本已显式 load_dotenv(shared/.env)（见下方 import 前代码），QUANT_DB_URL/SECRET_KEY
       自动就位——不必 cd；db.py/crypto.py 模块级 load_dotenv() 从代码目录向上找不到
       shared/.env（.env 与代码分离），服务进程靠 systemd EnvironmentFile 注入，独立脚本须手动加载。
-    - venv=shared/venv（Python 3.11，.so 为 cpython-311）；代码走 server 符号链接
+    - venv=shared/venv（Python 3.12，.so 为 cpython-312）；代码走 server 符号链接
       （→ releases/<id>，本脚本自动探测标准路径 /data/websites/snailtrail.cc/quant/server）。
     - 脚本文件需先落到服务器（如 /home/quant/scripts/，与 backup-db.sh 同目录；
       scripts/ 目录本身不随 Ansible 传服务器）。

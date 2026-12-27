@@ -114,7 +114,7 @@ vnpy_xtp 包装中泰 XTP C++ SDK（`libxtptraderapi.so`），在 Alibaba Cloud 
 
 ```bash
 # 1. 装编译依赖（Alibaba Cloud Linux 3（OpenAnolis/al8/RHEL8 系） 用 dnf）
-sudo dnf install -y gcc-c++ make openssl-devel python3.10-devel
+sudo dnf install -y gcc-c++ make openssl-devel python3.12-devel
 
 # 2. libstdc++ 版本要匹配 XTP SDK 编译时依赖的 GLIBCXX
 #    若运行时报 "GLIBCXX_3.4.XX not found"：

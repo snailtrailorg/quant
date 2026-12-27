@@ -65,8 +65,8 @@ else
   echo "  web 不存在（no-op;首次 release 建链）"
 fi
 
-echo "== 6 目标机前置（python3.11 已在=venv 同源；rsync assert）=="
-/usr/bin/python3.11 --version
+echo "== 6 目标机前置（python3.12 已在=venv 同源；rsync assert）=="
+/usr/bin/python3.12 --version
 rsync --version | head -1
 
 echo "== 7 权限验证（白名单过/越权拒/dbro 通）=="

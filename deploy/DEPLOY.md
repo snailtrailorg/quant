@@ -6,7 +6,7 @@
 
 ## 速查节（常规操作一页；以下命令均为实际验证过的形态）
 
-> venv 解释器升级（如 3.10→3.11）：装位新 wrapper 后 `sudo -u quant /usr/local/sbin/quant-pip-wrapper rebuild /usr/bin/python3.11 <release_id>`（批 151；失败 .bak 自动兜底）
+> 应用 venv 解释器（批 247，3.12）唯一声明=`deploy/inventory/group_vars/all.yml:venv_python`（与 Ansible 自用 `ansible_python_interpreter` 正交）。切换解释器：`ansible-playbook -i inventory/<env>.yml playbooks/release.yml -e venv_rebuild=true`（preflight 版本断言+禁快车道+阶段 2.2 rebuild+跨 ABI 回滚）；手工重建走 `sudo -u quant /usr/local/sbin/quant-pip-wrapper rebuild <all.yml:venv_python 声明值> <release_id>`（批 151；失败 .bak 自动兜底）
 
 > 全部在**控制机 `~/Projects/quant/deploy/` 目录下**跑（否则 `ansible.cfg` 不生效，缺省 inventory=沙箱是安全缺省）。**改机制（wrapper/sudoers/nginx/playbook）不走本节**——先通读 A06 + §11 输入→消费者地图。
 

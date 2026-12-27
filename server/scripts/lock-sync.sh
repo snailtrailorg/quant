@@ -68,7 +68,7 @@ done < "$REQ"
 [[ "$miss" -eq 0 ]] || exit 1
 echo "   ✓ 全部命中"
 
-echo "⑤ marker 档守卫（批 148 审 B2 P0：3.10 重编译会把 >=3.11 marker 档整体剔除）..."
+echo "⑤ marker 档守卫（批 148 审 B2 P0：旧解释器重编译会把高版本 marker 档整体剔除；当前目标 3.12 见 all.yml:venv_python）..."
 miss=0
 while IFS= read -r line; do
     [[ "$line" =~ python_version ]] || continue

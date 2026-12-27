@@ -63,9 +63,8 @@ _VENV_ROOT = VENV_LIB   # pip venv 布局 lib/（有的发行版建 lib64 软链
 def _site_packages() -> Path:
     """syft 扫描目标（dist-info 实证——release 树只含声明不含安装）。
 
-    python 次版本随环境（staging=3.10 / prod=3.11——2026-10-15 staging 复现实证
-    硬编码 3.11 在本机 syft 直接 source 错）：glob lib*/python*/site-packages
-    取唯一命中；多命中或零命中=分区降级（诚实显示，不猜）。
+    python 次版本随环境变化（硬编码会扫错 site-packages）：glob
+    lib*/python*/site-packages 取唯一命中；多命中或零命中=分区降级（诚实显示，不猜）。
     """
     try:
         cands = sorted(_VENV_ROOT.glob("python*/site-packages"))

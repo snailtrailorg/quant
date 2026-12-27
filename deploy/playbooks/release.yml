@@ -32,6 +32,15 @@
         that: release_id is match(deploy_release_id_regex)
         msg: "release_id 非法: {{ release_id }}（须 {{ deploy_release_id_regex }}）"
 
+    # 批247：venv 解释器切换只在显式 -e venv_rebuild=true 时发生；版本在改写 shared/venv 前
+    # fail-closed 断言（主次版本从 venv_python 唯一声明推导，无第二真源）。
+    - name: preflight —— venv_python 在位与版本断言（venv_rebuild 时；禁快车道见 server_changed）
+      ansible.builtin.command: >-
+        {{ venv_python }} -c 'import sys, re; want=tuple(map(int, re.search(r"([0-9]+)\.([0-9]+)$", sys.argv[1]).groups()));
+        assert sys.version_info[:2]==want, "want %s, got %s" % (want, sys.version_info[:2])' {{ venv_python }}
+      when: venv_rebuild | default(false) | bool
+      changed_when: false
+
     # 批 111：逃生门（allow_contract）降级为「只取消 rc=1 的阻断、不能免检」，且须是声明——
     # 缺 contract_reason ⇒ preflight 直接 fail（把「裸开关」变成「带理由的声明」）。
     # 无条件执行（allow_contract 与否都跑）；reason 为 honorsystem 声明，只校验非空（W6 第 3 条）。
@@ -409,6 +418,7 @@
           ansible.builtin.set_fact:
             server_changed: "{{ (prev_release_id | default('')) | length == 0
                                 or (force_full | default(false) | bool)
+                                or (venv_rebuild | default(false) | bool)
                                 or req_changed | bool
                                 or prev_slice_fp.get('src', '') != staged_slice_fp.get('src', '')
                                 or prev_slice_fp.get('migrations', '') != staged_slice_fp.get('migrations', '')
@@ -424,6 +434,15 @@
               ⚠️ 共享目录下的 .env 与应用 venv 是管道外输入（结构上不可指纹）——本轮若改过它们，须 -e force_full=true 重跑（补审A-P1）。
               ⚠️ D32 批192：/etc/quant/deploy.toml 同为管道外输入——本轮若改过 deploy_markets（须 michael 重跑 bootstrap），须 -e force_full=true 重跑，否则活进程仍持旧值、分片静默不生效。
           when: not (server_changed | bool)
+
+        # 批247：仅在显式 -e venv_rebuild=true 时重建 shared/venv（目标取 group_vars/all.yml
+        # 的 venv_python 唯一声明）。必须位于阶段 2（staged lock 就位）之后、阶段 2.5（EMQ
+        # .so 编译读 shared/venv）之前；server_changed 已绑定 venv_rebuild 禁快车道。
+        - name: 阶段 2.2 —— venv 解释器重建（既有 quant-pip-wrapper rebuild 通道；失败 .bak 自动兜底）
+          ansible.builtin.command: "{{ quant_pip_cmd }} rebuild {{ venv_python }} {{ release_id }}"
+          register: venv_rebuild_result
+          changed_when: true
+          when: venv_rebuild | default(false) | bool
 
         - name: 阶段 2.5 前置 —— emd .so 在位探针（快车道豁免的产物校验；缺=升格编译）
           ansible.builtin.shell: |
@@ -583,6 +602,17 @@
           when: td_units_post is succeeded
 
       rescue:
+        # 批247：仅当本轮 rebuild 已成功且存在旧 release 时还原旧 ABI venv；
+        # 普通发布失败不触发，rebuild 自身失败不二次重建覆盖 wrapper 的 .bak 兜底。
+        - name: rescue(2-5) —— 跨 ABI venv 还原（重建已成功时回退到线上旧版解释器）
+          ansible.builtin.command: "{{ quant_pip_cmd }} rebuild {{ venv_python_previous }} {{ prev_release_id }}"
+          changed_when: true
+          when:
+            - venv_rebuild | default(false) | bool
+            - venv_rebuild_result is defined
+            - venv_rebuild_result is succeeded
+            - (prev_release_id | default('')) | length > 0
+
         - name: rescue(2-5) —— 清理 staged（auto_rollback_disabled 时保留供人工处置）
           ansible.builtin.file:
             path: "{{ deploy_root }}/releases/{{ release_id }}"
@@ -592,7 +622,7 @@
         - name: rescue(2-5) —— 中止收尾（非零退出，CI 门不吃假绿）
           ansible.builtin.fail:
             msg: >-
-              发布中止于未切换阶段（staged 已清理，线上未触碰除 venv 依赖追加——见部署日志）。
+              发布中止于未切换阶段（staged 已清理；{%- if (venv_rebuild | default(false) | bool) and (venv_rebuild_result is defined) and (venv_rebuild_result is succeeded) and ((prev_release_id | default('')) | length > 0) %} venv 已重建并还原至旧版 ABI{% elif (venv_rebuild | default(false) | bool) and (venv_rebuild_result is defined) and (venv_rebuild_result is succeeded) %} venv 已重建但无旧版可还原——人工处置{% else %} 线上未触碰除 venv 依赖追加{% endif %}——见部署日志）。
               失败任务: {{ ansible_failed_task.name | default('(rescue 内失败)') }}
               {% if auto_rollback_disabled | default(false) | bool %}
               【auto_rollback_disabled=true：staged 保留于 releases/{{ release_id }}/，人工 runbook 接管
