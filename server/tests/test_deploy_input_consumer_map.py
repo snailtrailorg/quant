@@ -33,7 +33,7 @@ _A06 = _REPO / "docs" / "architecture" / "A06-部署管道架构.md"
 # 抽核行（强断言样本）: (输入名片段, 消费者 path 尾段, 行锚, 该行±50 行窗口必含词)
 _STRONG_SPOT_CHECKS = [
     ("requirements.lock", "quant-pip-wrapper", 84, "requirements.lock"),   # 批191 校准（DEV 段删除后行移）
-    ("deploy_slices", "release.yml", 182, "deploy_slices"),   # 批247 +10 行（venv_python preflight）
+    ("deploy_slices", "release.yml", 189, "deploy_slices"),   # 批247 +16 行（venv_python preflight）
     ("sudoers", "bootstrap.yml", 41, "sudoers-quant-deploy.j2"),
     ("deploy_hub_md_providers", "release.yml", 283, "deploy_hub_md_providers"),  # 批247 +31 行
     ("schema_expectations", "test_deploy_blast_radius.py", 23, "schema_expectations"),

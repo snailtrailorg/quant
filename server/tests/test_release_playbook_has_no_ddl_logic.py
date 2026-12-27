@@ -408,7 +408,7 @@ _JINJA_PY_VAR_RE = re.compile(r"\{\{[^}]*[Pp]ython[^}]*\}\}")
 _GROUP_VARS = Path(__file__).resolve().parents[2] / "deploy" / "inventory" / "group_vars" / "all.yml"
 _ALLOWED_VENV_PY_VARS = frozenset({"venv_python", "venv_python_previous"})
 _ALLOWED_VENV_PY_TASKS = frozenset({
-    "preflight —— venv_python 在位与版本断言",
+    "preflight —— venv_python",
     "阶段 2.2 —— venv 解释器重建",
     "rescue(2-5) —— 跨 ABI venv 还原",
 })

@@ -34,12 +34,19 @@
 
     # 批247：venv 解释器切换只在显式 -e venv_rebuild=true 时发生；版本在改写 shared/venv 前
     # fail-closed 断言（主次版本从 venv_python 唯一声明推导，无第二真源）。
-    - name: preflight —— venv_python 在位与版本断言（venv_rebuild 时；禁快车道见 server_changed）
-      ansible.builtin.command: >-
-        {{ venv_python }} -c 'import sys, re; want=tuple(map(int, re.search(r"([0-9]+)\.([0-9]+)$", sys.argv[1]).groups()));
-        assert sys.version_info[:2]==want, "want %s, got %s" % (want, sys.version_info[:2])' {{ venv_python }}
+    - name: preflight —— venv_python 版本采集（venv_rebuild 时；主次版本从唯一声明推导）
+      ansible.builtin.command: "{{ venv_python }} -c 'import sys; print(\"%d.%d\" % sys.version_info[:2])'"
+      register: target_venv_ver
       when: venv_rebuild | default(false) | bool
       changed_when: false
+
+    - name: preflight —— venv_python 在位与版本断言（禁快车道见 server_changed）
+      ansible.builtin.assert:
+        that: target_venv_ver.stdout == (venv_python | regex_search('[0-9]+\\.[0-9]+'))
+        msg: >-
+          应用 venv 解释器版本不匹配：实际 {{ target_venv_ver.stdout | default('(不可用)') }}，
+          须与 all.yml 的 venv_python 唯一声明一致（目标须与 lock ABI 一致）。
+      when: venv_rebuild | default(false) | bool
 
     # 批 111：逃生门（allow_contract）降级为「只取消 rc=1 的阻断、不能免检」，且须是声明——
     # 缺 contract_reason ⇒ preflight 直接 fail（把「裸开关」变成「带理由的声明」）。

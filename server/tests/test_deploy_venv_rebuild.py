@@ -41,7 +41,7 @@ def check_release(release_txt: str, a06_txt: str) -> None:
     pre = release_txt.index("preflight —— venv_python 在位与版本断言")
     staged = release_txt.index("阶段 2 —— staged 目录就位")
     assert pre < staged
-    assert "sys.version_info[:2]==want" in release_txt
+    assert "target_venv_ver.stdout == (venv_python | regex_search('[0-9]+\\\\.[0-9]+'))" in release_txt
     changed = release_txt[release_txt.index("server_changed:") :]
     changed = changed[: changed.index("\n\n")]
     assert "(venv_rebuild | default(false) | bool)" in changed
