@@ -1050,6 +1050,7 @@ def grype_db_update(self):
     try:
         out = update_grype_db()
         if out.get("state") != "updated":
+            # 运行日志由 scheduler.run_log 信号层统一按返回值语义定级（state!=updated → ERROR）
             try:
                 from src.alert_notify import notify
                 notify("warn", "system", "漏洞库更新失败",

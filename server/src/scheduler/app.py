@@ -110,6 +110,10 @@ def _on_worker_shutdown(**_kw):
         _s.close()   # 父进程冲刷（WorkController.stop 派发）
 
 
+# 批245：关键任务运行日志（start/success/failure → system_log module=task_run）
+from src.scheduler.run_log import install as _install_task_run_log  # noqa: E402
+_install_task_run_log()
+
 @worker_process_shutdown.connect
 def _on_worker_process_shutdown(**_kw):
     # 盲审 A-P1-4：子进程经 billiard os._exit 退出（atexit 不跑），worker_shutdown 又只在父进程派发——
