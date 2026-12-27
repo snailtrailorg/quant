@@ -303,3 +303,13 @@ class TestVersionSatisfaction:
             + "\n  ".join(bad)
             + "\n→ 后果：部署按 lock 装 ⇒ 实际版本仍是旧的，安全/功能修复假绿（批 136 的 Pillow 即此坑）。"
         )
+
+    def test_no_dangling_hash_lines(self):
+        """批247：悬空 --hash 行被 pip 静默忽略（警告），使锁哈希校验出现假完整。"""
+        lines = REQ_LOCK.read_text(encoding="utf-8").splitlines()
+        bad = [
+            (i + 1, ln)
+            for i, ln in enumerate(lines)
+            if ln.startswith("    --hash=") and i > 0 and not lines[i - 1].rstrip().endswith("\\")
+        ]
+        assert not bad, f"悬空哈希行（前一行缺续行符 \\）：{bad}"
