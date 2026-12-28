@@ -3,19 +3,19 @@
 # 重刷基线必须同时改 `# count`，并在提交信息说明理由（防按行重刷洗白）。
 # 注意：行号会随这些文件改动漂移——仅位移时同步更新并在提交信息注明「仅位移」。
 md_hub/main.py:40:4
-strategy_framework/adapters.py:257:4
-strategy_framework/adapters.py:319:12
-strategy_framework/adapters.py:370:8
-strategy_framework/adapters.py:371:8
-strategy_framework/adapters.py:403:8
-strategy_framework/adapters.py:724:8
-strategy_framework/adapters.py:740:8
-strategy_framework/adapters.py:741:8
-strategy_framework/adapters.py:780:8
-strategy_framework/adapters.py:781:8
-strategy_framework/adapters.py:820:8
-strategy_framework/adapters.py:821:8
-strategy_framework/adapters.py:965:12
+strategy_framework/adapters.py:252:4
+strategy_framework/adapters.py:314:12
+strategy_framework/adapters.py:365:8
+strategy_framework/adapters.py:366:8
+strategy_framework/adapters.py:398:8
+strategy_framework/adapters.py:719:8
+strategy_framework/adapters.py:735:8
+strategy_framework/adapters.py:736:8
+strategy_framework/adapters.py:775:8
+strategy_framework/adapters.py:776:8
+strategy_framework/adapters.py:815:8
+strategy_framework/adapters.py:816:8
+strategy_framework/adapters.py:960:12
 strategy_runner/trading.py:1209:4
 strategy_framework/md_gateway.py:184:4
 strategy_framework/md_gateway.py:185:4

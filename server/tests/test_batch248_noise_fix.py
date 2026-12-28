@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MONITOR_SRC = ROOT / "src" / "health_monitor" / "monitor.py"
 TRADING_SRC = ROOT / "src" / "strategy_runner" / "trading.py"
 ADAPTER_SRC = ROOT / "src" / "strategy_framework" / "adapters.py"
+PORT_SRC = ROOT / "src" / "ports" / "execution.py"   # 批249：能力派生唯一真源迁入本文件
 
 
 def _snap(hubs: dict, enabled: set[str] | None = None, evidence: bool = True) -> dict:
@@ -36,8 +37,8 @@ def _r6_source_ok(text: str) -> None:
     assert 'logger.warning("R6 启用集查询失败（不判 R6、不判恢复）: %s", e)' in text
 
 
-def _paper_source_ok(adapter_txt: str, trading_txt: str) -> None:
-    assert "return not self.paper_mode" in adapter_txt
+def _paper_source_ok(port_txt: str, trading_txt: str) -> None:
+    assert "return not self.paper_mode" in port_txt
     assert "if not adapter.supports_account_snapshot:" in trading_txt
     assert 'logger.debug("适配器 %s 无券商账户快照能力，跳过本轮快照"' in trading_txt
 
@@ -185,11 +186,11 @@ class TestPaperSnapshotCapability:
 
 def test_negative_injection_self_proof():
     """改坏任一真判据副本 → 纯校验谓词必抛 AssertionError（改坏必红）。"""
-    good_m, good_t, good_a = (MONITOR_SRC.read_text(encoding="utf-8"),
+    good_m, good_t, good_p = (MONITOR_SRC.read_text(encoding="utf-8"),
                               TRADING_SRC.read_text(encoding="utf-8"),
-                              ADAPTER_SRC.read_text(encoding="utf-8"))
+                              PORT_SRC.read_text(encoding="utf-8"))
     _r6_source_ok(good_m)
-    _paper_source_ok(good_a, good_t)
+    _paper_source_ok(good_p, good_t)
     with pytest.raises(AssertionError):
         _r6_source_ok(good_m.replace('and snap.get("hub_enabled_evidence") is True', ""))
     with pytest.raises(AssertionError):
@@ -197,6 +198,6 @@ def test_negative_injection_self_proof():
     with pytest.raises(AssertionError):
         _r6_source_ok(good_m.replace("for acct in list(stalls):", ""))
     with pytest.raises(AssertionError):
-        _paper_source_ok(good_a.replace("return not self.paper_mode", "return True"), good_t)
+        _paper_source_ok(good_p.replace("return not self.paper_mode", "return True"), good_t)
     with pytest.raises(AssertionError):
-        _paper_source_ok(good_a, good_t.replace("if not adapter.supports_account_snapshot:", ""))
+        _paper_source_ok(good_p, good_t.replace("if not adapter.supports_account_snapshot:", ""))

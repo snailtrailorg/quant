@@ -20,6 +20,8 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from src.ports.execution import AccountSnapshotCapability
+
 # 持仓稳定窗秒数（O-S1"键集连续两拍稳定"）：模块常量便于测试收窄（等待原语审计 P2-1）
 POSITION_STABLE_WINDOW_S = 2.0
 
@@ -48,7 +50,7 @@ class Position:
     yd_volume: int = 0          # 昨仓
 
 
-class ExecutionAdapter(ABC):
+class ExecutionAdapter(AccountSnapshotCapability, ABC):
     """执行适配器抽象。查询类默认空实现，子类按需 override。
 
     批 86-B `paper_mode`：纸上交易标记（默认 False=现行为）。`main.py` 在
@@ -106,13 +108,6 @@ class ExecutionAdapter(ABC):
     def query_position(self) -> list[Position]:
         """查持仓。"""
         ...
-
-    @property
-    def supports_account_snapshot(self) -> bool:
-        """账户快照能力（批 248）：由唯一模式声明 paper_mode 派生，非第二真源。
-        paper 任务不建券商网关、持仓/资金真源=paper_trade_log（见 PaperAdapter），
-        故不写 account_snapshot/position_snapshot；真实适配器即使断线返回空仍须按 SB1 告警。"""
-        return not self.paper_mode
 
     def query_account(self) -> list:
         """查资金（默认空，XTPAdapter 实现）。"""

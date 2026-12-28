@@ -58,6 +58,8 @@ write_order_status(d: OrderState, adapter, sid, symbol)  # 终态回写（P1b �
 write_trade_log(d: Trade, adapter, sid, symbol)        # Trade→trade_log（trade_ref 幂等 + RETURNING 入库观测）
 snapshot_cycle(adapter, account_id, tid, baseline_cache)
     # 60s 账户快照（direct 形态：含 available_cash/单事务/SB1 断线不写假值）+ 同拍持仓批
+    # 入参能力契约（批249）：adapter 须混入 AccountSnapshotCapability，按 supports_account_snapshot
+    #   (= not paper_mode) 早退；td_exec 装配期 isinstance fail-fast，连续异常≥3次升 ERROR
 halt_edge_cancel(adapter, halt_state, sid)   # SB2 熔断沿撤全部在场委托（F-41）；halt_state 调用方持有
 recalc_hook(r, rewarm, history)              # #31 因子重算触发+热重载（rewarm 注入：direct=PG / worker=PG+流回放）
 stop_due(tid, sid) -> bool                   # P4-3 停止检查（tid/sid 双态单源；节奏在调用侧）

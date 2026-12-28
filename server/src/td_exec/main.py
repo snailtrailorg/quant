@@ -86,6 +86,7 @@ class TdExec:
         self._last_conn_ts = 0.0                         # 窗开沿建连 60s 节流
         self._conn_announced = False                     # 连上沿已对账（XTP 登录异步，靠轮询沿）
         self._last_flush = 0.0                           # 账户/持仓快照 60s 刷新节流
+        self._snapshot_fail_streak = 0                   # 批249：连续快照异常计数（≥3 升 ERROR）
         self._baseline_cache: dict = {}                  # _account_baseline_capital 缓存（每进程一份）
 
     def _load_account(self) -> dict:
@@ -127,6 +128,11 @@ class TdExec:
         if rt is None:
             raise RuntimeError(f"TD builder {provider} 未注册（接口 {self.td_code}）")
         self._adapter = rt["adapter"]
+        from src.ports.execution import AccountSnapshotCapability
+        if not isinstance(self._adapter, AccountSnapshotCapability):
+            raise RuntimeError(
+                f"接口 {self.td_code} 的 adapter {type(self._adapter).__name__} "
+                f"未实现 AccountSnapshotCapability（paper_mode 派生）——拒绝启动")
         self._td_api = rt["td_api"]
         self._gw = rt.get("gw")
         self._exec_port = rt.get("exec_port")
@@ -261,14 +267,25 @@ class TdExec:
         try:
             if not self._exec_port.connected:
                 return
-        except Exception:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001
+            self._snapshot_fail_streak += 1
+            if self._snapshot_fail_streak >= 3:
+                logger.error("账户/持仓快照连接态查询连续失败 %d 次（%s）——持仓页与风控快照将陈旧",
+                             self._snapshot_fail_streak, e)
             return
         self._last_flush = now
         try:
             from src.strategy_runner import trading
             trading.snapshot_cycle(self._adapter, self.td_code, None, self._baseline_cache)
         except Exception as e:  # noqa: BLE001
-            logger.warning("账户/持仓快照刷新失败: %s", e)
+            self._snapshot_fail_streak += 1
+            if self._snapshot_fail_streak >= 3:
+                logger.error("账户/持仓快照连续失败 %d 次（%s）——持仓页与风控快照将陈旧",
+                             self._snapshot_fail_streak, e)
+            else:
+                logger.warning("账户/持仓快照刷新失败: %s", e)
+        else:
+            self._snapshot_fail_streak = 0
 
     def _start_heartbeat(self):
         from src.strategy_framework.runtime.pulse import HEARTBEAT_TTL_S, HeartbeatWriter

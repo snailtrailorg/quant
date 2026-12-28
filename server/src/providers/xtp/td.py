@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from src.ports.execution import AccountSnapshotCapability
 from src.quant_common.domain import (
     AccountState, Order, OrderReceipt, OrderState, Position, Trade,
 )
@@ -411,7 +412,7 @@ def _ruleset(port, sym: str = ""):
                      provider="xtp")
 
 
-class _LegacyCompat:
+class _LegacyCompat(AccountSnapshotCapability):
     """把 ExecutionPort 的域接口映射为 worker 现行 adapter 形状（零 vnpy import）。"""
 
     close_policy_provider = "xtp"

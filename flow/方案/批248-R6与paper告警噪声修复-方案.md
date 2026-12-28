@@ -1,6 +1,7 @@
 # 批248 · health_monitor R6 与 paper 快照告警噪声修复方案（v3 终态契约）
 
 > 事实附录：`flow/审查/批248-事实附录.md`；生产观察实证：`flow/审查/批239-生产交易日观察-20261228.md`；依据：`docs/design/D15-服务监控设计.md` §3/§6/§8、`docs/architecture/模块契约/health_monitor.md`、`flow/规范/设计思维与兑现检查.md`。
+> **后继真源指针（批249）**：本批 C3 的 `supports_account_snapshot` 派生属性已由 `ExecutionAdapter` 单处迁入共享混入 `src/ports/execution.py:AccountSnapshotCapability`（`ExecutionAdapter` 与 `providers/xtp/td.py:_LegacyCompat` 共同继承），能力契约与失败可观测以 `flow/方案/批249-LegacyCompat快照能力补齐-方案.md` 为准；R6 部分不变。
 
 ## 1. 目标与范围
 按步2 两路独立方案双盲审收敛的 P0/P1/P2 修法，消除两类已实证告警噪声，不改真源语义、不放松 fail-closed：① R6 只判 `market_interface.enabled=true` 的在用 hub，判定与恢复沿共用同一声明证据门；② paper 模式由单一 `paper_mode` 声明派生账户快照能力并早退，留一次性 INFO 留痕。同步重写 D15 与模块契约的 R6 口径与 runbook，无迁移、无 schema/权限变更。

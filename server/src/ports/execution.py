@@ -12,6 +12,20 @@ from typing import Callable, Protocol, runtime_checkable
 from ..quant_common.domain import AccountState, Order, OrderReceipt, OrderState, Position, Trade
 
 
+class AccountSnapshotCapability:
+    """账户快照能力唯一派生源（批249）：由模式声明 paper_mode 派生，不独立声明。
+
+    paper 任务不建券商网关、持仓/资金真源=paper_trade_log，故不写
+    account_snapshot/position_snapshot；真实适配器即使断线返回空仍须按 SB1 告警。
+    所有进入 trading.snapshot_cycle 的适配器形状共同混入本类（ExecutionAdapter、
+    providers/xtp/td.py:_LegacyCompat），装配期 fail-fast 校验。
+    """
+
+    @property
+    def supports_account_snapshot(self) -> bool:
+        return not self.paper_mode
+
+
 @runtime_checkable
 class ExecutionPort(Protocol):
     # ── 生命周期 ──────────────────────────────────────────────

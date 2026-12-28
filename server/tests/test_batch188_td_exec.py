@@ -221,7 +221,8 @@ def test_build_accepts_legacy_impl_marker():
     ex._row = {"provider": "xtp", "impl": "legacy"}
     ex._quote_md_code = "md-xtp"
     ex._td_window = None
-    rt = {"adapter": MagicMock(), "td_api": MagicMock(), "gw": MagicMock(),
+    from src.ports.execution import AccountSnapshotCapability
+    rt = {"adapter": MagicMock(spec=AccountSnapshotCapability), "td_api": MagicMock(), "gw": MagicMock(),
           "exec_port": MagicMock(), "session_slot": MagicMock(), "setting": {}}
     with patch("src.strategy_runner.main.make_event_engine", return_value=MagicMock()), \
          patch("src.strategy_runner.td_registry.code_terminal", return_value=2), \
@@ -404,7 +405,8 @@ def test_build_passes_int_tid():
     ex._quote_md_code = "md-xtp"
     ex._row = {"provider": "xtp", "impl": "plugin"}
     captured = {}
-    rt = {"adapter": MagicMock(), "td_api": MagicMock(), "gw": MagicMock(),
+    from src.ports.execution import AccountSnapshotCapability
+    rt = {"adapter": MagicMock(spec=AccountSnapshotCapability), "td_api": MagicMock(), "gw": MagicMock(),
           "exec_port": MagicMock()}
 
     def _fake(provider, ee, tid, td_code, boot_epoch, **kw):

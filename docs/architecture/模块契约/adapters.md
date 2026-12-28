@@ -32,7 +32,10 @@ server/src/strategy_framework/adapters.py   # ExecutionAdapter ABC + XTPAdapter 
 @dataclass Order:    # symbol/action(BUY|SELL)/volume=0/price=0.0/order_type="limit"|"market"/client_id=""
 @dataclass Position: # symbol/volume/avg_price/pnl=0.0
 
-class ExecutionAdapter(ABC):
+class AccountSnapshotCapability:          # src/ports/execution.py，批249 唯一能力派生源
+    supports_account_snapshot -> bool      # property = not self.paper_mode（非第二真源）
+
+class ExecutionAdapter(AccountSnapshotCapability, ABC):
     send_order(order: Order) -> str        # 抽象，返回 order_id（client_id）
     cancel_order(order_id: str) -> None    # 抽象
     query_position() -> list[Position]     # 抽象
@@ -40,7 +43,8 @@ class ExecutionAdapter(ABC):
     query_account() -> list               # XTPAdapter 实现
     query_orders() -> list                # 事件缓存读
     query_trades() -> list                # 事件缓存读
-    supports_account_snapshot -> bool      # 批248：property = not paper_mode（快照写入口据能力早退）
+    # supports_account_snapshot 由 AccountSnapshotCapability 派生；td_exec 的
+    # providers/xtp/td.py:_LegacyCompat 亦混入该契约（paper_mode=False 恒真）
 
 class XTPAdapter(ExecutionAdapter):
     def __init__(self, gateway=None, event_engine=None)
