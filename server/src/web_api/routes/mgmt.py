@@ -147,8 +147,9 @@ def set_rate_limit_override(provider: str, req: RateLimitOverrideReq,
 @router.get("/api/tasks")
 def list_tasks_api(status: str | None = None, limit: int = 100,
                    payload: dict = Depends(require_perm("read"))):
-    from src.task_manager import list_task_types, list_tasks
-    return {"items": list_tasks(status=status, limit=limit), "types": list_task_types()}
+    from src.task_manager import TASK_STATUSES, list_task_types, list_tasks
+    return {"items": list_tasks(status=status, limit=limit),
+            "types": list_task_types(), "statuses": list(TASK_STATUSES)}
 
 
 @router.get("/api/tasks/{task_id}")
@@ -188,15 +189,16 @@ def force_delete_task_api(task_id: str,
 @router.post("/api/tasks/batch-delete")
 def batch_delete_tasks_api(body: dict = Body(default_factory=dict),
                            payload: dict = Depends(require_perm("system_config"))):
-    """批250：按类别/时间段批量删除（dry_run=true 仅预览，谓词与执行共用）。"""
+    """批250/251：按类别/状态/时间段（AND）批量删除（dry_run=true 仅预览，谓词与执行共用）。"""
     from src.task_manager import BatchDeleteError, batch_delete_tasks
     dry_run = body.get("dry_run", False)
     if not isinstance(dry_run, bool):
         raise ApiError(400, "BATCH_DELETE_INVALID", "dry_run 须为布尔值")
     try:
         result = batch_delete_tasks(
-            types=body.get("types"), created_from=body.get("created_from"),
-            created_to=body.get("created_to"), dry_run=dry_run)
+            types=body.get("types"), statuses=body.get("statuses"),
+            created_from=body.get("created_from"), created_to=body.get("created_to"),
+            dry_run=dry_run)
     except BatchDeleteError as e:
         raise ApiError(409 if e.code == "BATCH_DELETE_RUNNING_TASKS" else 400,
                        e.code, str(e)) from e

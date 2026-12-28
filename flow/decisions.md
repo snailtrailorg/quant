@@ -874,3 +874,8 @@
 
 - **裁定**：管理员显式选中类别/时间段的批量删除沿用单条 `force_delete_task` 语义，同事务删除 `tasks` 与其关联的 `task_logs`（`task_id = tasks.id`），并写 `audit_log`；无自动过期清理。
 - **边界**：2026-09-15 批21-23 第3条「日志（task_logs）不做删除」适用于通知中心与自动清理；`strategy_runner/main.py` 写入的 `live:{tid}` 实盘时间线 `task_id` 不等于 `tasks.id`，不受批量删除影响，`system_log` 亦不删。
+
+## 2026-12-28 · 批251 批量删除图标按钮置末与状态选项单源
+
+- **裁定**（用户）：批量删除入口改为与数据行操作列同款的危险删除图标按钮（`IconBtn` + `Delete`），置于 header 动作组最后（列设置之后）；弹窗条件扩为任务类别、任务状态、创建时间段三项，按 AND 生效且至少填写一项。本条为批21-23 第4条 header 动作组统一序的显式例外。
+- **真源**：状态枚举=`task_manager.TASK_STATUSES` ↔ 契约 §六 ↔ `STATUS_META` ↔ `status.*` 三语标签，经 `GET /api/tasks.statuses` 下发；页头 RowFilter 与批量弹窗共用派生 `statusOptions`，退役视图私有 5 项 `statusOptions` 与三语重复键 `task.status*`。

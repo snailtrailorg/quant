@@ -40,11 +40,11 @@ force_delete_task(task_id) -> None
     # 删 task_logs + tasks（卡死清理用）
 list_task_types() -> list[str]
     # 批250：SELECT DISTINCT type FROM tasks ORDER BY 1（现存类别唯一投影；无第二静态枚举）
-normalize_batch_delete_criteria(types, created_from, created_to) -> dict
-    # 空范围/时间倒置 fail-closed；YYYY-MM-DD[ HH:MM:SS] 显式附 +08:00；类别去重排序
+normalize_batch_delete_criteria(types=None, statuses=None, created_from=None, created_to=None) -> dict
+    # 三条件 AND；空范围/未知状态/时间倒置 fail-closed；YYYY-MM-DD[ HH:MM:SS] 显式附 +08:00；类别/状态去重排序
 build_batch_delete_filter(criteria) -> (where_sql, params)
-    # 谓词唯一真源：白名单字段 type/created_at + 参数化 %s；preview 与执行共用
-batch_delete_tasks(types=None, created_from=None, created_to=None, *, dry_run=False) -> dict
+    # 谓词唯一真源：白名单字段 type/status/created_at + 参数化 %s（AND 拼接）；preview 与执行共用
+batch_delete_tasks(types=None, statuses=None, created_from=None, created_to=None, *, dry_run=False) -> dict
     # dry_run 仅预览（matched/running/deletable/over_limit/limit/criteria）；类别选项由 GET /api/tasks.types 下发
     # 执行：同事务 SELECT id ... FOR UPDATE → 计数 → 先删 task_logs 后删 tasks → 断言 deleted == deletable
     # MAX_BATCH_DELETE=500（按 deletable 计）；含 running/stuck 抛 BatchDeleteError('BATCH_DELETE_RUNNING_TASKS')
@@ -104,9 +104,9 @@ notify_on_failure(title, body, provider="wechat_work") -> None
 - **task_id 主键**：string(64)，调用方生成（UUID 或业务 id 如 `sync_xxx` / `backtest_run_N`）
 - **create_task 幂等**：ON CONFLICT DO UPDATE（同 id 重试不报错，重置 running + 心跳）
 - **progress JSON schema**：`{current:int, total:int, pct:int, step:str}`（list/get 反序列化为 dict）
-- **status 枚举**：`running` / `paused` / `completed` / `failed` / `terminated` / `stuck`
+- **status 枚举**（唯一真源=`task_manager.TASK_STATUSES`，经 `GET /api/tasks.statuses` 下发前端 `statusOptions`）：`running` / `paused` / `completed` / `failed` / `terminated` / `stuck`
 - **terminate vs force_delete**：terminate 只改 status（记录保留）；force_delete 物理删（卡死清理）
-- **批250 批量删除不变量**：① 空范围/时间倒置/超 `MAX_BATCH_DELETE=500`（按 `deletable` 计）fail-closed（`BATCH_DELETE_INVALID`）；② 含 `_ACTIVE_STATUSES`（`running`/`stuck`）拒绝（`BATCH_DELETE_RUNNING_TASKS`），须先走 `terminate_task_api`（`trade` 权限）收口，无 `include_running` 放行开关；③ 时间 `YYYY-MM-DD[ HH:MM:SS]` 显式附 `+08:00`（仅日期的 `created_to` 自动补 `23:59:59`），闭区间比对 `created_at`（恒非空）；④ 谓词由 `build_batch_delete_filter` 单源生成，preview 与执行共用，`_active_predicate()` 派生活跃态谓词，同事务 `FOR UPDATE` 锁行 + `deleted == deletable` 断言防竞态；⑤ 类别选项=`DISTINCT type` 现存投影，无第二静态枚举
+- **批250/251 批量删除不变量**：⓪ `types`/`statuses`/`created_at` 三条件 AND、至少填一项，`statuses ⊆ TASK_STATUSES`（未知值 400）；① 空范围/时间倒置/超 `MAX_BATCH_DELETE=500`（按 `deletable` 计）fail-closed（`BATCH_DELETE_INVALID`）；② 含 `_ACTIVE_STATUSES`（`running`/`stuck`）拒绝（`BATCH_DELETE_RUNNING_TASKS`），须先走 `terminate_task_api`（`trade` 权限）收口，无 `include_running` 放行开关；③ 时间 `YYYY-MM-DD[ HH:MM:SS]` 显式附 `+08:00`（仅日期的 `created_to` 自动补 `23:59:59`），闭区间比对 `created_at`（恒非空）；④ 谓词由 `build_batch_delete_filter` 单源生成，preview 与执行共用，`_active_predicate()` 派生活跃态谓词，同事务 `FOR UPDATE` 锁行 + `deleted == deletable` 断言防竞态；⑤ 类别选项=`DISTINCT type` 现存投影，无第二静态枚举
 - **detect_stuck 只标记不清理**：进程 kill 由调用方（有 pid 时）；本函数只 UPDATE status='stuck'
 - **notify_on_failure 容错**：通道失败只 warning，不抛（不阻塞任务流程）
 - **连接池**：每个函数独立 `with get_conn()` + `commit()`（无跨函数事务）

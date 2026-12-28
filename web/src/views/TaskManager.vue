@@ -3,13 +3,14 @@
     <template #header>
       <div style="display:flex;justify-content:space-between;align-items:center">
         <span>{{ t('task.title') }}</span>
-        <!-- 批23：header 左标题/右动作组，统一序=筛选→页面特有（检测卡死）→刷新→列设置 -->
+        <!-- 批23：header 左标题/右动作组，统一序=筛选→页面特有（检测卡死）→刷新→列设置；
+             批251 用户裁定：批量删除危险图标按钮置末（与行内删除同款 IconBtn + Delete） -->
         <div style="display:flex;gap:8px;align-items:center">
           <RowFilter :model-value="filterStatus" :options="statusOptions" :title="t('common.filter')" @update:model-value="onFilter" />
-          <el-button v-if="canSystemConfig" type="danger" plain size="small" :icon="Delete" @click="openBatchDelete">{{ t('task.batchDelete') }}</el-button>
           <IconBtn v-if="canSystemConfig" type="warning" :icon="ZoomIn" :title="t('task.detectStuck')" @click="onDetectStuck" />
           <RefreshBtn @refresh="load" />
           <ColumnSettings storage-key="cols.tasks" :columns="taskColDefs" v-model:visible="taskVisible" />
+          <IconBtn v-if="canSystemConfig" type="danger" :icon="Delete" :title="t('task.batchDelete')" @click="openBatchDelete" />
         </div>
       </div>
     </template>
@@ -48,10 +49,16 @@
     </TableShell>
 
     <el-dialog v-model="batchVisible" :title="t('task.batchDelete')" width="520px">
+      <p style="font-size: var(--fs-foot); color: var(--text-secondary); margin: 0 0 12px">{{ t('task.batchConditionHint') }}</p>
       <el-form label-width="96px">
         <el-form-item :label="t('task.batchCategories')">
           <el-select v-model="batchTypes" multiple clearable collapse-tags :placeholder="t('task.batchCategories')" style="width:100%">
             <el-option v-for="tp in taskTypes" :key="tp" :label="tp" :value="tp" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('task.batchStatuses')">
+          <el-select v-model="batchStatuses" multiple clearable collapse-tags :placeholder="t('task.batchStatuses')" style="width:100%">
+            <el-option v-for="op in statusOptions" :key="op.value" :label="op.label" :value="op.value" />
           </el-select>
         </el-form-item>
         <el-form-item :label="t('task.batchTimeRange')">
@@ -109,6 +116,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 const { t } = useI18n()
 const tasks = ref([])
 const taskTypes = ref([])
+// 批251：状态枚举真源=后端 TASK_STATUSES（GET /api/tasks.statuses），标签走 status.<value>
+const taskStatuses = ref([])
 // 批250：与后端 require_perm('system_config') 同锚，取代 role==='admin' 双真源
 const canSystemConfig = ref(false)
 // 批23：状态筛选多选（RowFilter 契约：[] =全部；空串单选退役）
@@ -116,13 +125,8 @@ const filterStatus = ref([])
 const detailVisible = ref(false)
 const detail = ref(null)
 const role = ref(localStorage.getItem('role') || 'viewer')
-const statusOptions = computed(() => [
-  { value: 'running', label: t('task.statusRunning') },
-  { value: 'completed', label: t('task.statusCompleted') },
-  { value: 'failed', label: t('task.statusFailed') },
-  { value: 'stuck', label: t('task.statusStuck') },
-  { value: 'terminated', label: t('task.statusTerminated') },
-])
+const statusOptions = computed(() =>
+  taskStatuses.value.map(v => ({ value: v, label: t(`status.${v}`) })))
 
 // 批16 列显示配置（新列默认隐）：触发方式/触发人/起止时间——排查"谁在什么时候跑的"才开
 const taskColDefs = computed(() => [
@@ -143,39 +147,53 @@ const load = async () => {
     const r = await getTasks(filterStatus.value.join(','))
     tasks.value = r.items || []
     taskTypes.value = r.types || []
+    taskStatuses.value = r.statuses || []
   } catch (e) { console.error(e) }
 }
 const onFilter = (v) => { filterStatus.value = v; load() }
 onMounted(() => { load(); meOnce().then(m => { canSystemConfig.value = (m?.permissions || []).includes('system_config') }) })
 
-// 批250：按类别/时间段批量删除（preview 与执行共用后端谓词）
+// 批250/251：按类别/状态/时间段（AND）批量删除（preview 与执行共用后端谓词）
 const batchVisible = ref(false)
 const batchTypes = ref([])
+const batchStatuses = ref([])
 const batchRange = ref(null)
 const batchPreview = ref({ matched: 0, running: 0, deletable: 0, over_limit: false, limit: null })
 const batchLoading = ref(false)
+const batchPreviewLoading = ref(false)
+let batchPreviewSeq = 0
 const batchCriteria = () => ({
   types: batchTypes.value.length ? batchTypes.value : undefined,
+  statuses: batchStatuses.value.length ? batchStatuses.value : undefined,
   created_from: batchRange.value?.[0] || undefined,
   created_to: batchRange.value?.[1] || undefined,
 })
-const batchEmpty = computed(() => !batchTypes.value.length && !batchRange.value)
+const batchEmpty = computed(() => !batchTypes.value.length && !batchStatuses.value.length && !batchRange.value)
 const canConfirmBatch = computed(() =>
-  !batchEmpty.value && !batchPreview.value.over_limit && batchPreview.value.running === 0 && batchPreview.value.deletable > 0)
+  !batchEmpty.value && !batchPreviewLoading.value && !batchPreview.value.over_limit &&
+  batchPreview.value.running === 0 && batchPreview.value.deletable > 0)
 const _emptyPreview = () => ({ matched: 0, running: 0, deletable: 0, over_limit: false, limit: batchPreview.value.limit })
 const refreshBatchPreview = async () => {
   if (!batchVisible.value) return
-  if (batchEmpty.value) { batchPreview.value = _emptyPreview(); return }
-  try { batchPreview.value = await batchDeleteTasks({ ...batchCriteria(), dry_run: true }) }
-  catch (e) {
+  const seq = ++batchPreviewSeq
+  if (batchEmpty.value) { batchPreviewLoading.value = false; batchPreview.value = _emptyPreview(); return }
+  batchPreviewLoading.value = true
+  try {
+    const r = await batchDeleteTasks({ ...batchCriteria(), dry_run: true })
+    if (seq === batchPreviewSeq && batchVisible.value) batchPreview.value = r
+  } catch (e) {
     ElMessage.error(apiErr(e, t('task.batchEmpty')))
-    batchPreview.value = _emptyPreview()
+    if (seq === batchPreviewSeq && batchVisible.value) batchPreview.value = _emptyPreview()
+  } finally {
+    if (seq === batchPreviewSeq) batchPreviewLoading.value = false
   }
 }
-watch([batchTypes, batchRange], refreshBatchPreview, { deep: true })
+watch([batchTypes, batchStatuses, batchRange], refreshBatchPreview, { deep: true })
 const openBatchDelete = () => {
   batchTypes.value = []
+  batchStatuses.value = []
   batchRange.value = null
+  batchPreview.value = _emptyPreview()
   batchVisible.value = true
   refreshBatchPreview()
 }

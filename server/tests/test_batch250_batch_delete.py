@@ -1,4 +1,4 @@
-"""批250：后台任务按类别/时间段批量删除（谓词单源、运行态 fail-closed、上限、关联日志同删）。
+"""批250/251：后台任务按类别/状态/时间段（AND）批量删除（谓词单源、运行态 fail-closed、上限、关联日志同删）。
 
 反向注入自证：_source_ok 为纯校验谓词，改坏任一真判据副本必判红。
 """
@@ -18,7 +18,9 @@ def _source_ok(tm_txt: str, mgmt_txt: str) -> bool:
     assert "\nMAX_BATCH_DELETE = 500\n" in tm_txt
     assert 'BatchDeleteError("BATCH_DELETE_INVALID"' in tm_txt
     assert '"BATCH_DELETE_RUNNING_TASKS"' in tm_txt
-    assert "_ACTIVE_STATUSES = (\"running\", \"stuck\")" in tm_txt
+    assert 'TASK_STATUSES = ("running", "paused", "completed", "failed", "terminated", "stuck")' in tm_txt
+    assert '_ACTIVE_STATUSES = ("running", "stuck")' in tm_txt
+    assert "status = ANY(%s)" in tm_txt
     assert "def _active_predicate(" in tm_txt
     assert "status IN ('running','stuck')" not in tm_txt
     assert "FOR UPDATE" in tm_txt
@@ -27,6 +29,7 @@ def _source_ok(tm_txt: str, mgmt_txt: str) -> bool:
     assert "DELETE FROM task_logs WHERE task_id IN" in tm_txt
     assert '@router.post("/api/tasks/batch-delete")' in mgmt_txt
     assert 'Depends(require_perm("system_config"))' in mgmt_txt
+    assert '"statuses": list(TASK_STATUSES)' in mgmt_txt
     return True
 
 
@@ -97,6 +100,10 @@ def _match_row(sql: str, params: list, t: dict) -> bool:
             if t["type"] not in params[i]:
                 return False
             i += 1
+        elif c.startswith("status = ANY"):
+            if t["status"] not in params[i]:
+                return False
+            i += 1
         elif c.startswith("created_at >="):
             if t["created_at"] < params[i]:
                 return False
@@ -138,23 +145,32 @@ def _fixture(monkeypatch):
 def test_criteria_validation_fail_closed():
     from src.task_manager import BatchDeleteError, normalize_batch_delete_criteria
     with pytest.raises(BatchDeleteError) as e1:
-        normalize_batch_delete_criteria(None, None, None)
+        normalize_batch_delete_criteria()
     assert e1.value.code == "BATCH_DELETE_INVALID"
     with pytest.raises(BatchDeleteError) as e2:
-        normalize_batch_delete_criteria(["sync"], "2026-12-22 10:00:00", "2026-12-20 10:00:00")
+        normalize_batch_delete_criteria(types=["sync"], created_from="2026-12-22 10:00:00",
+                                        created_to="2026-12-20 10:00:00")
     assert e2.value.code == "BATCH_DELETE_INVALID"
     with pytest.raises(BatchDeleteError) as e3:
-        normalize_batch_delete_criteria(None, "bad-time", None)
+        normalize_batch_delete_criteria(created_from="bad-time")
     assert e3.value.code == "BATCH_DELETE_INVALID"
     for bad_types in ("sync", [123], {"sync": 1}):
         with pytest.raises(BatchDeleteError) as e4:
-            normalize_batch_delete_criteria(bad_types, None, None)
+            normalize_batch_delete_criteria(types=bad_types)
         assert e4.value.code == "BATCH_DELETE_INVALID"
-    c = normalize_batch_delete_criteria(["sync", "sync", "backtest"], "2026-12-20", "2026-12-22")
-    assert c["types"] == ["backtest", "sync"]
+    for bad_statuses in ("completed", [123], ["unknown_status"]):
+        with pytest.raises(BatchDeleteError) as e5:
+            normalize_batch_delete_criteria(statuses=bad_statuses)
+        assert e5.value.code == "BATCH_DELETE_INVALID"
+    c = normalize_batch_delete_criteria(types=["sync", "sync", "backtest"],
+                                        statuses=["completed", "completed", "failed"],
+                                        created_from="2026-12-20", created_to="2026-12-22")
+    assert c["types"] == ["backtest", "sync"] and c["statuses"] == ["completed", "failed"]
     assert c["created_from"] == "2026-12-20T00:00:00+08:00"
     assert c["created_to"] == "2026-12-22T23:59:59+08:00"
-    assert build_where(c)[0] == "type = ANY(%s) AND created_at >= %s::timestamptz AND created_at <= %s::timestamptz"
+    assert build_where(c)[0] == (
+        "type = ANY(%s) AND status = ANY(%s) AND "
+        "created_at >= %s::timestamptz AND created_at <= %s::timestamptz")
 
 
 def build_where(criteria):
@@ -176,6 +192,26 @@ def test_preview_matches_execute_and_deletes_logs(monkeypatch):
     assert "FOR UPDATE" in conn.sqls[-4][0]
     assert "status NOT IN (%s, %s)" in conn.sqls[-2][0]
     assert "status NOT IN (%s, %s)" in conn.sqls[-1][0]
+
+
+def test_three_conditions_and_and_status_gate(monkeypatch):
+    TM, conn = _fixture(monkeypatch)
+    # 三条件 AND：types=['sync','backtest'] + statuses=['completed'] + 12-20~12-22 → s1 + b1
+    pv = TM.batch_delete_tasks(types=["sync", "backtest"], statuses=["completed"],
+                               created_from="2026-12-20", created_to="2026-12-22", dry_run=True)
+    assert pv["matched"] == 2 and pv["deletable"] == 2 and pv["running"] == 0, pv
+    assert pv["criteria"]["statuses"] == ["completed"]
+    r = TM.batch_delete_tasks(types=["sync", "backtest"], statuses=["completed"],
+                              created_from="2026-12-20", created_to="2026-12-22", dry_run=False)
+    assert r["deleted"] == 2 and r["criteria"]["statuses"] == ["completed"]
+    assert [t["id"] for t in conn.tasks] == ["s2", "s3", "s4"]
+    assert [l["task_id"] for l in conn.logs] == ["s2", "s3", "s4"]
+    # 状态筛选选中 running/stuck 不放行删除
+    pv_run = TM.batch_delete_tasks(statuses=["running", "stuck"], dry_run=True)
+    assert pv_run["running"] == 2 and pv_run["deletable"] == 0
+    with pytest.raises(TM.BatchDeleteError) as e:
+        TM.batch_delete_tasks(statuses=["running", "stuck"], dry_run=False)
+    assert e.value.code == "BATCH_DELETE_RUNNING_TASKS"
 
 
 def test_running_scope_rejected_even_when_other_rows_match(monkeypatch):
@@ -229,6 +265,10 @@ def test_negative_injection_self_proof():
         (good_tm.replace("FOR UPDATE", "LOCK"), good_mgmt),
         (good_tm.replace("if deleted != deletable:", "if False:"), good_mgmt),
         (good_tm.replace("DELETE FROM task_logs WHERE task_id IN", "DELETE FROM tasks WHERE"), good_mgmt),
+        (good_tm.replace("status = ANY(%s)", ""), good_mgmt),
+        (good_tm.replace('TASK_STATUSES = ("running", "paused", "completed", "failed", "terminated", "stuck")',
+                         'TASK_STATUSES = ("running", "paused", "completed", "failed", "terminated")'), good_mgmt),
+        (good_tm, good_mgmt.replace('"statuses": list(TASK_STATUSES)', '"statuses": []')),
         (good_tm, good_mgmt.replace('Depends(require_perm("system_config"))', 'Depends(require_perm("read"))')),
         (good_tm, good_mgmt.replace('@router.post("/api/tasks/batch-delete")', "")),
     ]

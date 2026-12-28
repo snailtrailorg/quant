@@ -20,6 +20,8 @@ logger = logging.getLogger("task_manager")
 # 批250：批量删除硬上限与 Asia/Shanghai 显式时区（禁无界清空、禁隐式本机时区）
 MAX_BATCH_DELETE = 500
 _CST = timezone(timedelta(hours=8))
+# 任务状态枚举唯一真源（与 docs/architecture/模块契约/task_manager.md §六 逐值相等）
+TASK_STATUSES = ("running", "paused", "completed", "failed", "terminated", "stuck")
 _ACTIVE_STATUSES = ("running", "stuck")
 
 
@@ -158,28 +160,44 @@ def _parse_time_bound(value: str | None, label: str, *, end_of_day: bool = False
     return dt.replace(tzinfo=_CST).isoformat()
 
 
-def normalize_batch_delete_criteria(types=None, created_from=None, created_to=None) -> dict:
-    """批量删除条件归一化（空范围/倒置/类型非法 fail-closed；类别去重；时间显式 +08:00）。"""
-    if types is not None and not isinstance(types, (list, tuple, set)):
-        raise BatchDeleteError("BATCH_DELETE_INVALID", "任务类别参数须为列表")
-    if types is not None and any(not isinstance(x, str) for x in types):
-        raise BatchDeleteError("BATCH_DELETE_INVALID", "任务类别参数须为字符串列表")
-    type_list = sorted({str(x).strip() for x in (types or []) if str(x).strip()})
+def _validate_str_list(value, label: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple, set)):
+        raise BatchDeleteError("BATCH_DELETE_INVALID", f"{label}参数须为列表")
+    if any(not isinstance(x, str) for x in value):
+        raise BatchDeleteError("BATCH_DELETE_INVALID", f"{label}参数须为字符串列表")
+    return sorted({x.strip() for x in value if x.strip()})
+
+
+def normalize_batch_delete_criteria(types=None, statuses=None,
+                                    created_from=None, created_to=None) -> dict:
+    """批量删除条件归一化（三条件 AND；空范围/倒置/未知枚举 fail-closed；时间显式 +08:00）。"""
+    type_list = _validate_str_list(types, "任务类别")
+    status_list = _validate_str_list(statuses, "任务状态")
+    unknown = set(status_list) - set(TASK_STATUSES)
+    if unknown:
+        raise BatchDeleteError("BATCH_DELETE_INVALID",
+                               f"未知任务状态：{', '.join(sorted(unknown))}")
     _from = _parse_time_bound(created_from, "开始时间")
     _to = _parse_time_bound(created_to, "结束时间", end_of_day=True)
-    if not type_list and not _from and not _to:
-        raise BatchDeleteError("BATCH_DELETE_INVALID", "至少指定任务类别或时间段")
+    if not type_list and not status_list and not _from and not _to:
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "至少指定任务类别、任务状态或时间段")
     if _from and _to and _from > _to:
         raise BatchDeleteError("BATCH_DELETE_INVALID", "开始时间不得晚于结束时间")
-    return {"types": type_list, "created_from": _from, "created_to": _to}
+    return {"types": type_list, "statuses": status_list,
+            "created_from": _from, "created_to": _to}
 
 
 def build_batch_delete_filter(criteria: dict) -> tuple[str, list]:
-    """谓词唯一真源：仅白名单字段 + 参数化 %s，preview 与执行共用。"""
+    """谓词唯一真源：三条件 AND + 仅白名单字段 + 参数化 %s，preview 与执行共用。"""
     clauses, params = [], []
     if criteria["types"]:
         clauses.append("type = ANY(%s)")
         params.append(criteria["types"])
+    if criteria["statuses"]:
+        clauses.append("status = ANY(%s)")
+        params.append(criteria["statuses"])
     if criteria["created_from"]:
         clauses.append("created_at >= %s::timestamptz")
         params.append(criteria["created_from"])
@@ -221,14 +239,15 @@ def _preview_on_conn(conn, where: str, params: list, criteria: dict) -> dict:
             "criteria": criteria}
 
 
-def batch_delete_tasks(types=None, created_from=None, created_to=None, *, dry_run: bool = False) -> dict:
-    """按类别/时间段批量删除（preview 与执行共用谓词；运行态与超上限 fail-closed）。
+def batch_delete_tasks(types=None, statuses=None, created_from=None, created_to=None,
+                       *, dry_run: bool = False) -> dict:
+    """按类别/状态/时间段（AND）批量删除（preview 与执行共用谓词；运行态与超上限 fail-closed）。
 
     - 运行/卡死任务禁止批量删除：须先走 terminate_task_api（含回测 run 收口与日志）。
     - 同事务先 FOR UPDATE 锁住命中行，再查计数、删 task_logs、删 tasks；
       断言 deleted == deletable，否则抛错回滚，杜绝并发状态变化引发的静默漏删/日志孤儿。
     """
-    criteria = normalize_batch_delete_criteria(types, created_from, created_to)
+    criteria = normalize_batch_delete_criteria(types, statuses, created_from, created_to)
     where, params = build_batch_delete_filter(criteria)
     with get_conn() as conn:
         if dry_run:
