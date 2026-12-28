@@ -115,7 +115,6 @@
             <template #title><el-icon><FolderOpened /></el-icon>{{ t('nav.gDataOps') }}</template>
             <el-menu-item index="/dataops/sync"><el-icon><Refresh /></el-icon>{{ t('nav.dataSync') }}</el-menu-item>
             <el-menu-item index="/dataops/quality"><el-icon><CircleCheck /></el-icon>{{ t('nav.dataCheck') }}</el-menu-item>
-            <el-menu-item index="/dataops/sched"><el-icon><Timer /></el-icon>{{ t('nav.taskSched') }}</el-menu-item>
             <el-menu-item index="/dataops/routing"><el-icon><Guide /></el-icon>{{ t('nav.routingPolicy') }}</el-menu-item>
             <el-menu-item index="/dataops/security"><el-icon><Coin /></el-icon>{{ t('nav.securityMaster') }}</el-menu-item>
           </el-sub-menu>
@@ -153,6 +152,8 @@
             <el-menu-item v-if="has('user_mgmt')" index="/users"><el-icon><User /></el-icon>{{ t('nav.userMgmt') }}</el-menu-item>
             <el-menu-item v-if="has('llm_config') || has('im_bots_config')" index="/integrations"><el-icon><Link /></el-icon>{{ t('nav.gIntegrations') }}</el-menu-item>
             <el-menu-item index="/observe"><el-icon><FirstAidKit /></el-icon>{{ t('nav.healthLogs') }}</el-menu-item>
+            <!-- 用户裁定：任务调度从数据管理组迁入系统管理组；路由门仍=data_sync（三层同锚） -->
+            <el-menu-item v-if="has('data_sync')" index="/dataops/sched"><el-icon><Timer /></el-icon>{{ t('nav.taskSched') }}</el-menu-item>
             <el-menu-item v-if="has('system_config')" index="/perm-resources"><el-icon><Grid /></el-icon>{{ t('nav.permResources') }}</el-menu-item>
             <el-menu-item v-if="has('system_config')" index="/settings"><el-icon><Tools /></el-icon>{{ t('nav.settings') }}</el-menu-item>   <!-- 批37：系统设置置底 -->
           </el-sub-menu>
