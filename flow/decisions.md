@@ -869,3 +869,8 @@
 - **装位**：批198a 实证通道——/tmp/b220_repo（全树）+ /tmp/b220_src（扁平 SRC）+ 官方 bootstrap 脚本，michael 控制机/服务器执行；交接单已落盘，两包已生成 md5 一致。代码随 release 202612162244-699e9dc 上产；待 michael 装位后验收并收口待办。
 - **结果**：f692272；全套 4017/4；staging→prod 三证绿。
 
+
+## 2026-12-28 · 批250 批量删除与 task_logs 时间线语义边界
+
+- **裁定**：管理员显式选中类别/时间段的批量删除沿用单条 `force_delete_task` 语义，同事务删除 `tasks` 与其关联的 `task_logs`（`task_id = tasks.id`），并写 `audit_log`；无自动过期清理。
+- **边界**：2026-09-15 批21-23 第3条「日志（task_logs）不做删除」适用于通知中心与自动清理；`strategy_runner/main.py` 写入的 `live:{tid}` 实盘时间线 `task_id` 不等于 `tasks.id`，不受批量删除影响，`system_log` 亦不删。

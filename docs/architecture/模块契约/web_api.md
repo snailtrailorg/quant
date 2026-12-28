@@ -168,7 +168,7 @@ from src.quant_common.crypto import encrypt, decrypt, mask
 | `src.data_sync.engine`（list_symbols/sync_symbol/backfill_symbol/delete_symbol） | 同步端点 |
 | `src.scheduler.tasks`（sync_via_celery/sync_all_symbols/reconcile_three_books/backtest_run_task） | 同步触发 + 对账 + 回测 |
 | `src.scheduler.app`（celery_app） | 同步进度查询 |
-| `src.task_manager`（list_tasks/get_task/terminate_task/log_task/force_delete_task/detect_stuck） | 后台任务端点 |
+| `src.task_manager`（list_tasks/get_task/terminate_task/log_task/force_delete_task/list_task_types/batch_delete_tasks/detect_stuck） | 后台任务端点（含批250 按类别/时间段批量删除） |
 | `src.alert_notify.channel._REGISTRY` | 消息通道端点枚举 provider |
 | FastAPI / pydantic / psycopg / jwt（外部） | 框架 + 请求体 + DB + 令牌 |
 

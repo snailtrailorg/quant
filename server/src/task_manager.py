@@ -11,10 +11,24 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime, timedelta, timezone
 
 from src.data_platform.db import get_conn
 
 logger = logging.getLogger("task_manager")
+
+# 批250：批量删除硬上限与 Asia/Shanghai 显式时区（禁无界清空、禁隐式本机时区）
+MAX_BATCH_DELETE = 500
+_CST = timezone(timedelta(hours=8))
+_ACTIVE_STATUSES = ("running", "stuck")
+
+
+class BatchDeleteError(ValueError):
+    """批量删除范围非法（fail-closed；web_api 映射为带 code 的 ApiError）。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 def create_task(task_id: str, name: str, task_type: str, trigger_type: str,
@@ -125,6 +139,124 @@ def force_delete_task(task_id: str) -> None:
         conn.execute("DELETE FROM task_logs WHERE task_id=%s", (task_id,))
         conn.execute("DELETE FROM tasks WHERE id=%s", (task_id,))
         conn.commit()
+
+
+def _parse_time_bound(value: str | None, label: str, *, end_of_day: bool = False) -> str | None:
+    if value is None or str(value).strip() == "":
+        return None
+    s = str(value).strip()
+    try:
+        if len(s) == 10:
+            dt = datetime.strptime(s, "%Y-%m-%d")
+            if end_of_day:
+                dt = dt.replace(hour=23, minute=59, second=59)
+        else:
+            dt = datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+    except ValueError as e:
+        raise BatchDeleteError("BATCH_DELETE_INVALID",
+                               f"{label} 格式非法（须 YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD）") from e
+    return dt.replace(tzinfo=_CST).isoformat()
+
+
+def normalize_batch_delete_criteria(types=None, created_from=None, created_to=None) -> dict:
+    """批量删除条件归一化（空范围/倒置/类型非法 fail-closed；类别去重；时间显式 +08:00）。"""
+    if types is not None and not isinstance(types, (list, tuple, set)):
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "任务类别参数须为列表")
+    if types is not None and any(not isinstance(x, str) for x in types):
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "任务类别参数须为字符串列表")
+    type_list = sorted({str(x).strip() for x in (types or []) if str(x).strip()})
+    _from = _parse_time_bound(created_from, "开始时间")
+    _to = _parse_time_bound(created_to, "结束时间", end_of_day=True)
+    if not type_list and not _from and not _to:
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "至少指定任务类别或时间段")
+    if _from and _to and _from > _to:
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "开始时间不得晚于结束时间")
+    return {"types": type_list, "created_from": _from, "created_to": _to}
+
+
+def build_batch_delete_filter(criteria: dict) -> tuple[str, list]:
+    """谓词唯一真源：仅白名单字段 + 参数化 %s，preview 与执行共用。"""
+    clauses, params = [], []
+    if criteria["types"]:
+        clauses.append("type = ANY(%s)")
+        params.append(criteria["types"])
+    if criteria["created_from"]:
+        clauses.append("created_at >= %s::timestamptz")
+        params.append(criteria["created_from"])
+    if criteria["created_to"]:
+        clauses.append("created_at <= %s::timestamptz")
+        params.append(criteria["created_to"])
+    if not clauses:
+        raise BatchDeleteError("BATCH_DELETE_INVALID", "批量删除条件为空——拒绝全表删除")
+    return " AND ".join(clauses), params
+
+
+def list_task_types() -> list[str]:
+    """现存类别投影（唯一真源=tasks.type；前端下拉选项由此派生）。"""
+    with get_conn() as conn:
+        cur = conn.execute("SELECT DISTINCT type FROM tasks WHERE type IS NOT NULL ORDER BY 1")
+        return [str(r[0]) for r in cur.fetchall() if str(r[0]).strip()]
+
+
+def _active_predicate(*, negate: bool = False) -> tuple[str, list]:
+    """活跃态谓词唯一真源=_ACTIVE_STATUSES（preview/锁行/两条 DELETE 共用）。"""
+    placeholders = ", ".join(["%s"] * len(_ACTIVE_STATUSES))
+    return f"status {'NOT IN' if negate else 'IN'} ({placeholders})", list(_ACTIVE_STATUSES)
+
+
+def _count_on_conn(conn, where: str, params: list) -> tuple[int, int]:
+    active_sql, active_params = _active_predicate()
+    cur = conn.execute(
+        f"SELECT count(*), count(*) FILTER (WHERE {active_sql}) FROM tasks WHERE {where}",
+        active_params + params)
+    matched, active = cur.fetchone()
+    return int(matched), int(active)
+
+
+def _preview_on_conn(conn, where: str, params: list, criteria: dict) -> dict:
+    matched, active = _count_on_conn(conn, where, params)
+    deletable = matched - active
+    return {"matched": matched, "running": active, "deletable": deletable,
+            "over_limit": deletable > MAX_BATCH_DELETE, "limit": MAX_BATCH_DELETE,
+            "criteria": criteria}
+
+
+def batch_delete_tasks(types=None, created_from=None, created_to=None, *, dry_run: bool = False) -> dict:
+    """按类别/时间段批量删除（preview 与执行共用谓词；运行态与超上限 fail-closed）。
+
+    - 运行/卡死任务禁止批量删除：须先走 terminate_task_api（含回测 run 收口与日志）。
+    - 同事务先 FOR UPDATE 锁住命中行，再查计数、删 task_logs、删 tasks；
+      断言 deleted == deletable，否则抛错回滚，杜绝并发状态变化引发的静默漏删/日志孤儿。
+    """
+    criteria = normalize_batch_delete_criteria(types, created_from, created_to)
+    where, params = build_batch_delete_filter(criteria)
+    with get_conn() as conn:
+        if dry_run:
+            return _preview_on_conn(conn, where, params, criteria)
+        conn.execute(f"SELECT id FROM tasks WHERE {where} FOR UPDATE", params)
+        matched, active = _count_on_conn(conn, where, params)
+        if active > 0:
+            raise BatchDeleteError(
+                "BATCH_DELETE_RUNNING_TASKS",
+                f"范围内含 {active} 个运行中/卡死任务，请先终止后再批量删除")
+        deletable = matched - active
+        if deletable > MAX_BATCH_DELETE:
+            raise BatchDeleteError(
+                "BATCH_DELETE_INVALID",
+                f"命中 {deletable} 条超过单次上限 {MAX_BATCH_DELETE}，请缩小类别或时间段")
+        active_guard, active_params = _active_predicate(negate=True)
+        conn.execute(f"DELETE FROM task_logs WHERE task_id IN "
+                     f"(SELECT id FROM tasks WHERE {where} AND {active_guard})",
+                     params + active_params)
+        cur = conn.execute(f"DELETE FROM tasks WHERE {where} AND {active_guard}",
+                           params + active_params)
+        deleted = int(cur.rowcount)
+        if deleted != deletable:
+            raise BatchDeleteError(
+                "BATCH_DELETE_INVALID",
+                f"并发状态变化：预期删除 {deletable}，实际 {deleted}，本次事务回滚")
+        conn.commit()
+    return {"deleted": deleted, "matched": matched, "criteria": criteria}
 
 
 def detect_stuck(timeout_s: int = 300) -> int:

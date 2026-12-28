@@ -6,7 +6,8 @@
         <!-- 批23：header 左标题/右动作组，统一序=筛选→页面特有（检测卡死）→刷新→列设置 -->
         <div style="display:flex;gap:8px;align-items:center">
           <RowFilter :model-value="filterStatus" :options="statusOptions" :title="t('common.filter')" @update:model-value="onFilter" />
-          <IconBtn v-if="role==='admin'" type="warning" :icon="ZoomIn" :title="t('task.detectStuck')" @click="onDetectStuck" />
+          <el-button v-if="canSystemConfig" type="danger" plain size="small" :icon="Delete" @click="openBatchDelete">{{ t('task.batchDelete') }}</el-button>
+          <IconBtn v-if="canSystemConfig" type="warning" :icon="ZoomIn" :title="t('task.detectStuck')" @click="onDetectStuck" />
           <RefreshBtn @refresh="load" />
           <ColumnSettings storage-key="cols.tasks" :columns="taskColDefs" v-model:visible="taskVisible" />
         </div>
@@ -40,11 +41,36 @@
           <div style="display: inline-flex; gap: 6px; align-items: center; white-space: nowrap">
             <IconBtn size="small" :icon="View" :title="t('common.detail')" @click="onDetail(row.id)" />
             <IconBtn size="small" type="danger" :icon="SwitchButton" :title="t('task.terminate')" @click="onTerminate(row.id)" v-if="row.status==='running' && ['trader','admin'].includes(role)" />
-            <IconBtn size="small" type="danger" :icon="Delete" :title="t('task.forceDelete')" @click="onForceDelete(row.id)" v-if="role==='admin'" />
+            <IconBtn size="small" type="danger" :icon="Delete" :title="t('task.forceDelete')" @click="onForceDelete(row.id)" v-if="canSystemConfig" />
           </div>
         </template>
       </el-table-column>
     </TableShell>
+
+    <el-dialog v-model="batchVisible" :title="t('task.batchDelete')" width="520px">
+      <el-form label-width="96px">
+        <el-form-item :label="t('task.batchCategories')">
+          <el-select v-model="batchTypes" multiple clearable collapse-tags :placeholder="t('task.batchCategories')" style="width:100%">
+            <el-option v-for="tp in taskTypes" :key="tp" :label="tp" :value="tp" />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="t('task.batchTimeRange')">
+          <el-date-picker v-model="batchRange" type="datetimerange" value-format="YYYY-MM-DD HH:mm:ss"
+                          :start-placeholder="t('task.batchFrom')" :end-placeholder="t('task.batchTo')"
+                          style="width:100%" />
+        </el-form-item>
+      </el-form>
+      <div style="font-size: var(--fs-body); line-height: 1.7">
+        <p v-if="batchEmpty" style="color: var(--text-secondary)">{{ t('task.batchEmpty') }}</p>
+        <p v-else>{{ t('task.batchMatched', { n: batchPreview.matched, d: batchPreview.deletable ?? batchPreview.matched, limit: batchPreview.limit ?? '-' }) }}</p>
+        <p v-if="batchPreview.running > 0" style="color: var(--critical)">{{ t('task.batchRunningWarn', { n: batchPreview.running }) }}</p>
+        <p v-if="batchPreview.over_limit" style="color: var(--critical)">{{ t('task.batchOverLimit', { limit: batchPreview.limit }) }}</p>
+      </div>
+      <template #footer>
+        <el-button @click="batchVisible = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="danger" :loading="batchLoading" :disabled="!canConfirmBatch" @click="onBatchDelete">{{ t('task.batchDelete') }}</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="detailVisible" :title="t('task.detailTitle')" width="720px">
       <div v-if="detail">
@@ -75,13 +101,16 @@ import IconBtn from '../components/IconBtn.vue'
 import { ZoomIn, SwitchButton, Delete, View } from '@element-plus/icons-vue'
 import TableShell from '../components/TableShell.vue'
 import { fmtTime } from '../utils/fmtTime'
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getTasks, getTaskDetail, terminateTask, forceDeleteTask, detectStuck } from '../api'
+import { getTasks, getTaskDetail, terminateTask, forceDeleteTask, batchDeleteTasks, detectStuck, meOnce, apiErr } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 const { t } = useI18n()
 const tasks = ref([])
+const taskTypes = ref([])
+// 批250：与后端 require_perm('system_config') 同锚，取代 role==='admin' 双真源
+const canSystemConfig = ref(false)
 // 批23：状态筛选多选（RowFilter 契约：[] =全部；空串单选退役）
 const filterStatus = ref([])
 const detailVisible = ref(false)
@@ -108,10 +137,61 @@ const colOn = k => taskVisible.value.includes(k)
 const triggerLabel = v => v === 'manual' ? t('task.triggerManual') : v === 'schedule' ? t('task.triggerSchedule') : (v || '-')
 
 
-// 后端 status=ANY(多值)（批23 A-P1-5）：逗号拼接重拉，空数组→无参=全部
-const load = async () => { try { tasks.value = (await getTasks(filterStatus.value.join(','))).items || [] } catch (e) { console.error(e) } }
+// 后端 status=ANY(多值)（批23 A-P1-5）：逗号拼接重拉，空数组→无参=全部；types=现存类别投影
+const load = async () => {
+  try {
+    const r = await getTasks(filterStatus.value.join(','))
+    tasks.value = r.items || []
+    taskTypes.value = r.types || []
+  } catch (e) { console.error(e) }
+}
 const onFilter = (v) => { filterStatus.value = v; load() }
-onMounted(load)
+onMounted(() => { load(); meOnce().then(m => { canSystemConfig.value = (m?.permissions || []).includes('system_config') }) })
+
+// 批250：按类别/时间段批量删除（preview 与执行共用后端谓词）
+const batchVisible = ref(false)
+const batchTypes = ref([])
+const batchRange = ref(null)
+const batchPreview = ref({ matched: 0, running: 0, deletable: 0, over_limit: false, limit: null })
+const batchLoading = ref(false)
+const batchCriteria = () => ({
+  types: batchTypes.value.length ? batchTypes.value : undefined,
+  created_from: batchRange.value?.[0] || undefined,
+  created_to: batchRange.value?.[1] || undefined,
+})
+const batchEmpty = computed(() => !batchTypes.value.length && !batchRange.value)
+const canConfirmBatch = computed(() =>
+  !batchEmpty.value && !batchPreview.value.over_limit && batchPreview.value.running === 0 && batchPreview.value.deletable > 0)
+const _emptyPreview = () => ({ matched: 0, running: 0, deletable: 0, over_limit: false, limit: batchPreview.value.limit })
+const refreshBatchPreview = async () => {
+  if (!batchVisible.value) return
+  if (batchEmpty.value) { batchPreview.value = _emptyPreview(); return }
+  try { batchPreview.value = await batchDeleteTasks({ ...batchCriteria(), dry_run: true }) }
+  catch (e) {
+    ElMessage.error(apiErr(e, t('task.batchEmpty')))
+    batchPreview.value = _emptyPreview()
+  }
+}
+watch([batchTypes, batchRange], refreshBatchPreview, { deep: true })
+const openBatchDelete = () => {
+  batchTypes.value = []
+  batchRange.value = null
+  batchVisible.value = true
+  refreshBatchPreview()
+}
+const onBatchDelete = async () => {
+  try {
+    await ElMessageBox.confirm(t('task.batchConfirm', { n: batchPreview.value.deletable }), t('task.highRiskConfirm'), { type: 'warning' })
+  } catch { return }
+  batchLoading.value = true
+  try {
+    const r = await batchDeleteTasks({ ...batchCriteria(), dry_run: false })
+    ElMessage.success(t('task.batchDeleted', { n: r.deleted }))
+    batchVisible.value = false
+    load()
+  } catch (e) { ElMessage.error(apiErr(e)) }
+  finally { batchLoading.value = false }
+}
 
 const onDetail = async (id) => {
   detail.value = await getTaskDetail(id)

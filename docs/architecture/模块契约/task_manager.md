@@ -9,7 +9,7 @@
 
 ## 文件结构
 ```
-server/src/task_manager.py   # 单文件，10 个模块级函数（非类）
+server/src/task_manager.py   # 单文件，模块级函数（非类；批250 增批量删除 6 函数 + BatchDeleteError + _ACTIVE_STATUSES）
 ```
 
 ---
@@ -38,6 +38,17 @@ terminate_task(task_id) -> None
     # status='terminated' + end_time；⚠️ 不 kill 进程（pid 由调用方处理）
 force_delete_task(task_id) -> None
     # 删 task_logs + tasks（卡死清理用）
+list_task_types() -> list[str]
+    # 批250：SELECT DISTINCT type FROM tasks ORDER BY 1（现存类别唯一投影；无第二静态枚举）
+normalize_batch_delete_criteria(types, created_from, created_to) -> dict
+    # 空范围/时间倒置 fail-closed；YYYY-MM-DD[ HH:MM:SS] 显式附 +08:00；类别去重排序
+build_batch_delete_filter(criteria) -> (where_sql, params)
+    # 谓词唯一真源：白名单字段 type/created_at + 参数化 %s；preview 与执行共用
+batch_delete_tasks(types=None, created_from=None, created_to=None, *, dry_run=False) -> dict
+    # dry_run 仅预览（matched/running/deletable/over_limit/limit/criteria）；类别选项由 GET /api/tasks.types 下发
+    # 执行：同事务 SELECT id ... FOR UPDATE → 计数 → 先删 task_logs 后删 tasks → 断言 deleted == deletable
+    # MAX_BATCH_DELETE=500（按 deletable 计）；含 running/stuck 抛 BatchDeleteError('BATCH_DELETE_RUNNING_TASKS')
+    # 活跃态真源=_ACTIVE_STATUSES / _active_predicate()；DELETE 谓词排除运行态防竞态；运行态须先 terminate 收口
 detect_stuck(timeout_s=300) -> int
     # status='running' AND last_heartbeat < now()-timeout -> 'stuck'；RETURNING 计数 + warning 日志
 notify_on_failure(title, body, provider="wechat_work") -> None
@@ -71,9 +82,9 @@ notify_on_failure(title, body, provider="wechat_work") -> None
 | `scheduler.tasks`（同步任务编排） | `create_task` / `update_heartbeat` / `complete_task` / `log_task` / `notify_on_failure` |
 | `scheduler.tasks`（定时巡检） | `detect_stuck`（cron 触发） |
 | `scheduler.tasks`（回测 dispatch） | `create_task` / `update_heartbeat` / `complete_task` |
-| `web_api.main`（任务管理端点） | `get_task` / `list_tasks` / `terminate_task` / `force_delete_task` / `detect_stuck` |
+| `web_api.main`（任务管理端点） | `get_task` / `list_tasks` / `list_task_types` / `terminate_task` / `force_delete_task` / `batch_delete_tasks` / `detect_stuck` |
 
-> web_api 端点：`list_tasks_api` / `get_task_api` / `terminate_task_api` / `force_delete_task_api` / `detect_stuck_api`（均 admin 权限）。`terminate_task_api` 调完 `terminate_task` 还补一条 `log_task(WARN)`。
+> web_api 端点（`routes/mgmt.py`）：`GET /api/tasks`（`read`，响应含 `types`）/ `GET /api/tasks/{task_id}`（`read`）/ `POST /api/tasks/{task_id}/terminate`（`trade`）/ `POST /api/tasks/{task_id}/force-delete`（`system_config`）/ `POST /api/tasks/batch-delete`（`system_config`，`dry_run` 预览与执行共用谓词，成功写 `audit_log`）/ `POST /api/tasks/detect-stuck`（`system_config`）。`terminate_task_api` 调完 `terminate_task` 还补一条 `log_task(WARN)` 与 `cancel_backtest_run_by_task`。
 
 ---
 
@@ -81,8 +92,8 @@ notify_on_failure(title, body, provider="wechat_work") -> None
 
 | 表 | 写 | 读 |
 |---|---|---|
-| `tasks` | `create_task`（INSERT）/ `update_heartbeat` / `complete_task` / `terminate_task` / `force_delete_task` / `detect_stuck`（UPDATE） | `list_tasks` / `get_task` |
-| `task_logs` | `log_task`（INSERT） | `get_task`（最近 50 条） |
+| `tasks` | `create_task`（INSERT）/ `update_heartbeat` / `complete_task` / `terminate_task` / `force_delete_task` / `batch_delete_tasks`（DELETE）/ `detect_stuck`（UPDATE） | `list_tasks` / `get_task` / `list_task_types` / `batch_delete_tasks` |
+| `task_logs` | `log_task`（INSERT） / `batch_delete_tasks`（DELETE） | `get_task`（最近 50 条） |
 
 > 表 schema：migration 0014。`tasks` 主键 `id`(string64，调用方生成)；含 `pid`/`progress`(JSON)/`params`(JSON)/`last_heartbeat`/`error_message`。`task_logs` 含 `step_name`/`sql_or_api`/`resource_usage`(JSON) 供故障定位。索引：`ix_tasks_status` / `ix_task_logs_task_id`。
 
@@ -95,6 +106,7 @@ notify_on_failure(title, body, provider="wechat_work") -> None
 - **progress JSON schema**：`{current:int, total:int, pct:int, step:str}`（list/get 反序列化为 dict）
 - **status 枚举**：`running` / `paused` / `completed` / `failed` / `terminated` / `stuck`
 - **terminate vs force_delete**：terminate 只改 status（记录保留）；force_delete 物理删（卡死清理）
+- **批250 批量删除不变量**：① 空范围/时间倒置/超 `MAX_BATCH_DELETE=500`（按 `deletable` 计）fail-closed（`BATCH_DELETE_INVALID`）；② 含 `_ACTIVE_STATUSES`（`running`/`stuck`）拒绝（`BATCH_DELETE_RUNNING_TASKS`），须先走 `terminate_task_api`（`trade` 权限）收口，无 `include_running` 放行开关；③ 时间 `YYYY-MM-DD[ HH:MM:SS]` 显式附 `+08:00`（仅日期的 `created_to` 自动补 `23:59:59`），闭区间比对 `created_at`（恒非空）；④ 谓词由 `build_batch_delete_filter` 单源生成，preview 与执行共用，`_active_predicate()` 派生活跃态谓词，同事务 `FOR UPDATE` 锁行 + `deleted == deletable` 断言防竞态；⑤ 类别选项=`DISTINCT type` 现存投影，无第二静态枚举
 - **detect_stuck 只标记不清理**：进程 kill 由调用方（有 pid 时）；本函数只 UPDATE status='stuck'
 - **notify_on_failure 容错**：通道失败只 warning，不抛（不阻塞任务流程）
 - **连接池**：每个函数独立 `with get_conn()` + `commit()`（无跨函数事务）

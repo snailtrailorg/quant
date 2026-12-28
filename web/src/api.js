@@ -151,6 +151,7 @@ export const getBacktestStream = (runId, symbol) => api.get(`/backtest/${runId}/
 export const getTaskDetail = (id) => api.get(`/tasks/${id}`)
 export const terminateTask = (id) => api.post(`/tasks/${id}/terminate`)
 export const forceDeleteTask = (id) => api.post(`/tasks/${id}/force-delete`)
+export const batchDeleteTasks = (data) => api.post('/tasks/batch-delete', data)
 export const detectStuck = () => api.post('/tasks/detect-stuck')
 
 export const getRiskRules = () => api.get('/risk-rules')
