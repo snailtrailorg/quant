@@ -40,6 +40,7 @@ class ExecutionAdapter(ABC):
     query_account() -> list               # XTPAdapter 实现
     query_orders() -> list                # 事件缓存读
     query_trades() -> list                # 事件缓存读
+    supports_account_snapshot -> bool      # 批248：property = not paper_mode（快照写入口据能力早退）
 
 class XTPAdapter(ExecutionAdapter):
     def __init__(self, gateway=None, event_engine=None)

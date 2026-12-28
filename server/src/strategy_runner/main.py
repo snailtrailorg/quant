@@ -436,7 +436,7 @@ def _run_hub_mode(sid, tid, name, s_type, symbol, factors, aggregator, params, i
         paper_adapter.paper_task_id = tid        # paper_trade_log 外键
         rt = {"gw": None, "td_api": None, "adapter": paper_adapter, "setting": None,
               "td_open": True, "lead": None, "lag": None, "cfg_adapter": provider}
-        logger.info("实盘任务 %s 以【纸上交易】模式启动：实时行情 + 完整风控链，订单不进入市场", tid)
+        logger.info("实盘任务 %s 以【纸上交易】模式启动：实时行情 + 完整风控链，订单不进入市场，无券商账户快照", tid)
     else:
         # 批 65a：单入口分发（EX_CONFIG 异常处理留此调用点——78=RestartPrevent 豁免防重启风暴）
         try:

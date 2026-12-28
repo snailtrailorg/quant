@@ -106,25 +106,45 @@ def _prune_metrics() -> None:
         logger.debug("system_metric 清理失败（表未建/PG 抖动，忽略）: %s", e)
 
 
+def _md_provider_whitelist() -> list[str]:
+    """R4/R6 共用：market_interface 的有载体行情 provider 白名单（同 SA4/deploy）。"""
+    from src.strategy_framework.md_gateway import list_md_gateway_providers
+    from src.registry import DOMAIN_MARKET, registered
+    return sorted(set(list_md_gateway_providers()) | {
+        prov for (dom, prov) in registered() if dom == DOMAIN_MARKET})
+
+
 def _hub_expected_ids() -> list[str]:
     """批 66b：R4 期望集（DB 行=缺席发现唯一正确来源——SCAN 在场测不到缺席；低频 30s 轻查询，
     不入 collect〔/metrics 高频〕）。provider 白名单过滤同 SA4/deploy（防未实现行误报缺失）；
     查询失败返回 []（evaluate 降级空集地板判定）。"""
     try:
         from src.data_platform.db import get_conn
-        from src.strategy_framework.md_gateway import list_md_gateway_providers
-        from src.registry import DOMAIN_MARKET, registered
-        providers = set(list_md_gateway_providers()) | {
-            prov for (dom, prov) in registered() if dom == DOMAIN_MARKET}
         with get_conn() as conn:
             # I4：期望=有载体的行情行（不看 enabled）
             cur = conn.execute(
                 "SELECT code FROM market_interface WHERE provider = ANY(%s)",
-                (sorted(providers),))
+                (_md_provider_whitelist(),))
             return [str(x[0]) for x in cur.fetchall()]
     except Exception as e:
         logger.warning("R4 期望集查询失败（降级空集地板判定）: %s", e)
         return []
+
+
+def _hub_enabled_ids() -> tuple[set[str], bool]:
+    """批 248：R6 启用集（market_interface.enabled 唯一真源；与 R4 共用 provider 白名单，
+    低频 30s 查询不入 collect）。返回 (codes, evidence_ok)；DB 异常返回 (set(), False)
+    供 evaluate 与恢复沿同门 fail-closed，不判 R6、不判恢复并留 warning。"""
+    try:
+        from src.data_platform.db import get_conn
+        with get_conn() as conn:
+            cur = conn.execute(
+                "SELECT code FROM market_interface WHERE enabled = true AND provider = ANY(%s)",
+                (_md_provider_whitelist(),))
+            return {str(x[0]) for x in cur.fetchall()}, True
+    except Exception as e:
+        logger.warning("R6 启用集查询失败（不判 R6、不判恢复）: %s", e)
+        return set(), False
 
 
 def _r13_evidence_ok(snap: dict) -> bool:
@@ -244,12 +264,21 @@ def evaluate(snap: dict, state: dict | None = None) -> tuple[list[dict], dict]:
                                   f"查网关日志与标的/授权；runbook：journalctl -u quant-md-hub@{_acct}"})
         _sf_prev[_acct] = {"gen": _gen, "n": _cur}
 
-    # R6 交易时段 tick 停滞（批 66b per-account；盲审 C-S1：删自杀后"半开连接/线程挂死但
-    # 主循环活着"只剩告警抓手）
-    if _in_session():
+    # R6 交易时段 tick 停滞（批 66b per-account；盲审 C-S1；批 248 按 market_interface.enabled 过滤）
+    # 声明证据缺失（hub_enabled_evidence 非 True）时 fail-closed 不判 R6（同恢复沿门）。
+    if _in_session() and snap.get("hub_enabled_evidence") is True:
+        enabled = set(snap.get("hub_enabled") or ())
         prevs = state["prev_sess_ticks"]
         stalls = state["sess_stall"]
+        # 停用接口空转（sess_ticks=0）属预期；按全量历史键清零（含心跳暂时缺席的停用 hub），
+        # 防重新启用瞬间沿用旧 streak 误报
+        for acct in list(stalls):
+            if acct not in enabled:
+                stalls[acct] = 0
+                prevs[acct] = None
         for acct, hub in hubs.items():
+            if acct not in enabled:
+                continue
             # E-3：哨兵用 None 判缺失——`or -1` 会把合法值 0 钳成 -1（hub 时段中重启 sess_ticks=0
             # 恰是 R6 目标场景，曾永远累加不起来）
             _prev = prevs.get(acct)
@@ -260,7 +289,7 @@ def evaluate(snap: dict, state: dict | None = None) -> tuple[list[dict], dict]:
                 out.append({"rule_id": "hub_tick_stalled", "component": f"md-hub:{acct}", "severity": "critical",
                             "detail": f"交易时段 account {acct} sess_ticks 零增长持续 {stalls[acct]} 轮"
                                       f"（prev={prev} cur={hub['sess_ticks']}）——疑似半开连接/线程挂死，"
-                                      f"runbook：journalctl 查 tick；确认后手动 restart（worker 自动暖机）"})
+                                      f"runbook：先查 market_interface.enabled，在用再 journalctl 查 tick 并确认后 restart"})
             prevs[acct] = hub["sess_ticks"]
 
     # R5 任务盲视观测（frozen=1：worker 已自告警，此处聚合视角降为 warning）
@@ -377,6 +406,7 @@ def run_check() -> dict:
     from .collector import _valkey, collect
     snap = collect()
     snap["hub_expected"] = _hub_expected_ids()
+    snap["hub_enabled"], snap["hub_enabled_evidence"] = _hub_enabled_ids()
     snap["task_expected"], snap["task_expected_evidence"] = _task_expected_ids()
     state = {"hub_lost_streak": {}, "sess_stall": {}, "prev_sess_ticks": {},
              "task_hb_lost_streak": {}}   # 批 66b dict 形态（标量残留=装载失败崩 evaluate）
@@ -447,6 +477,8 @@ def run_check() -> dict:
                 if rule_id == "mapping_missing" and not snap.get("mapping_evidence", True):
                     continue
                 if rule_id == "task_hb_lost" and not _r13_evidence_ok(snap):
+                    continue
+                if rule_id == "hub_tick_stalled" and snap.get("hub_enabled_evidence") is not True:
                     continue
                 if (rule_id, component) not in current:
                     r.delete(state_key)

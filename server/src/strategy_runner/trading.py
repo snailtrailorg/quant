@@ -443,7 +443,12 @@ def snapshot_cycle(adapter, account_id, tid, baseline_cache: dict) -> None:
       近似，PERCENT/ALL_IN sizing 真口径）；P3-10 daily_pnl=今日首次快照基准的偏差。
     - ST2 同拍写持仓批：_flush_positions 自持连接（N-v2：取返回值单事务覆盖，非
       EVENT_POSITION handler）。
+    - 批 248：无券商账户快照能力（paper_mode ⇒ supports_account_snapshot=False）按声明早退，
+      不以「TD 断线？」刷警；真实适配器空返回仍走下方 SB1 守卫。
     """
+    if not adapter.supports_account_snapshot:
+        logger.debug("适配器 %s 无券商账户快照能力，跳过本轮快照", type(adapter).__name__)
+        return
     try:
         from src.data_platform.db import get_conn
         accounts = adapter.query_account() or []

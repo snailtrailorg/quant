@@ -107,6 +107,13 @@ class ExecutionAdapter(ABC):
         """查持仓。"""
         ...
 
+    @property
+    def supports_account_snapshot(self) -> bool:
+        """账户快照能力（批 248）：由唯一模式声明 paper_mode 派生，非第二真源。
+        paper 任务不建券商网关、持仓/资金真源=paper_trade_log（见 PaperAdapter），
+        故不写 account_snapshot/position_snapshot；真实适配器即使断线返回空仍须按 SB1 告警。"""
+        return not self.paper_mode
+
     def query_account(self) -> list:
         """查资金（默认空，XTPAdapter 实现）。"""
         return []

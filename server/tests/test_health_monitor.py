@@ -15,6 +15,7 @@ def _snap(**over):
             "hubs": {"1": {"gen": 10, "subs": 1, "ticks": 100, "sess_ticks": 100, "bars": 9,
                          "dropped_pg": 0, "tick_age": 3.0}},
             "hub_expected": ["1"],
+            "hub_enabled": {"1"}, "hub_enabled_evidence": True,
             "tasks": {}}
     snap.update(over)
     return snap
@@ -188,6 +189,7 @@ class TestRunCheckChain:
         monkeypatch.setattr(collector, "collect", lambda: snap)
         monkeypatch.setattr(collector, "_valkey", lambda: r)
         monkeypatch.setattr(monitor, "_hub_expected_ids", lambda: ["md-xtp"])
+        monkeypatch.setattr(monitor, "_hub_enabled_ids", lambda: ({"md-xtp"}, True))
         got = []
         monkeypatch.setattr(monitor, "_notify", lambda sev, title, body, code=None: got.append(title))
         monkeypatch.setattr(monitor, "_write_event", lambda *a, **k: None)
