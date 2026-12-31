@@ -29,7 +29,9 @@ def _conn(scripted=None):
     return conn
 
 
-ADMIN = {"sub": "1", "username": "admin", "role": "admin", "db_role": "admin"}
+from tests.conftest import auth_payload
+
+ADMIN = auth_payload("admin", user_id="1", username="admin")
 
 
 def _client():
@@ -194,7 +196,7 @@ class TestRequireAuthenticated:
 
     def test_custom_group_me_ok(self):
         import contextlib
-        CUSTOM = {"sub": "9", "username": "u9", "role": "quant_ops", "db_role": "quant_ops"}
+        CUSTOM = auth_payload("quant_ops", user_id="9", username="u9", perms=set())
         conn = _conn(scripted=[(("nick", "/a.png", "quant_ops"), [], 0)])   # me 的 users 查询
         with contextlib.ExitStack() as s:
             s.enter_context(patch("src.web_api.auth.verify_jwt", return_value=CUSTOM))
@@ -208,7 +210,7 @@ class TestRequireAuthenticated:
     def test_custom_group_logout_and_change_password_ok(self):
         """代码盲审补（A-P2-6/B-P2-3）：方案 §5 明列 logout+change-password——身份端点面钉住防漏换。"""
         import contextlib
-        CUSTOM = {"sub": "9", "username": "u9", "role": "quant_ops", "db_role": "quant_ops"}
+        CUSTOM = auth_payload("quant_ops", user_id="9", username="u9", perms=set())
         with contextlib.ExitStack() as s:
             s.enter_context(patch("src.web_api.auth.verify_jwt", return_value=CUSTOM))
             s.enter_context(patch("src.web_api.auth.revoke_jwt", return_value=True))
@@ -276,10 +278,18 @@ class TestUserRoleDynamic:
 
 
 class TestGetPermissionsFallback:
-    def test_empty_group_table_falls_back_to_builtin(self):
-        """user_group 空表 → 角色清单回退四内置（盲审 B P2-3，防未迁移环境静默半瘫）。"""
+    """D35 P0-0 / 批252：全站严格模式——组清单无静态回退，读失败 503 FAIL_CLOSED。"""
+
+    def test_empty_group_table_returns_empty(self):
         from src.web_api.routes.auth_routes import _all_group_names
         conn = _conn(scripted=[(None, [], 0)])   # SELECT name 空
         with patch("src.data_platform.db.get_conn", return_value=conn):
             names = _all_group_names()
-        assert names == ["admin", "trader", "analyst", "viewer"]
+        assert names == []
+
+    def test_group_table_read_fail_is_fail_closed(self):
+        from src.web_api.routes.auth_routes import _all_group_names
+        with patch("src.data_platform.db.get_conn", side_effect=RuntimeError("db down")):
+            with pytest.raises(Exception) as e:
+                _all_group_names()
+        assert e.value.status_code == 503 and e.value.code == "FAIL_CLOSED"

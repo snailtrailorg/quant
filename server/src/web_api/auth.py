@@ -54,20 +54,24 @@ JWT_TTL_HOURS = 24
 
 # ——— 权限矩阵（4 级：Admin/Trader/Analyst/Viewer）——
 
-# P3-7（web-design 10 §6 阶段 A）：字典保留为 fallback（表空/DB 故障时行为兜底，改权限不发版）；
-# 运行时真源=permission 表（60s 缓存热加载），_load_permissions() 合并 deny>allow>默认拒绝。
+# D35 P0-0：严格模式——权限真源=permission 表（60s 缓存热加载），读失败 fail-closed 503；
+# 身份/角色/权限唯一解析入口 = permissions_for_user_id(sub)。
 # 批11C：权限解析下沉 data_platform/perms.py（IM 身份链同源）；此处 re-export 兼容全部既有引用
+from src.quant_common.errors import ApiErrorBase
 from src.data_platform.perms import (  # noqa: F401
     _MARKET_OP_KEYS,
     ADMIN_ROLE_FLOOR,
     LOCKED_PERM_KEYS,
     PERMISSIONS,
+    UserAuthContext,
     invalidate_perm_cache,
     load_effective_permissions,
     load_nav_map,
     load_role_permissions,
     market_op_allowed,
+    permissions_for_user_id,
 )
+from .errors import ApiError
 
 
 def require_role(*allowed: Role):
@@ -103,15 +107,9 @@ def require_perm(perm: str):
     def checker(authorization: str = Header(...)):
         token = re.sub(r'^Bearer\s+', '', authorization, flags=re.IGNORECASE)
         payload = verify_jwt(token)
-        # W4：DB role 优先（verify_jwt 已查 users 行,零成本——JWT role 仅旧 token 兜底）+
-        # effective 解析（批33a：角色单源——user override 维已退役）
-        role = payload.get("db_role") or payload.get("role", "viewer")
-        perms, _ = load_effective_permissions(payload.get("username", ""), role)
-        if perm not in perms:
-            # 批32：错误码化（原裸 HTTPException 无 code——前端 axios 拦截器剥 response 后
-            # 403 不可辨，批25"noPerm 显式横条"检测路径自始是死的）
-            from .errors import ApiError
-            raise ApiError(403, "PERM_DENIED", f"角色 {role} 无 {perm} 权限")
+        ctx = payload.get("_auth_ctx") or permissions_for_user_id(payload.get("sub", ""))
+        if perm not in ctx.perms:
+            raise ApiError(403, "PERM_DENIED", f"角色 {ctx.role} 无 {perm} 权限")
         return payload
     checker._perm_key = perm   # 批33b：绑定扫描提取点
     return checker
@@ -134,12 +132,10 @@ def require_perm_any(*perms: str, bind_key: str | list[str] | None = None):
     def checker(authorization: str = Header(...)):
         token = re.sub(r'^Bearer\s+', '', authorization, flags=re.IGNORECASE)
         payload = verify_jwt(token)
-        role = payload.get("db_role") or payload.get("role", "viewer")
-        perms_have, _ = load_effective_permissions(payload.get("username", ""), role)
-        if not any(p in perms_have for p in perms):
-            from .errors import ApiError
+        ctx = payload.get("_auth_ctx") or permissions_for_user_id(payload.get("sub", ""))
+        if not any(p in ctx.perms for p in perms):
             raise ApiError(403, "PERM_DENIED",
-                           f"角色 {role} 无 {'/'.join(perms)} 任一权限")
+                           f"角色 {ctx.role} 无 {'/'.join(perms)} 任一权限")
         return payload
     # 批33b：绑定扫描提取点。
     # 批 86-B：**可为 list**——本依赖语义上同时牵涉多个键（如「够资格操作任务」=
@@ -170,10 +166,13 @@ def assert_task_perm(payload: dict, tid: int, *, action: str = "操作") -> str:
 
     返回该任务所需的键名（调用方可复用，避免二次查库）。
     """
-    from .errors import ApiError
     from src.data_platform.db import get_conn
-    with get_conn() as conn:
-        row = conn.execute("SELECT mode FROM live_task WHERE id=%s", (tid,)).fetchone()
+    try:
+        with get_conn() as conn:
+            row = conn.execute("SELECT mode FROM live_task WHERE id=%s", (tid,)).fetchone()
+    except Exception as e:
+        _logger.error("live_task 读取失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiError(503, "FAIL_CLOSED", f"任务状态读取失败：{e}") from e
     if row is None:
         raise ApiError(404, "TASK_NOT_FOUND", f"任务 {tid} 不存在")
     mode = (row[0] or "live")
@@ -181,11 +180,10 @@ def assert_task_perm(payload: dict, tid: int, *, action: str = "操作") -> str:
     if need is None:
         # unknown mode：fail-closed 按最严（live_control）处理，宁拒勿放。
         need = "live_control"
-    role = payload.get("db_role") or payload.get("role", "viewer")
-    have, _ = load_effective_permissions(payload.get("username", ""), role)
-    if need not in have:
+    ctx = payload.get("_auth_ctx") or permissions_for_user_id(payload.get("sub", ""))
+    if need not in ctx.perms:
         raise ApiError(403, "PERM_DENIED",
-                       f"{action}该任务（mode={mode}）需要 {need} 权限，角色 {role} 无")
+                       f"{action}该任务（mode={mode}）需要 {need} 权限，角色 {ctx.role} 无")
     return need
 
 
@@ -204,44 +202,36 @@ def create_jwt(user_id: str, username: str, role: Role) -> str:
 
 
 def verify_jwt(token: str) -> dict:
+    """验签后统一经 permissions_for_user_id 解析身份/角色/权限，覆盖 JWT 声明。"""
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
     except jwt.ExpiredSignatureError:
-        raise HTTPException(401, "token 过期")
+        raise ApiError(401, "ACCOUNT_UNAVAILABLE", "token 过期")
     except jwt.InvalidTokenError:
-        raise HTTPException(401, "token 无效")
-    # 登出黑名单（A4）：旧 token 无 jti 跳过（24h 过渡期后全部带 jti）
+        raise ApiError(401, "ACCOUNT_UNAVAILABLE", "token 无效")
+    # 登出黑名单（A4）：旧 token 无 jti 跳过；Valkey 不可达 fail-closed 401 AUTH_UNAVAILABLE
     jti = payload.get("jti")
     if jti:
-        # F-59（2026-09-03）：复用共享连接池 + Valkey 挂 fail-closed（401 非 500）——原每请求
-        # from_url 建连且 r.exists 无保护，Valkey 抖动即 500 认证全瘫。fail-closed：登出黑名单
-        # 安全敏感，Valkey 不可达时无法确认 token 未登出，应拒绝而非放行（放行会让已登出
-        # token 复活——logout 无 PG 兜底，PG 只兜底 deactivate）。
         try:
             from src.web_api.redis_pool import redis_client
             if redis_client().exists(f"jwt:bl:{jti}"):
-                raise HTTPException(401, "token 已登出")
-        except HTTPException:
+                raise ApiError(401, "ACCOUNT_UNAVAILABLE", "token 已登出")
+        except ApiError:
             raise
         except Exception as e:
             _logger.warning("登出黑名单检查失败（Valkey 不可达，fail-closed 拒绝）: %s", e)
-            raise HTTPException(401, "认证服务暂不可用，请稍后重试")
-    # SD1（F-45）：账号状态即时校验——禁用/注销后存量 token 立即失效（原来最长 24h 仍有效）
-    username = payload.get("username")
-    if username:
-        try:
-            with get_conn() as conn:
-                cur = conn.execute("SELECT enabled, deleted_at, role FROM users WHERE username=%s", (username,))
-                row = cur.fetchone()
-            if not row or not row[0] or row[1]:
-                raise HTTPException(401, "账号已禁用或注销")
-            if row[2]:
-                payload["db_role"] = row[2]   # W4：require_perm 改用 DB role——降级后存量 token 不再 24h 越权
-        except HTTPException:
-            raise
-        except Exception as e:
-            # users 表不可读：认证不可用即拒绝（fail-closed，SD1）
-            raise HTTPException(401, f"账号状态校验失败: {e}")
+            raise ApiError(401, "AUTH_UNAVAILABLE", "认证服务暂不可用，请稍后重试")
+    # SD1 + D35 P0-0：唯一身份/角色/权限解析器；users 读失败 401 AUTH_UNAVAILABLE，
+    # permission 表读失败 503 FAIL_CLOSED（权限判定不可用）。
+    try:
+        ctx = permissions_for_user_id(payload.get("sub", ""))
+    except ApiErrorBase as e:
+        if e.status_code == 401:
+            raise ApiError(401, e.code, e.detail) from e
+        raise
+    payload["username"] = ctx.username   # 覆盖 JWT 声明，杜绝双真源
+    payload["db_role"] = ctx.role
+    payload["_auth_ctx"] = ctx
     return payload
 
 

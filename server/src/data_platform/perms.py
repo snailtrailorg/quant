@@ -1,48 +1,71 @@
 """权限解析（批11C 下沉自 web_api/auth.py——服务层合法消费,IM 身份链同源）。
 
 批33a（2026-09-17）：权限单源化——user 维退役（用户裁定：权限完全追随组；生产
-permission 表 user 行复核=0；迁移 0082 CHECK 锁值域仅 role）。语义与锁键防线原样：
-PERMISSIONS 字典=DB 故障回退底座；表有行全量以表为准；锁键/地板见各常量。
+permission 表 user 行复核=0；迁移 0082 CHECK 锁值域仅 role）。
+D35 P0-0：字面量唯一真源 = role_permission_seed.json；全站严格模式，权限表/账号读失败
+一律 fail-closed 503 FAIL_CLOSED，移除静态字典回退；身份解析链由 permissions_for_user_id 收口。
 web_api/auth.py re-export 保持全部既有引用路径不变（函数内 import 每次解析,patch 兼容）。
 """
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
+
+from src.quant_common.errors import ApiErrorBase
 
 _logger = logging.getLogger("data_platform.perms")
 
 
-# 批33b（A-P1-4）：唯一字面量层=perm_registry（api 键 14/nav/market 全在那）；本模块
-# 单向 import——admin 集=注册表 api 全键派生（三集实测相等），其余角色子集保留字面量（角色语义独立）。
-from src.data_platform.perm_registry import API_PERM_KEYS as _API_KEYS  # noqa: E402  # 延迟/位置语义 import（load_dotenv 后等）
-from src.data_platform.perm_registry import MARKET_OP_KEYS as _MKT_KEYS
+# 批33b + D35 P0-0：唯一字面量真源 = role_permission_seed.json（经 perm_registry 单向加载）
+from src.data_platform.perm_registry import API_PERM_KEYS as _API_KEYS  # noqa: E402
+from src.data_platform.perm_registry import MARKET_OP_KEYS as _MKT_KEYS  # noqa: E402
+from src.data_platform.perm_registry import _SEED_ADMIN_FLOOR, _SEED_LOCKED_KEYS, _SEED_ROLES  # noqa: E402
 
-PERMISSIONS = {
-    "viewer":  {"read"},
-    # 批 86-B：analyst 增 `paper_trade`——批 77 那句「analyst 只能回测与实盘测试，
-    # 不执行实盘交易」终于有了落地键（此前「实盘测试」无载体、无键）。仍**无 live_control**。
-    # W5 修 P0（盲审 B）：system_config 原为死键（迁移前 0 端点消费）——W5 迁移把 16 个
-    # admin-only 门（数据源/通道/券商凭证 CRUD/system-config 写/health）挂上后 analyst
-    # 经回退字典全部可达=扩权回归。删键归位 admin-only（wd-10"收紧 analyst"方向）。
-    "analyst": {"read", "strategy_control", "data_sync", "paper_trade"},
-    # 批 86-B：trader 增 `paper_trade`——实盘交易者必有下位的纸上交易能力。
-    "trader":  {"read", "strategy_control", "live_control", "trade", "paper_trade"},  # 交易：策略启停/实盘任务启停与解冻/下单
-    # 批 77 续：`halt`（全站熔断）与 `live_trading_control`（市场级分项开关）**收回 admin 独占**。
-    # 判据（用户 2026-10-01）：两者的影响半径都是**全站/全市场**，且「开」比「停」危险——
-    # 与既有的 `resume` 仅 admin 同一逻辑（trader 本就从无 resume）。改动仅**缺省种子**：
-    # 线上真相在 permission 表（用户已在界面删 trader 的 halt/live_trading_control 行）；
-    # 此处同步是防**新环境**（表空回落字典）复活该权。要恢复 trader 的急停权＝建显式角色赋键。
-    "admin":   set(_API_KEYS),   # 批33b：注册表派生（admin 专属全集；analyst 无）
-}
+PERMISSIONS = {role: set(keys) for role, keys in _SEED_ROLES.items()}
+PERMISSIONS["admin"] = set(_API_KEYS)   # admin=全键派生，不在 seed 重列
 
 _PERM_CACHE: dict = {"at": 0.0, "roles": None}
 _PERM_TTL = 60.0
 
-# W4（盲审 B-P0 新建——原"系统策略键已锁定"是幻觉：require_perm 全表驱动,任何键今天都可被
-# 角色重写关掉）：锁键=提权链/自损链高危键。批33a：user override 双路径已随 user 维退役
-# （组层单锁）；admin 角色重写地板键（self-lockout 防线）保留组层。
-LOCKED_PERM_KEYS = {"user_mgmt", "resume"}   # 批55b:account_keys 退役(收编外部接口管理)
-ADMIN_ROLE_FLOOR = LOCKED_PERM_KEYS | {"system_config", "alerts_config"}   # 批7:告警路由/计费短信面同列自锁防线
+LOCKED_PERM_KEYS = set(_SEED_LOCKED_KEYS)
+ADMIN_ROLE_FLOOR = set(_SEED_ADMIN_FLOOR)
+
+
+@dataclass(frozen=True)
+class UserAuthContext:
+    """验签后的唯一身份/角色/权限上下文（D35 L0 §2）。"""
+    user_id: str
+    username: str
+    role: str
+    enabled: bool
+    deleted_at: object
+    perms: set
+    sources: dict
+
+
+def permissions_for_user_id(user_id: str) -> UserAuthContext:
+    """身份/角色解析链中 int(users.id) ↔ str(user_id) 的唯一转换处；读失败 fail-closed。
+
+    层1 抛层0 ApiErrorBase，由层4 @app.exception_handler(ApiErrorBase) 统一转 HTTP 响应。
+    """
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError) as e:
+        raise ApiErrorBase(401, "ACCOUNT_UNAVAILABLE", "账号身份无效") from e
+    try:
+        from src.data_platform.db import get_conn as _gc
+        with _gc() as conn:
+            row = conn.execute(
+                "SELECT username, role, enabled, deleted_at FROM users WHERE id=%s", (uid,)
+            ).fetchone()
+    except Exception as e:
+        _logger.error("users 表读取失败（认证依赖不可用，401 AUTH_UNAVAILABLE）: %s", e)
+        raise ApiErrorBase(401, "AUTH_UNAVAILABLE", f"账号状态校验失败：{e}") from e
+    if not row or not row[2] or row[3]:
+        raise ApiErrorBase(401, "ACCOUNT_UNAVAILABLE", "账号已禁用或注销")
+    username, role, enabled, deleted_at = row[0], row[1], row[2], row[3]
+    perms, sources = load_effective_permissions(username, role)
+    return UserAuthContext(user_id, username, role, enabled, deleted_at, perms, sources)
 
 # 批15：市场操作权限（market_op 维）——市场键与实盘分项开关同键（risk._market_of 返回集）。
 # 批33b：字面量层迁 perm_registry（本常量改派生 re-export——全部既有引用零改动，盲审 P1-5/P2-7 单源延续）。
@@ -173,7 +196,7 @@ def account_allows(account_id: int, symbol: str) -> bool:
 
 
 def load_role_permissions() -> dict:
-    """角色→权限集（api 维）。表读失败/空 → fallback 字典（行为零变化）。"""
+    """角色→权限集（api 维）。读失败 fail-closed 503；表空=seed 基线、表有行以表为准。"""
     import time as _t
     now = _t.time()
     if _PERM_CACHE["roles"] is not None and now - _PERM_CACHE["at"] < _PERM_TTL:
@@ -206,8 +229,8 @@ def load_role_permissions() -> dict:
         _PERM_CACHE.update(at=now, roles=merged)
         return merged
     except Exception as e:
-        _logger.warning("permission 表读取失败（回退字典）: %s", e)
-        return PERMISSIONS
+        _logger.error("permission 表读取失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiErrorBase(503, "FAIL_CLOSED", f"权限表读取失败：{e}") from e
 
 
 def invalidate_perm_cache() -> None:
@@ -239,8 +262,9 @@ def load_nav_map(username: str, role: str) -> dict:
                 continue
             out[res] = eff
         return out
-    except Exception:
-        return {}
+    except Exception as e:
+        _logger.error("permission nav 维读取失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiErrorBase(503, "FAIL_CLOSED", f"权限 nav 维读取失败：{e}") from e
 
 
 def load_effective_permissions(username: str, role: str) -> tuple[set, dict]:

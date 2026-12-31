@@ -208,9 +208,10 @@ class TestTaskModePermGate:
         conn = MagicMock()
         conn.__enter__.return_value = conn
         conn.execute.return_value.fetchone.return_value = (mode,)
-        payload = {"username": "u", "db_role": "trader"}
-        with patch("src.data_platform.db.get_conn", return_value=conn), \
-             patch("src.web_api.auth.load_effective_permissions", return_value=(have, None)):
+        from src.data_platform.perms import UserAuthContext
+        ctx = UserAuthContext("1", "u", "trader", True, None, set(have), {})
+        payload = {"username": "u", "db_role": "trader", "_auth_ctx": ctx}
+        with patch("src.data_platform.db.get_conn", return_value=conn):
             return assert_task_perm(payload, 5, action="测试")
 
     def test_paper_task_needs_paper_trade(self):

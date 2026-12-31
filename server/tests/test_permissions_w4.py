@@ -24,10 +24,13 @@ class TestBaseline:
     """先锁现行为（重构防线）。"""
 
     def test_role_fallback_dict_on_db_fail(self):
+        """D35 P0-0 / 批252：全站严格模式——权限表读失败 503 FAIL_CLOSED，禁字典回退。"""
+        import pytest
         with patch("src.data_platform.db.get_conn", side_effect=RuntimeError("db")):
-            perms_mod._PERM_CACHE.update(at=0.0, roles=None)   # 批33a：users 槽随 user 维退役删
-            roles = auth_mod.load_role_permissions()
-        assert roles == auth_mod.PERMISSIONS          # fail→字典
+            perms_mod._PERM_CACHE.update(at=0.0, roles=None)
+            with pytest.raises(Exception) as ei:
+                auth_mod.load_role_permissions()
+        assert ei.value.status_code == 503 and ei.value.code == "FAIL_CLOSED"
 
     def test_role_table_overrides_dict(self):
         # 表有 role 行 → 全量以表为准（现 P1-4 语义）
@@ -99,7 +102,7 @@ class TestOverrideEndpointRetired:
 
 class TestAuthMatrixW5:
     """W5 迁移矩阵测（盲审 B-P2）：全 GET 端点 × 三角色 403/200 断言——
-    verify_jwt 打桩（身份层），permission 表空回退字典=角色门等价（迁移零漂移验证）。"""
+    verify_jwt 打桩（身份层，含 UserAuthContext），按角色门验全 GET 端点矩阵。"""
 
     def _matrix_get(self, role):
         """OpenAPI 规范枚举全部 GET 端点（app.routes 惰性壳不含 include 路由）。"""
@@ -114,8 +117,9 @@ class TestAuthMatrixW5:
         _os.environ["SHOW_DOCS"] = "1"   # 权限矩阵从 openapi.json 枚举端点——安全评估#1 关闭后须显式开（仅测试进程内）
         import src.web_api.main as _m
         importlib.reload(_m)
+        from tests.conftest import auth_payload
         with patch("src.web_api.auth.verify_jwt",
-                   return_value={"sub": "1", "username": "bob", "role": role, "db_role": role}), \
+                   return_value=auth_payload(role, user_id="1", username="bob")), \
              patch("src.data_platform.db.get_conn", return_value=conn):
             c = TestClient(_m.app)
             spec = c.get("/openapi.json").json()

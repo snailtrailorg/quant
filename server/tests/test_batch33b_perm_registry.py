@@ -20,8 +20,9 @@ def client():
 @pytest.fixture
 def authed_client(client):
     from src.web_api import auth as _auth
+    from tests.conftest import auth_payload
     with patch.object(_auth, "verify_jwt",
-                      return_value={"sub": 1, "username": "u1", "role": "admin", "db_role": "admin"}):
+                      return_value=auth_payload("admin", user_id="1", username="u1")):
         client.headers.update({"Authorization": "Bearer test-token"})
         yield client
         client.headers.pop("Authorization", None)
@@ -37,12 +38,14 @@ def test_registry_base_three_lists():
 
 
 def test_load_registry_fallback_on_db_fail():
-    """载入容错（B-P1-3）：DB 读失败回退底座+不缓存（at 不推进）。"""
+    """D35 P0-0 / 批252：严格模式——perm_resource 读失败 503 FAIL_CLOSED + 不缓存。"""
     from src.data_platform import perm_registry as PR
+    from src.quant_common.errors import ApiErrorBase
     PR._REGISTRY_CACHE.update(at=0.0, data=None)
     with patch("src.data_platform.db.get_conn", side_effect=RuntimeError("db down")):
-        reg1 = PR.load_registry()
-        assert len(reg1["nav"]) == 20   # 批 171o：+emergency（前史：批70 退役 trade-switch；批88 routing 退册）
+        with pytest.raises(ApiErrorBase) as ei:
+            PR.load_registry()
+        assert ei.value.status_code == 503 and ei.value.code == "FAIL_CLOSED"
         assert PR._REGISTRY_CACHE["data"] is None   # 失败不缓存
 
 
@@ -65,8 +68,9 @@ def test_scan_bindings_full_and_drift():
 
 def test_get_permissions_shape_compat(authed_client):
     """供形等价（A-P1-3）：keys=注册表序 14；nav.items id/group 原名保留+aliases/enabled 增量。"""
+    from tests.conftest import auth_payload
     with patch("src.web_api.routes.auth_routes.require_perm",
-               return_value={"sub": 1, "username": "admin", "db_role": "admin"}), \
+               return_value=auth_payload("admin", user_id="1", username="admin")), \
          patch("src.web_api.auth.load_role_permissions", return_value={}), \
          patch("src.web_api.routes.auth_routes._load_dim", return_value={}), \
          patch("src.web_api.routes.auth_routes._all_group_names", return_value=["admin"]):
@@ -85,8 +89,11 @@ def test_get_permissions_shape_compat(authed_client):
 
 def test_me_carries_nav_aliases(authed_client):
     """P0-2：别名真源=me 面（守卫服务全员——/permissions 面 admin-only 拿不到）。"""
+    from tests.conftest import auth_payload
     with patch("src.web_api.routes.auth_routes.require_authenticated",
-               return_value={"sub": 1, "username": "u1", "db_role": "viewer"}):
+               return_value=auth_payload("viewer", user_id="1", username="u1")), \
+         patch("src.web_api.routes.auth_routes.get_conn") as _mc:
+        _mc.return_value.__enter__.return_value.execute.return_value.fetchone.return_value = None
         r = authed_client.get("/api/auth/me")
     assert r.status_code == 200
     assert r.json().get("nav_aliases", {}).get("stock") == "analysis"

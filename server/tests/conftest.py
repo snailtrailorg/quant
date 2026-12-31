@@ -16,6 +16,24 @@ TEST_MODELS = [{
 TEST_FAILOVER = {"retry_wait_s": 2, "circuit_breaker": {"fail_threshold": 5, "pause_s": 300}}
 
 
+def auth_payload(role: str, *, user_id: str = "1", username: str = "u1", perms=None) -> dict:
+    """D35 P0-0 / 批252：verify_jwt 打桩统一构造含 UserAuthContext 的 payload。
+
+    严格模式下 require_perm* 消费 payload["_auth_ctx"]，缺则回落 permissions_for_user_id(sub)
+    直读 users/permission；单测身份层打桩须以本函数产出与真 verify_jwt 同形的上下文。
+    """
+    from src.data_platform.perms import PERMISSIONS, UserAuthContext
+
+    p = set(PERMISSIONS.get(role, set())) if perms is None else set(perms)
+    sources = {k: "role-base" for k in p}
+    sources["__denied__"] = []
+    ctx = UserAuthContext(user_id, username, role, True, None, p, sources)
+    return {
+        "sub": user_id, "username": username, "role": role, "db_role": role,
+        "_auth_ctx": ctx,
+    }
+
+
 @pytest.fixture
 def gateway():
     """LLMGateway 实例，mock _load_models_from_db + _load_failover_config（不连 DB/文件）。"""

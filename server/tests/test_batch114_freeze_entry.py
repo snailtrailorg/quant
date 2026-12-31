@@ -116,10 +116,11 @@ class TestFreezeEventsGlobalEndpoint:
 class TestFreezeEventsAuthGate:
     """HTTP 层：`read` 四角色可见（区别于铃铛 admin-only / per-task 端点的 mode 分档）。"""
 
-    VIEWER = {"sub": "1", "username": "viewer", "role": "viewer", "db_role": "viewer"}
-    ANALYST = {"sub": "2", "username": "analyst", "role": "analyst", "db_role": "analyst"}
-    TRADER = {"sub": "3", "username": "trader", "role": "trader", "db_role": "trader"}
-    ADMIN = {"sub": "4", "username": "admin", "role": "admin", "db_role": "admin"}
+    from tests.conftest import auth_payload
+    VIEWER = auth_payload("viewer", user_id="1", username="viewer")
+    ANALYST = auth_payload("analyst", user_id="2", username="analyst")
+    TRADER = auth_payload("trader", user_id="3", username="trader")
+    ADMIN = auth_payload("admin", user_id="4", username="admin")
 
     def _get(self, who):
         from fastapi.testclient import TestClient

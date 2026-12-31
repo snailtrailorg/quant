@@ -1,5 +1,6 @@
 import axios from 'axios'
 import i18n from './i18n'
+import { isLoginExpired401 } from './auth401.js'
 
 const api = axios.create({ baseURL: '/api', timeout: 30000 })
 // 批32 A-P0-1：数组参数序列化为重复键（level=ERROR&level=WARN）——axios 缺省带方括号
@@ -17,7 +18,7 @@ api.interceptors.request.use(config => {
 api.interceptors.response.use(
   res => res.data,
   err => {
-    if (err.response?.status === 401) {
+    if (err.response?.status === 401 && isLoginExpired401(err.response?.data?.code)) {
       localStorage.removeItem('token')
       window.location.href = '/login'
     }
@@ -293,9 +294,12 @@ export const sse = (() => {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: ctrl.signal,
         })
-        if (resp.status === 401) {   // 停止重连——走既有登出路径（axios 拦截器同款）
-          localStorage.removeItem('token')
-          window.location.href = '/login'
+        if (resp.status === 401) {   // 与 axios 共消费唯一判定；AUTH_UNAVAILABLE 保留 token 但停止本次循环
+          const body = await resp.json().catch(() => ({}))
+          if (isLoginExpired401(body.code)) {
+            localStorage.removeItem('token')
+            window.location.href = '/login'
+          }
           return
         }
         if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)

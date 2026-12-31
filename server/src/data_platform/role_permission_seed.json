@@ -1,0 +1,27 @@
+{
+  "api_keys": [
+    "read",
+    "strategy_control",
+    "live_control",
+    "data_sync",
+    "halt",
+    "resume",
+    "trade",
+    "live_trading_control",
+    "risk_rules",
+    "user_mgmt",
+    "system_config",
+    "llm_config",
+    "im_bots_config",
+    "alerts_config",
+    "screen_preset",
+    "paper_trade"
+  ],
+  "roles": {
+    "viewer": ["read"],
+    "analyst": ["read", "strategy_control", "data_sync", "paper_trade"],
+    "trader": ["read", "strategy_control", "live_control", "trade", "paper_trade"]
+  },
+  "locked_keys": ["user_mgmt", "resume"],
+  "admin_floor": ["user_mgmt", "resume", "system_config", "alerts_config"]
+}

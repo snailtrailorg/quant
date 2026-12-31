@@ -14,8 +14,10 @@ def _client():
     return TestClient(app)
 
 
-ADMIN = {"sub": "1", "username": "admin", "role": "admin", "db_role": "admin"}
-VIEWER = {"sub": "9", "username": "v", "role": "viewer", "db_role": "viewer"}
+from tests.conftest import auth_payload
+
+ADMIN = auth_payload("admin", user_id="1", username="admin")
+VIEWER = auth_payload("viewer", user_id="9", username="v")
 
 
 def _conn(rows=None, rowcount=0):

@@ -256,8 +256,9 @@ class TestStockApiEndpoints:
         from fastapi.testclient import TestClient
         from src.web_api.main import app
         from src.web_api import auth as _auth
+        from tests.conftest import auth_payload
         with patch.object(_auth, "verify_jwt",
-                          return_value={"sub": "1", "username": "admin", "role": "admin"}):
+                          return_value=auth_payload("admin", user_id="1", username="admin")):
             client = TestClient(app)
             client.headers.update({"Authorization": "Bearer t"})
             yield client
@@ -306,8 +307,9 @@ class TestStockApiEndpoints:
         from fastapi.testclient import TestClient
         from src.web_api.main import app
         from src.web_api import auth as _auth
+        from tests.conftest import auth_payload
         with patch.object(_auth, "verify_jwt",
-                          return_value={"sub": "2", "username": "v", "role": "viewer"}):
+                          return_value=auth_payload("viewer", user_id="2", username="v")):
             client = TestClient(app)
             client.headers.update({"Authorization": "Bearer t"})
             assert client.post("/api/stock/600000.SH/analyze").status_code == 403

@@ -194,30 +194,30 @@ def login(req: LoginReq, request: Request):
 
 @router.get("/api/auth/me")
 def me(payload: dict = Depends(require_authenticated)):
-    nickname, avatar_url, db_role = payload["username"], None, None
+    ctx = payload.get("_auth_ctx")
+    if ctx is None:
+        from ..auth import permissions_for_user_id
+        ctx = permissions_for_user_id(payload["sub"])
+    nickname, avatar_url = ctx.username, None
     try:
         with get_conn() as conn:
-            cur = conn.execute("SELECT nickname, avatar_url, role FROM users WHERE id=%s", (payload["sub"],))
+            cur = conn.execute("SELECT nickname, avatar_url FROM users WHERE id=%s", (payload["sub"],))
             r = cur.fetchone()
         if r:
-            nickname, avatar_url, db_role = r[0] or payload["username"], r[1], r[2]
-    except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
-        pass
-    # P3-7（10 §7 差距 6）：role 以 DB 为准——修 JWT 24h 不刷新（改角色即时生效）；
-    # permissions 同步换查表真源
-    from ..auth import load_effective_permissions
-    role = db_role or payload["role"]
-    perms, sources = load_effective_permissions(payload["username"], role)
-    # W4 玻璃盒:来源标注（批33a 后恒 role-base,denied 恒空）;不含 updated_by（盲审 A-P2）
+            nickname, avatar_url = r[0] or ctx.username, r[1]
+    except Exception as e:
+        logger.error("me 展示字段读取失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiError(503, "FAIL_CLOSED", f"用户信息读取失败：{e}") from e
+    role = ctx.role
+    perms, sources = set(ctx.perms), dict(ctx.sources)
     denied = sources.pop("__denied__", [])
     from ..auth import load_nav_map
-    nav_map = load_nav_map(payload["username"], role)
-    # 批33b A-P1-1：注册表停用（enabled=false）合并为 hidden——语义=路由拒（与 permission 维
-    # hidden 同款；侧栏可见性由 api 维 has() 管辖——现状架构一致，文案师词条对齐此语义）
+    nav_map = load_nav_map(ctx.username, role)
+    # 批33b A-P1-1：注册表停用（enabled=false）合并为 hidden——语义=路由拒
     for e in load_registry()["nav"]:
         if e.get("enabled") is False:
             nav_map[e["id"]] = "hidden"
-    return {"user_id": payload["sub"], "username": payload["username"], "role": role,
+    return {"user_id": payload["sub"], "username": ctx.username, "role": role,
             "nickname": nickname, "avatar_url": avatar_url,
             "permissions": sorted(perms), "perm_sources": sources, "denied": denied,
             "nav": nav_map,
@@ -235,25 +235,19 @@ def _nav_items() -> list[dict]:
 
 
 def _all_group_names() -> list[str]:
-    """用户组名全量（批11B）；读失败或表空 → 四内置名回退（盲审 B P2-3：空表=未迁移环境跑新代码防静默半瘫）。"""
+    """用户组名全量；user_group 读失败 fail-closed 503 FAIL_CLOSED + 留痕（D35 P0-0）。"""
     from src.data_platform.db import get_conn as _gc
     try:
         with _gc() as conn:
             rows = conn.execute("SELECT name FROM user_group ORDER BY builtin DESC, id").fetchall()
-        names = [r[0] for r in rows]
-        if names:
-            return names
-    except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
-        pass
-    return ["admin", "trader", "analyst", "viewer"]
+        return [r[0] for r in rows]
+    except Exception as e:
+        logger.error("user_group 读取失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiError(503, "FAIL_CLOSED", f"用户组表读取失败：{e}") from e
 
 
-def _load_dim(dimension: str, strict: bool = False) -> dict:
-    """角色→{resource: effect}（nav/market_op 维;行存在即显性配置）。
-
-    strict=True 读失败抛 503（market_op 段用——静默 {} 会让矩阵显示全不勾，
-    误保存=全 deny 钉死，代码盲审 B-P2）；缺省容错 {}（nav 维既有语义）。
-    """
+def _load_dim(dimension: str) -> dict:
+    """角色→{resource: effect}（nav/market_op 维）；读失败统一 503 FAIL_CLOSED + 留痕。"""
     from src.data_platform.db import get_conn as _gc
     try:
         with _gc() as conn:
@@ -273,18 +267,17 @@ def _load_dim(dimension: str, strict: bool = False) -> dict:
         for sid, res, eff in rows:
             out.setdefault(sid, {})[res] = eff
         return out
-    except Exception:
-        if strict:
-            raise ApiError(503, "PERM_DIM_READ_FAILED",
-                           f"权限维度 {dimension} 读取失败——矩阵可能显示不全，请勿在此状态保存")
-        return {}
+    except Exception as e:
+        logger.error("permission %s 维读取失败（fail-closed，503 FAIL_CLOSED）: %s", dimension, e)
+        raise ApiError(503, "FAIL_CLOSED", f"权限维度 {dimension} 读取失败：{e}") from e
 
 
 @router.get("/api/permissions")
 def get_permissions(payload: dict = Depends(require_perm("user_mgmt"))):
     """W4 三维矩阵（10 §4）：api 键+nav 三态+市场操作权限全景（批33a：user override 维
     退役——权限单源化，用户裁定权限完全追随组）。
-    批11B：角色清单动态（user_group 表全量，失败/空回退四内置）+locked 随 GET 返回（前端 🔒 不再硬编码）。"""
+    角色清单恒以 user_group 表为准（全站严格模式：读失败 503 FAIL_CLOSED，无静态回退）；
+    locked 随 GET 返回（前端 🔒 不再硬编码）。"""
     from ..auth import _MARKET_OP_KEYS, LOCKED_PERM_KEYS, load_role_permissions
     all_keys = load_registry()["api"]   # 批33b：键集注册表单源（admin 回退字典同派生）
     roles = load_role_permissions()
@@ -294,8 +287,8 @@ def get_permissions(payload: dict = Depends(require_perm("user_mgmt"))):
             "roles": {r: sorted(roles.get(r, set())) for r in group_names},
             "nav": {"items": _nav_items(), "roles": _load_dim("nav")},
             # 批15：data 维退役（脱敏+markets 存而不灵），换 market_op（市场操作权限）。
-            # keys 单源 perms._MARKET_OP_KEYS（防第二份五键清单漂移）；strict=读失败 503
-            "market_op": {"keys": list(_MARKET_OP_KEYS), "roles": _load_dim("market_op", strict=True)}}
+            # keys 单源 perms._MARKET_OP_KEYS（防第二份五键清单漂移）；读失败统一 503 FAIL_CLOSED
+            "market_op": {"keys": list(_MARKET_OP_KEYS), "roles": _load_dim("market_op")}}
 
 
 def _ensure_group(conn, role: str) -> None:
@@ -329,7 +322,7 @@ def update_permissions(role: str, body: dict, dimension: str = "api",
         # 盲审 A-P1c 修：admin 地板=锁键+system_config（原 &LOCKED 把 FLOOR 的
         # system_config 截成死代码——admin 重写可去 system_config=自锁防线失真）
         if role == "admin":
-            floor_keys = LOCKED_PERM_KEYS | {"system_config", "alerts_config"}   # 批39 B-P2-1：alerts_config 地板生效（原 ADMIN_ROLE_FLOOR 含该键但 & 截断=死值）
+            floor_keys = set(ADMIN_ROLE_FLOOR)   # D35 P0-0：唯一地板真源=seed 派生的 ADMIN_ROLE_FLOOR
             preserved = (current | ADMIN_ROLE_FLOOR) & floor_keys
         else:
             floor_keys = LOCKED_PERM_KEYS
@@ -424,8 +417,8 @@ def profile_api(payload: dict = Depends(require_authenticated)):
         role = payload.get("db_role") or payload.get("role") or r[2]
         for mk in _MARKET_OP_KEYS:   # 单源五键（盲审B-P2-4：防第二份清单漂移）
             market_op[mk] = bool(market_op_allowed(r[0], role, mk))
-    except Exception:  # 失败不阻断（fail-open 降级）  # noqa: S110
-        pass   # 权限面故障不挡资料展示（chips 空=前端省略）
+    except Exception as e:  # 展示型 chips 豁免（非权限门，下层 market_op_allowed 已 fail-closed）
+        logger.warning("profile market_op 展示 chips 读取失败（已留痕，权限门仍 fail-closed）: %s", e)
     return {"username": r[0], "nickname": r[1], "role": r[2], "avatar_url": r[3], "email": r[4],
             "created_at": str(r[5])[:10] if r[5] else None,
             "last_login_at": r[6].isoformat() if r[6] else None,

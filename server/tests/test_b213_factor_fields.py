@@ -70,7 +70,8 @@ def test_preview_rejects_python_type():
     from fastapi.testclient import TestClient
     from src.web_api.main import app
 
-    who = {"sub": "4", "username": "admin", "role": "admin", "db_role": "admin"}
+    from tests.conftest import auth_payload
+    who = auth_payload("admin", user_id="4", username="admin")
     with patch("src.web_api.auth.verify_jwt", return_value=who):
         resp = TestClient(app).post('/api/factors/preview',
                                     json={'code': 'close', 'type': 'python'},

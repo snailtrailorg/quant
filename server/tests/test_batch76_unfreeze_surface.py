@@ -11,9 +11,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-ADMIN = {"sub": "1", "username": "admin", "role": "admin", "db_role": "admin"}
-TRADER = {"sub": "2", "username": "trader", "role": "trader", "db_role": "trader"}
-VIEWER = {"sub": "3", "username": "viewer", "role": "viewer", "db_role": "viewer"}
+from tests.conftest import auth_payload
+
+ADMIN = auth_payload("admin", user_id="1", username="admin")
+TRADER = auth_payload("trader", user_id="2", username="trader")
+VIEWER = auth_payload("viewer", user_id="3", username="viewer")
 
 
 def _conn(row=("running", "600000.XSHG")):

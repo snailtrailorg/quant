@@ -222,21 +222,26 @@ def test_recalc_hook_consumes_only_new_marker():
 # --- F-59 verify_jwt Valkey 挂降级放行 ---
 
 class _UConn:
+    """D35 P0-0 / 批252：唯一身份解析器读 users 4 列 + permission fetchall。"""
+
     def __enter__(self):
         return self
 
     def __exit__(self, *a):
         return False
 
-    def execute(self, *a, **k):
+    def execute(self, sql, *a, **k):
         class _C:
             def fetchone(self):
-                return (True, None, "viewer")   # enabled, deleted_at, role
+                return ("alice", "viewer", True, None) if "FROM users" in sql else None
+
+            def fetchall(self):
+                return []
         return _C()
 
 
 def test_verify_jwt_valkey_down_fails_closed():
-    """Valkey 挂（redis_client 抛异常）→ 黑名单检查 fail-closed（401 非 500，非放行）。
+    """Valkey 挂（redis_client 抛异常）→ 黑名单检查 fail-closed（401 AUTH_UNAVAILABLE）。
 
     放行会让已登出 token 复活（logout 无 PG 兜底）——fail-closed 才是安全正确降级。
     """
@@ -244,10 +249,10 @@ def test_verify_jwt_valkey_down_fails_closed():
     from fastapi import HTTPException
     token = auth_mod.create_jwt("1", "alice", "viewer")
     with patch("src.web_api.redis_pool.redis_client", side_effect=Exception("conn down")), \
-         patch.object(auth_mod, "get_conn", lambda: _UConn()):
+         patch("src.data_platform.db.get_conn", lambda: _UConn()):
         with pytest.raises(HTTPException) as e:
             auth_mod.verify_jwt(token)
-    assert e.value.status_code == 401   # fail-closed：Valkey 挂不放行
+    assert e.value.status_code == 401 and e.value.code == "AUTH_UNAVAILABLE"
 
 
 # --- F-40 query_account 断线清缓存 ---

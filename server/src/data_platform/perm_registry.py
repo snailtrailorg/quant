@@ -1,4 +1,5 @@
-"""批33b：权限资源注册表（唯一字面量层）——api 键/nav 条目/market 键/路由别名四清单单源。
+"""批33b + D35 P0-0：权限资源注册表——api 键/角色/锁键/地板字面量真源为同目录
+role_permission_seed.json，本模块单向派生；nav 条目/market 键/路由别名仍由本模块声明单源。
 
 收编前的三份平行清单（勘察病根）：auth_routes.NAV_ITEMS 17 / auth_routes.all_keys 14（+
 perms.PERMISSIONS admin 集第二份）/ perms._MARKET_OP_KEYS 5（已单源）+前端
@@ -6,22 +7,34 @@ ROUTE_TO_NAV 10 别名（MainLayout 硬编码）。本模块成为唯一字面�
 import（禁反向——循环 import）；DB 覆盖层 perm_resource 表（迁移 0084）只改显示
 四字段（group/order/label/enabled），条目集恒代码单源（阶段二红线：不可增删）。
 
-载入容错（B-P1-3，perms.py 先例）：读失败回退代码底座+失败结果不缓存；注册表显示
-缓存与 _PERM_CACHE（鉴权）两套独立互不失效（A-P1-8）。
+全站严格模式（D35 P0-0 / 批252）：perm_resource 读失败一律抛
+ApiErrorBase(503, "FAIL_CLOSED") 并留痕，禁回退代码底座；失败结果不缓存。
+注册表显示缓存与 _PERM_CACHE（鉴权）两套独立互不失效（A-P1-8）。
 
 绑定扫描（A-P0-1）：FastAPI 0.141.1 include_router 懒加载——app.routes 是
 _IncludedRouter 占位（实测 0 APIRoute），必须扫 APIRouter 实例（sys.modules 收集）。
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
+from pathlib import Path
+
+from src.quant_common.errors import ApiErrorBase
 
 _logger = logging.getLogger("data_platform.perm_registry")
 
-# ——— 代码底座（唯一字面量层） ———
+# ——— 权限字面量唯一真源：role_permission_seed.json（D35 P0-0） ———
+_SEED = json.loads(Path(__file__).with_name("role_permission_seed.json").read_text(encoding="utf-8"))
+_SEED_ROLES: dict[str, list[str]] = _SEED["roles"]
+_SEED_LOCKED_KEYS = tuple(_SEED["locked_keys"])
+_SEED_ADMIN_FLOOR = tuple(_SEED["admin_floor"])
+assert set(_SEED_LOCKED_KEYS) <= set(_SEED_ADMIN_FLOOR), "seed 锁键须为 admin 地板子集"
 
-# api 权限键 15（顺序=原 all_keys 声明序——GET /permissions 供形保序等价）
+# ——— 代码底座（nav / market_op / 路由别名字面量层） ———
+
+# api 权限键 16（顺序=seed 声明序——GET /permissions 保序等价）
 # 批 77 增 `live_control`（实盘面：起停实盘任务/策略进程、解冻）——从 `strategy_control` 拆出。
 # 起因：`strategy_control` 一键两域（研究面=写策略/因子/回测；实盘面=起 systemd 进程/解冻），
 # analyst 持该键即越界（「analyst 只能回测与实盘测试，不执行实盘交易」）。权限矩阵见
@@ -38,16 +51,11 @@ _logger = logging.getLogger("data_platform.perm_registry")
 #    按「不留死构件」立法，**职能标注不配拥有独立的 api 键**：键=端点准入，不是职责说明。
 #    ⇒ analyst 的「前测职责」由 `paper_trade` 这一个键承载（有端点为证），
 #      职责语义写在文档与界面文案里，不写进权限键表。
-# ⚠️ **加键必补表行**（批 77 P0）：迁移 `0126` 补 `permission` 表 api 维行。字典（PERMISSIONS）
-# 只是新环境兜底——表有行即完全盖住字典。
-API_PERM_KEYS: list[str] = [
-    "read", "strategy_control", "live_control", "data_sync", "halt", "resume", "trade",
-    "live_trading_control", "risk_rules", "user_mgmt",
-    "system_config", "llm_config", "im_bots_config", "alerts_config", "screen_preset",   # 批164b：筛选方案写面（读面=read 既有键）
-    "paper_trade",
-]
+# ⚠️ **加键必补表行**（批 77 P0）：迁移补 `permission` 表 api 维行；seed 的角色字典
+# 供新环境读侧派生，运行期一律以 `permission` 表 role 维为准（读失败 503 FAIL_CLOSED）。
+API_PERM_KEYS: list[str] = list(_SEED["api_keys"])   # 顺序=seed 声明序（GET /permissions 保序）
 
-# nav 条目 19（id+分组码+序——批 88 起 routing 退册：页面降为数据管理页 tab，tab 不走路由 ⇒
+# nav 条目 20（id+分组码+序——批 88 起 routing 退册：页面降为数据管理页 tab，tab 不走路由 ⇒
 # nav 维管不到（86-B 同款立法）；group 字段名保留原样：PermMatrix 列 prop="group" 直绑，改名即列空）
 NAV_ITEMS_BASE: list[dict] = [
     {"id": "dashboard", "group": "base", "order": 1},
@@ -105,7 +113,7 @@ def invalidate_registry_cache() -> None:
 
 
 def load_registry() -> dict:
-    """代码底座 ⊕ DB 覆盖层（perm_resource 四字段）。读失败/零行=纯底座；失败不缓存。
+    """代码底座 ⊕ DB 覆盖层（perm_resource 四字段）。零行=纯底座；读失败 503 FAIL_CLOSED，失败不缓存。
 
     返回 {api: [key...], nav: [{id,group,order,aliases?,label?,enabled?}...],
     market_op: [key...]}——nav 条目下发 shape：id/group 原名保留（A-P1-3），
@@ -125,8 +133,8 @@ def load_registry() -> dict:
                 "SELECT kind, res_id, group_key, sort_order, label_json, enabled "
                 "FROM perm_resource").fetchall()
     except Exception as e:
-        _logger.warning("perm_resource 读失败（回退代码底座，不缓存）: %s", e)
-        return registry   # 失败不缓存——下次重试（perms.py 先例）
+        _logger.error("perm_resource 读失败（fail-closed，503 FAIL_CLOSED）: %s", e)
+        raise ApiErrorBase(503, "FAIL_CLOSED", f"权限资源表读取失败：{e}") from e
     nav_by_id = {e["id"]: e for e in registry["nav"]}
     for kind, res_id, group_key, sort_order, label_json, enabled in rows:
         if kind != "nav" or res_id not in nav_by_id:

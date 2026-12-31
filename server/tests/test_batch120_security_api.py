@@ -20,7 +20,9 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
-ADMIN = {"sub": 1, "username": "admin", "role": "admin", "db_role": "admin"}
+from tests.conftest import auth_payload
+
+ADMIN = auth_payload("admin", user_id="1", username="admin")
 
 DAY = date(2026, 10, 11)
 PREV = date(2026, 10, 10)

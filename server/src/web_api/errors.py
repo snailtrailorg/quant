@@ -8,8 +8,10 @@ ApiError(status, CODE, message)：响应体 {"detail": message(中文兜底), "c
 """
 from fastapi import HTTPException
 
+from src.quant_common.errors import ApiErrorBase, api_error_response  # noqa: F401（层0 唯一真源 re-export）
 
-class ApiError(HTTPException):
+
+class ApiError(ApiErrorBase, HTTPException):
     """带错误码的业务异常。code 顶层返回，detail 保持字符串（兼容旧前端）。
 
     批12A（B-P2-3）：extra 可选字典——合并进响应体顶层（如 429 携带 existing_ticket
@@ -21,7 +23,6 @@ class ApiError(HTTPException):
 
     def __init__(self, status_code: int, code: str, message: str,
                  extra: dict | None = None, params: dict | None = None):
-        super().__init__(status_code=status_code, detail=message)
-        self.code = code
-        self.extra = extra
-        self.params = params
+        ApiErrorBase.__init__(self, status_code=status_code, code=code, message=message,
+                              extra=extra, params=params)
+        HTTPException.__init__(self, status_code=status_code, detail=message)

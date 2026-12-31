@@ -26,7 +26,9 @@ def _client():
     return TestClient(app)
 
 
-ADMIN = {"sub": "1", "username": "admin", "role": "admin", "db_role": "admin"}
+from tests.conftest import auth_payload
+
+ADMIN = auth_payload("admin", user_id="1", username="admin")
 
 
 class TestBatchDelete:
@@ -68,7 +70,7 @@ class TestBatchDelete:
         assert "3" in str(detail) and "7" in str(detail)
 
     def test_viewer_forbidden(self):
-        viewer = dict(ADMIN, role="viewer", db_role="viewer")
+        viewer = auth_payload("viewer", user_id="3", username="viewer")
         with patch("src.web_api.auth.verify_jwt", return_value=viewer), \
              patch("src.data_platform.db.get_conn", return_value=_admin_conn()):
             r = _client().post("/api/invites/batch-delete", json={"ids": [1]},

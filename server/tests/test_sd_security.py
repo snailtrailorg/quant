@@ -15,8 +15,20 @@ from src.feishu_bot.bot import card_action_fresh, build_confirm_card
 
 
 class TestVerifyJwtUserStatus:
+    """D35 P0-0 / 批252：唯一身份解析器 permissions_for_user_id 读 users(4 列) + permission。"""
+
     @staticmethod
     def _conn(row):
+        class Cur:
+            def __init__(self, sql):
+                self._sql = sql
+
+            def fetchone(self):
+                return row if "FROM users" in self._sql else None
+
+            def fetchall(self):
+                return []
+
         class C:
             def __enter__(self):
                 return self
@@ -24,55 +36,46 @@ class TestVerifyJwtUserStatus:
             def __exit__(self, *a):
                 return False
 
-            def execute(self, *a, **k):
-                class Cur:
-                    def fetchone(self):
-                        return row
-                return Cur()
+            def execute(self, sql, *a, **k):
+                return Cur(sql)
         return C()
 
     def test_disabled_user_rejected(self):
         token = auth_mod.create_jwt("1", "bob", "viewer")
-        with patch.object(auth_mod, "get_conn", lambda: self._conn((False, None))):
+        with patch("src.data_platform.db.get_conn", lambda: self._conn(("bob", "viewer", False, None))):
             with pytest.raises(Exception) as e:
                 auth_mod.verify_jwt(token)
+            assert e.value.status_code == 401 and e.value.code == "ACCOUNT_UNAVAILABLE"
             assert "禁用" in str(e.value.detail)
 
     def test_deleted_user_rejected(self):
         token = auth_mod.create_jwt("1", "bob", "viewer")
-        with patch.object(auth_mod, "get_conn", lambda: self._conn((True, "2026-08-17"))):
+        with patch("src.data_platform.db.get_conn", lambda: self._conn(("bob", "viewer", True, "2026-08-17"))):
             with pytest.raises(Exception) as e:
                 auth_mod.verify_jwt(token)
+            assert e.value.status_code == 401 and e.value.code == "ACCOUNT_UNAVAILABLE"
             assert "注销" in str(e.value.detail)
 
     def test_unknown_user_rejected(self):
         token = auth_mod.create_jwt("1", "ghost", "viewer")
-        with patch.object(auth_mod, "get_conn", lambda: self._conn(None)):
+        with patch("src.data_platform.db.get_conn", lambda: self._conn(None)):
             with pytest.raises(Exception) as e:
                 auth_mod.verify_jwt(token)
+            assert e.value.status_code == 401 and e.value.code == "ACCOUNT_UNAVAILABLE"
 
     def test_db_down_fail_closed(self):
         token = auth_mod.create_jwt("1", "bob", "viewer")
-
-        class Boom:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def execute(self, *a, **k):
-                raise RuntimeError("PG 挂")
-
-        with patch.object(auth_mod, "get_conn", lambda: Boom()):
+        with patch("src.data_platform.db.get_conn", side_effect=RuntimeError("PG 挂")):
             with pytest.raises(Exception) as e:
                 auth_mod.verify_jwt(token)
-            assert e.value.status_code == 401
+            assert e.value.status_code == 401 and e.value.code == "AUTH_UNAVAILABLE"
 
     def test_enabled_user_passes(self):
         token = auth_mod.create_jwt("1", "bob", "viewer")
-        with patch.object(auth_mod, "get_conn", lambda: self._conn((True, None, "viewer"))):  # W4:+role 列
-            assert auth_mod.verify_jwt(token)["username"] == "bob"
+        with patch("src.data_platform.db.get_conn", lambda: self._conn(("bob", "viewer", True, None))):
+            payload = auth_mod.verify_jwt(token)
+            assert payload["username"] == "bob"
+            assert payload["_auth_ctx"].perms == auth_mod.PERMISSIONS["viewer"]
 
 
 class TestAdminPassword:

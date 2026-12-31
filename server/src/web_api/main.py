@@ -27,7 +27,8 @@ if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
 logger = logging.getLogger("web_api")
 
 from .auth import ensure_default_admin, init_users_table
-from .errors import ApiError
+from src.quant_common.errors import ApiErrorBase, api_error_response
+from .errors import ApiError  # noqa: F401（层4 兼容既有 raise 点，由 ApiErrorBase 处理器覆盖）
 
 # 安全（2026-10-11 安全评估 #1）：生产关闭交互文档与 OpenAPI schema——
 # 两者公网匿名可达（/docs /openapi.json 200）会把全部端点/参数/模型结构递给侦察者。
@@ -114,17 +115,11 @@ app = FastAPI(title="量化交易平台 API", version="0.1.0",
               openapi_url="/openapi.json" if _show_docs else None)
 
 
-@app.exception_handler(ApiError)
-async def api_error_handler(request, exc: ApiError):
-    """错误码化响应：detail(中文兜底) + 顶层 code（前端 err.<CODE> 本地化）。
-    批12A：extra 字典合并顶层（如 429 携 existing_ticket——B-P2-3 通道）。"""
+@app.exception_handler(ApiErrorBase)
+async def api_error_handler(request, exc: ApiErrorBase):
+    """层0 唯一响应构造：MRO 同时覆盖 ApiErrorBase 与层4 ApiError。"""
     from fastapi.responses import JSONResponse
-    content = {"detail": exc.detail, "code": exc.code}
-    if getattr(exc, "extra", None):
-        content.update(exc.extra)
-    if getattr(exc, "params", None):
-        content["params"] = exc.params   # 批 71：params 保留键（extra 之后写——v2 #19 立法顺序）
-    return JSONResponse(status_code=exc.status_code, content=content)
+    return JSONResponse(status_code=exc.status_code, content=api_error_response(exc))
 
 
 from src.feishu_bot.router import router as feishu_router

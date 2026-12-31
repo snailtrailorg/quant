@@ -55,21 +55,24 @@ def test_authenticate_wrong_password_none():
 def test_jwt_jti_and_blacklist():
     """create_jwt 带 jti；黑名单命中 → 401。SD1 后 verify_jwt 增加账号状态查询，需 mock。"""
 
-    class UConn:  # F-45 账号状态检查：enabled 正常
+    class UConn:  # D35 P0-0 / 批252：唯一身份解析器读 users 4 列 + permission
         def __enter__(self):
             return self
 
         def __exit__(self, *a):
             return False
 
-        def execute(self, *a, **k):
+        def execute(self, sql, *a, **k):
             class C:
                 def fetchone(self):
-                    return (True, None, "viewer")   # W4:+role 列
+                    return ("alice", "viewer", True, None) if "FROM users" in sql else None
+
+                def fetchall(self):
+                    return []
             return C()
 
     token = auth_mod.create_jwt("1", "alice", "viewer")
-    with patch.object(auth_mod, "get_conn", lambda: UConn()):
+    with patch("src.data_platform.db.get_conn", lambda: UConn()):
         payload = auth_mod.verify_jwt(token)      # 未在黑名单 → 正常
         assert payload["jti"]
         # 加入黑名单后再验 → 401
