@@ -879,3 +879,49 @@
 
 - **裁定**（用户）：批量删除入口改为与数据行操作列同款的危险删除图标按钮（`IconBtn` + `Delete`），置于 header 动作组最后（列设置之后）；弹窗条件扩为任务类别、任务状态、创建时间段三项，按 AND 生效且至少填写一项。本条为批21-23 第4条 header 动作组统一序的显式例外。
 - **真源**：状态枚举=`task_manager.TASK_STATUSES` ↔ 契约 §六 ↔ `STATUS_META` ↔ `status.*` 三语标签，经 `GET /api/tasks.statuses` 下发；页头 RowFilter 与批量弹窗共用派生 `statusOptions`，退役视图私有 5 项 `statusOptions` 与三语重复键 `task.status*`。
+
+## 2026-12-31 · D35 智能体平台裁定 1–31（自 D35 §0 迁移，决策史归档）
+
+> D35 顶层真源整篇重写为 ≤120 行不变量与边界；以下裁定仅作决策史与仲裁溯源，不再作为设计真源的内嵌条款。
+> **已被新顶层不变量覆盖**：裁定 31-2 的「`0660 quant:quant` 不放给 `quant-agent` / 断言 `EACCES`」与 `quant-agent ∈ quant`（穿越 `<root>` 0750）冲突，A18 P0 实证；新边界为「sticky 1775 防替换 + OS 组粗可达 + 内核 peer unit 白名单真隔离」，统一 `0660 quant:quant-agent`，不依赖 `SupplementaryGroups=quant`。裁定 29-2 的 401/503 边界由 30-2 精确化；裁定 9/14/17 的单元维度由 29-1 精确化；裁定 16/21 的单元计数随 P2/P4 演进为 P0 5 + P2 1 + P4 1。
+
+| # | 已生效设计裁定 | 在 D35 中的落点 |
+|---|---|---|
+| 1 | `user_id` 是平台身份锚点；角色是 `users.role` 上一个属性，仅参与权限判定 | §3 全节：身份链全程 `str(user_id)`，授权经 `permissions_for_user_id` 单源派生 |
+| 2 | P0 直接做 OS 层隔离（`quant-agent` UID + sandbox + 自绑 UDS 的常驻服务，无 `.socket` 单元） | §7 部署契约、§9 批 P0-1 |
+| 3 | 会话服务与 LLM 代理拆为独立服务 | §4 模块清单、§7 单元清单 |
+| 4 | 原创总体方案落 `docs/design/D35-智能体平台.md`；全蓝图 + P0 细化 | 本文 §1–§11 |
+| 5 | 会话仅发起用户可见、可续接；admin 经 `agent_audit`/`audit_log` 审阅 | §3.4、§5.4、§5.10.5 |
+| 6 | P0-4 READ_TOOLS 执行边界 = P0 即下沉后端只读端点 + 最小 HMAC 验签 + 后端写 `agent_audit` 对账 | §5.6–5.7、§9 批 P0-4 |
+| 7 | runtime 树 = 独立 launcher，`shared/` 0700 硬边界不降 | §7.1–7.2、§9 批 P0-1、§11 |
+| 8 | 授权严格模式 = 全站统一收紧，单列 P0-0 前置批 | §3.3、§3.5、§8、§9 批 P0-0 |
+| 9 | UDS 调用方身份 = `(sd_pid_get_unit(pid), 目标 socket/端点)` 二元静态白名单，保持现有 `quant` UID 体系与单一 `quant-web-api@` 单元 | §2、§5.1、§5.3、§7.2 |
+| 10 | P0-4 即写 `agent_audit` 支撑 Gateway/后端对账 | §5.7、§6.1、§9 批 P0-4 |
+| 11 | Web 新只读入口保持 `strategy_control` 粗门，逐工具权限在其下取交集 | §3.3、§5.6 |
+| 12 | admin 审阅挂新增 `agent_audit_read` 键 + `permission` 表行迁移 | §3.3、§3.4、§9 批 P2 |
+| 13 | `agent_approval` 最小列集提前 P2（承载 `approval_nonce UNIQUE`、三 AND 卡片验收），P4 仅增执行与恢复列 | §6.2、§9 P2/P4、§10.1 |
+| 14 | `act` 按 `(unit, 目标 socket/端点)` 二元映射，`approval_preview` 由可信域 preview 端点归属 | §2、§5.3、§5.4、§7.2 |
+| 15 | `docs/reference/智能体.md` 按 `docs/reference/README.md:1-4` 退役至 `docs/obsolete/智能体.md`，两个目录 README 留指针 | §11.1、§11.2 |
+| 16 | UDS 承载形态 = 取消全部 `.socket` 单元，7 个常驻 `.service` 自绑 UDS（P0 5：4 可信域 stdlib launcher `bind`+`chmod 0660` 后 `--fd 3` 交 uvicorn + `quant-agent` 纯 stdlib socket/http.server；P2 preview 与 P4 approval 各 1 同构 launcher）；`/run/quant` 由 tmpfiles.d 单一声明 | §2、§4.2、§5.1、§7、§9 P0-1 |
+| 17 | `approval_preview` 凭证 = Token Broker 按 `(unit, aud, 目标端点)` 精确白名单签发 `CallCredential`；`audit_service` act 与孤儿端点整链不存在，`agent_audit` 由可信域直写库 | §5.1、§5.3、§5.4 |
+| 18 | 层0 `ApiErrorBase` + 层4 `ApiError(ApiErrorBase, HTTPException)`，保留实测 20 文件/399 处 `raise ApiError(` 与 7 处 HTTPException 兼容点 | §1、§5.1、§9 P0-0 |
+| 19 | `agent_approval.status` P2 建表即含 11 态 CHECK，P4 仅增执行与恢复列 | §5.8、§6.2、§9 P4 |
+| 20 | UDS `0660` 边界 = stdlib launcher `bind`+显式 `chmod 0660` 后经 `--fd 3` 交 uvicorn（绕开 uvicorn `--uds` 强制 `chmod 0666`），编排器纯 stdlib 自绑同样显式 `chmod 0660` | §2、§5.1、§7.1–7.2、§9 P0-1、§10 |
+| 21 | 逐批随代码入波次：P0-1 只装位不入波次，P0-2 加 1 单元（token-broker）、P0-3 加 2（agent-session + llm-gateway）、P0-4 加 2（mcp-gateway + agent），P2 加 preview，P4 加 approval | §7.2–7.3、§9 P0-1~P0-4 |
+| 22 | 工具协议 = 标准 MCP SDK（JSON-RPC 2.0 / Streamable-HTTP over UDS，P0-4 钉依赖与锁文件）；READ_TOOLS 唯一声明 `agent_tool_registry.py`，操作档与禁令真源保留 `gateway.py:64-103` 并显式划界；`tools_digest` JCS 规范化 | §1.2、§3.3、§5.5–5.6 |
+| 23 | admin 审阅为独立路由 `/agent-audit` + `meta.perm="agent_audit_read"` + nav 条目，不挂 Observe tab | §3.4、§9 P2 |
+| 24 | MCP 白名单第二元扩为 `(目标 socket/服务端路由, 服务端解析的 JSON-RPC method)`；全链统一单路径 `/internal/mcp` | §2、§5.1、§5.3、§5.6 |
+| 25 | `CallCredential` 与 `tools_digest` 新增独立 `.env` 密钥 `AGENT_CALL_CREDENTIAL_KEY`/`AGENT_TOOLS_DIGEST_KEY`（`quant:quant 0600`）；JCS 与摘要纯函数下沉层0 `quant_common` | §4.2、§5.2–5.3、§6.3、§7.2–7.3 |
+| 26 | `agent_audit_view` P0-2 直选真实 `execution_id`，P2 起 admin 投影统一 16 列，删除 P4 视图替换 | §3.4、§6.2–6.3 |
+| 27 | 不做在线会话软删/历史分区归档能力，保留按月在线分区与预建巡检；删「对应批次方案定稿」悬空指针 | §1.1、§6.2 |
+| 28 | IM 通道切换与新链接入推迟至 P2 与可信审批卡片同批生效；P0-4 仅 Web 通道接入新链，IM 保持既有 `handlers.py` 链零变更，无功能回退；P0-4→P2 为显式过渡期：`im_group_key` 于 P2 随 IM 切换生效（P0-4 不在注册表声明该键，避免过渡期双真源） | §0、§1.1、§5.10.1、§9 P0-4/P2、§11.2 |
+| 29-1 | **精确化裁定 9/14/17 的单元维度**：P2 拆独立 `quant-agent-preview.service` 承载 `approval_preview`，P4 保留 `quant-agent-approval.service` 承载 `approval_executor`；白名单每行 `(peer_unit, 被调 socket/路由, method)` 由内核唯一可证，`aud`/`target_endpoint` 仅作收窄参数不选行，杜绝同 unit 双 `act` 自报冒用 | §2、§5.3、§7.1–7.3、§9 P2/P4、§11.3 |
+| 29-2 | P0-0 瞬时依赖不可用 `401 AUTH_UNAVAILABLE`（`verify_jwt`）与权限读失败 `503 FAIL_CLOSED`（`require_perm`/`require_perm_any`/`assert_task_perm` 及可信域 UDS app）按调用边界分域 | §3.3、§5.9、§9 P0-0 |
+| 29-3 | `role_permission_seed.json` 以有序 `api_keys` 数组 + 四角色集为唯一字面量真源；`API_PERM_KEYS = tuple(seed["api_keys"])` 保序，启动断言校验 `PERMISSIONS` 派生集、迁移写入行数与 `test_batch33b_perm_registry.py:76` 保序键 | §1、§3.3、§9 P0-0/P2、§11.2 |
+| 29-4 | P2 新链补四通道能力矩阵（`web`/`feishu`/`dingtalk`/`wecom`）：卡片/回调五闸/身份锚/群聊钳/降级逐通道定义，钉钉/企微无交互卡片走文本拒答与 fail-closed，不放宽 | §3.1、§5.8、§5.10.1、§9 P2 |
+| 30-1 | `/run/quant` tmpfiles.d 改 sticky `1775 quant:quant-agent`（防 `quant-agent` unlink/替换可信域 UDS 截获凭证）；P2 `preview.sock` 与 P4 `approval.sock` 各配独立监听 UDS（`0660 quant:quant` + `peer_auth`/`CallCredential` 精确白名单），接入 `mcp_gateway→preview` 与确认端点→`approval` 调用链 | §2、§5.1、§5.3、§7.1–7.3、§9 P0-1/P2/P4、§10 |
+| 30-2 | `verify_jwt` 仅验签名/黑名单/`users` 状态并覆写 `role`/`username`（瞬时依赖不可用 → `401 AUTH_UNAVAILABLE`）；权限表查询统一在 `require_perm`/`require_perm_any`/`assert_task_perm` 及可信域 UDS app（P0 4 + P2/P4 2）抛 `503 FAIL_CLOSED`，真实 HTTP 路径可验 | §3.3、§5.9、§8、§9 P0-0 |
+| 30-3 | `query_position` 平台国标 = `account_snapshot.total_value`「总资产（按交易账号）」；IM 旧 `config_store.exposure_snapshots().pos_value`「持仓市值」退役，用户可见文案变更显式写入 P2 展示面验收与冲突文档 | §3.3、§5.10.1、§9 P2、§11.2 |
+| 31-1 | `tools_digest` 每轮仅首次 `aud=llm-proxy` 兑换以 Valkey `SET NX` 消费 `nonce`；同轮后续 `aud=llm-proxy`/`aud=mcp-gateway` 兑换由 `RequestHandle` 原子继承绑定 claim 并以 `request_id`/`jti` 一次性防重放，不重复消费 `nonce`；仅跨轮、`exp` 过期或 CAS 重绑须重跑 `tools/list` | §5.3、§5.5、§9 P0-4 |
+| 31-2 | P2/P4 `preview.sock`/`approval.sock` 保持 `0660 quant:quant`，调用方 `quant-mcp-gateway.service` 与确认端点所属 `quant-web-api@.service` 增 `SupplementaryGroups=quant`，不放给 `quant-agent`；装位以真实单元身份 `connect()` 探针实证 | §2、§7.1–7.3、§9 P2 |
+| 31-3 | Web 审批确认/取消端点入口依赖统一 `Depends(require_authenticated)` + 三 AND 权限交集（不叠 `strategy_control`）；`/api/agent/chat`/`/ws/agent` 保持 `strategy_control` 粗门，admin 审阅挂 `agent_audit_read` | §3.3、§3.4、§5.8、§10 |

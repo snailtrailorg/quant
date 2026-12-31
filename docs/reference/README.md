@@ -30,4 +30,4 @@
 `tushare/api-docs/` 含全部 Tushare API 接口文档（41 个接口，5000 积分档实测），供数据同步模块参考；接口实测依据见 `tushare/api-docs/_实测参考手册.md`（`D17` 三档设计的实测底稿）。
 
 ### 已归档（→ docs/obsolete/）
-`Deepseek改进建议-20260802.md` / `VNPY策略调试加载回测相关建议.md` / `多资产量化数据中台架构升级方案.md` / `竟品的需求规格书-非常完善.txt` / `web-design过程/`（本项目 Web 重设计过程记录，唯一现行规范已提升为 `docs/design/D24-web设计系统`）——废弃原因见 `docs/obsolete/README.md`。
+`Deepseek改进建议-20260802.md` / `VNPY策略调试加载回测相关建议.md` / `多资产量化数据中台架构升级方案.md` / `竟品的需求规格书-非常完善.txt` / `web-design过程/`（本项目 Web 重设计过程记录，唯一现行规范已提升为 `docs/design/D24-web设计系统`）/ `智能体.md`（本项目自研智能体平台方案 v1.4，2026-12-30 退役；现行真源 `docs/design/D35-智能体平台.md`，差距取证 `flow/审计/2026-12-30-智能体v1.4目标态与现状差距清单.md`）——废弃原因见 `docs/obsolete/README.md`。
