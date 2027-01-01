@@ -24,6 +24,7 @@ LAYER = {
     "td_exec": 3,  # 批241：执行守护进程与 runner 同层
     "web_api": 4, "feishu_bot": 4,
     "email_service": 2,
+    "agent_platform": 2,  # D35 批253：M07/M08 智能体平台层2
 }
 # 合法的跨层豁免（横向服务依赖，已审；批241 删死豁免 strategy_framework→data_platform、
 # llm_gateway→alert_notify——前者本就向下、后者已无引用）

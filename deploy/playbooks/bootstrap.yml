@@ -193,6 +193,18 @@
             group: root
             mode: "0755"
 
+        - name: 【3b】tmpfiles.d 声明安装（D35 P0-1：/run/quant sticky 1775 quant:quant-agent）
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../templates/tmpfiles-quant.conf"
+            dest: /usr/lib/tmpfiles.d/quant.conf
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: 【3b】systemd-tmpfiles 创建 /run/quant
+          ansible.builtin.command: systemd-tmpfiles --create /usr/lib/tmpfiles.d/quant.conf
+          changed_when: false
+
         # ---------- 收尾自检（设计稿验收标准 2 的前置） ----------
         - name: 【3b】权限验证 —— 白名单命令可达性（deploy 视角 dry 语法检查）
           ansible.builtin.shell: |

@@ -163,17 +163,113 @@ QUANT_DEPLOY_ROOT="$ROOT" QUANT_SVC_OPTS=--user QUANT_UNIT_DEST=/tmp/quant-w-neg
   bash "$DEPLOY/wrappers/quant-install-units" "$R_W" >/dev/null 2>&1
 W1=$?
 rm -f "$WSRC/quant-w-link.service"
-printf '[Unit]\nDescription=W nouser\n\n[Service]\nExecStart=/bin/true\n' > "$WSRC/quant-w-nouser.service"
-QUANT_DEPLOY_ROOT="$ROOT" QUANT_SVC_OPTS= QUANT_UNIT_DEST=/tmp/quant-w-neg \
-  bash "$DEPLOY/wrappers/quant-install-units" "$R_W" >/dev/null 2>&1
+printf '[Unit]\nDescription=W nouser\n\n[Service]\nExecStart=/bin/true\n' > "$WSRC/quant-web-api@.service"
+W2_OUT=$(QUANT_DEPLOY_ROOT="$ROOT" QUANT_SVC_OPTS= QUANT_UNIT_DEST=/tmp/quant-w-neg \
+  bash "$DEPLOY/wrappers/quant-install-units" "$R_W" 2>&1)
 W2=$?
 rm -rf "$ROOT/releases/$R_W"                             # 道具清理（校验在拷贝前，本就零副作用）
-if [ $W1 -eq 2 ] && [ $W2 -eq 2 ]; then
+if [ $W1 -eq 2 ] && [ $W2 -eq 2 ] && [[ "$W2_OUT" == *"缺 'User='"* ]]; then
   scenario_row W "wrapper负例" "exit 2" "$W1/$W2" "PASS（拒链接+拒缺User）"
 else
-  scenario_row W "wrapper负例" "exit 2" "$W1/$W2" "FAIL"
+  scenario_row W "wrapper负例" "exit 2" "$W1/$W2" "FAIL（stderr=$W2_OUT）"
   FAILED=$((FAILED + 1))
 fi
+
+# —— D35 P0-1 单元精确表正负例（if want W 块内子例，不增场景行；fake systemctl PATH 桩零宿主副作用）——
+WREAL=$ROOT/releases/$R_W/scripts/systemd
+mkdir -p "$WREAL"
+WTBIN=$(mktemp -d)
+printf '#!/bin/bash
+echo "systemctl $*" >> "$STUBLOG"
+exit 0
+' > "$WTBIN/systemctl"
+chmod +x "$WTBIN/systemctl"
+STUBLOG=$(mktemp)
+WTDEST=$(mktemp -d)
+wrun() {
+  PATH="$WTBIN:$PATH" STUBLOG="$STUBLOG" QUANT_DEPLOY_ROOT="$ROOT" QUANT_SVC_OPTS=--user     QUANT_UNIT_DEST="$WTDEST" bash "$DEPLOY/wrappers/quant-install-units" "$R_W" 2>&1
+}
+wprobe() {
+  rm -f "$WREAL"/*.service
+  printf '%b' "$1" > "$WREAL/$2"
+  wrun
+}
+WPASS=1
+wneg() {  # $1=desc $2=unit content $3=unit filename $4=expected stderr substring
+  local out rc
+  out=$(wprobe "$2" "$3"); rc=$?
+  if [ $rc -ne 2 ] || [[ "$out" != *"$4"* ]]; then
+    echo "✗ W精确表$1失败: rc=$rc out=$out" >&2; WPASS=0
+  fi
+}
+out=$(wprobe '[Unit]
+Description=p1
+[Service]
+User=quant
+' 'quant-web-api@.service') || { echo "✗ W精确表正例1失败: $out" >&2; WPASS=0; }
+out=$(wprobe '[Unit]
+Description=p2
+[Service]
+User=quant
+Group=quant
+' 'quant-celery-risk@.service') || { echo "✗ W精确表正例2失败: $out" >&2; WPASS=0; }
+wneg "负例缺User" '[Service]
+Group=quant
+' 'quant-web-api@.service' "缺 'User='"
+wneg "负例User整值" '[Service]
+User=quant-agent
+' 'quant-web-api@.service' "User 生效值不符"
+wneg "负例Group=root" '[Service]
+User=quant
+Group=root
+' 'quant-web-api@.service' "Group 生效值不符"
+wneg "负例Group=quant-agent" '[Service]
+User=quant
+Group=quant-agent
+' 'quant-web-api@.service' "Group 生效值不符"
+wneg "负例重复User" '[Service]
+User=quant
+User=root
+' 'quant-web-api@.service' "重复定义"
+wneg "负例重复Group" '[Service]
+User=quant
+Group=quant
+Group=root
+' 'quant-web-api@.service' "重复定义"
+wneg "负例跨节User" '[Unit]
+User=quant
+[Service]
+User=quant
+' 'quant-web-api@.service' "非 [Service] 节"
+wneg "负例表外名优先" '[Service]
+Group=root
+' 'quant-foo.service' "不在精确表"
+# 生产通道（QUANT_SVC_OPTS=）表内成员生效值校验同受约束
+rm -f "$WREAL"/*.service
+printf '[Service]\nUser=quant\nGroup=root\n' > "$WREAL/quant-web-api@.service"
+out=$(PATH="$WTBIN:$PATH" STUBLOG="$STUBLOG" QUANT_DEPLOY_ROOT="$ROOT" QUANT_SVC_OPTS= \
+  QUANT_UNIT_DEST="$WTDEST" bash "$DEPLOY/wrappers/quant-install-units" "$R_W" 2>&1); rc=$?
+[ $rc -eq 2 ] && [[ "$out" == *"Group 生效值不符"* ]] || { echo "✗ W精确表生产通道负例失败: rc=$rc out=$out" >&2; WPASS=0; }
+rm -f "$WREAL"/*.service
+# 表内成员名符号链接：须以“拒绝符号链接”原因先拒（与原因串可区分）
+rm -f "$WREAL"/*.service
+WSL=$(mktemp)
+printf '[Service]
+User=quant
+' > "$WSL"
+ln -s "$WSL" "$WREAL/quant-web-api@.service"
+out=$(wrun); rc=$?
+[ $rc -eq 2 ] && [[ "$out" == *"拒绝符号链接"* ]] || { echo "✗ W精确表负例符号链接失败: rc=$rc out=$out" >&2; WPASS=0; }
+rm -f "$WSL" "$WREAL/quant-web-api@.service"
+# realpath 逃逸：单元本尊非符号链接，其目录为符号链接逃出 release
+WESC=$(mktemp -d); printf '[Service]
+User=quant
+' > "$WESC/quant-esc.service"
+rmdir "$WREAL"; ln -s "$WESC" "$WREAL"
+out=$(wrun); rc=$?
+[ $rc -eq 2 ] && [[ "$out" == *"逃逸"* ]] || { echo "✗ W精确表负例realpath逃逸失败: rc=$rc out=$out" >&2; WPASS=0; }
+rm -f "$WREAL"; rm -rf "$WESC" "$WTBIN" "$WTDEST" "$STUBLOG" "$ROOT/releases/$R_W"
+if [ $WPASS -eq 1 ]; then echo "[W] 精确表正负例 PASS"; else echo "[W] 精确表正负例 FAIL" >&2; FAILED=$((FAILED + 1)); fi
 fi
 
 # ---------- 附加断言: quant-flip-web 负例（web 工件化批 2026-08-30——严参/无 web 工件/实目录拒） ----------

@@ -3,9 +3,10 @@
 # bootstrap_server.sh —— 一次性加法安装（批3 设计稿 §5 步骤 2；幂等可增量重跑）
 # 运行：服务器上 sudo bash bootstrap_server.sh（经 michael sudo 通道；root 不直连 ssh）
 # 性质：纯加法零服务影响；此后常态部署=root-ssh 零依赖（deploy 密钥+sudoers 白名单）
-# 前置：SRC 目录已就位（默认 /home/michael/3b2；web 工件化增量装位用
-#       SRC=<dir> sudo bash bootstrap_server.sh 覆盖——dir 内须有 deploy/wrappers/ 全套
-#       + deploy/templates/sudoers-quant-deploy.j2 + deploy/scripts/systemd/ 单元）
+# 前置：SRC 扁平工件目录已就位（默认 /home/michael/3b2；用
+#       SRC=<dir> sudo bash bootstrap_server.sh 覆盖——dir 根下须直接有 15 只 quant-* wrapper、
+#       run-current、sudoers-quant-deploy.j2、tmpfiles-quant.conf 与 deploy/tests/d35_p0_1_acceptance.sh）
+#       D35 P0-1 验收：装位与上产后由 michael sudo bash <SRC>/d35_p0_1_acceptance.sh --target
 # 幂等说明（web 工件化批 2026-08-30 增量）：wrapper 重装=sudoers 重写=幂等覆盖；
 #       web 迁移段三分支（链接在=no-op/目录在=迁移/不存在=no-op）。
 # ====================================================================
@@ -23,6 +24,10 @@ visudo -cf /etc/sudoers.d/quant-deploy
 if grep -rqi '^[^#].*requiretty' /etc/sudoers /etc/sudoers.d/ 2>/dev/null; then
   echo "❌ 检出 requiretty——会在 sudo 时卡死 ansible become，先处置再继续" >&2; exit 1
 fi
+
+echo "== 2.5 tmpfiles.d（/run/quant sticky 1775 quant:quant-agent）=="
+install -m 644 -o root -g root "$SRC/tmpfiles-quant.conf" /usr/lib/tmpfiles.d/quant.conf
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/quant.conf
 
 echo "== 3 authorized_keys（限制项；from= 暂缓待出口 IP 确认）=="
 install -d -m 700 -o deploy -g deploy /home/deploy/.ssh

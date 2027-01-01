@@ -27,6 +27,10 @@ echo "== 3 sudoers（同模板；visudo -cf）=="
 install -m 440 -o root -g root "$REPO/deploy/templates/sudoers-quant-deploy.j2" /etc/sudoers.d/quant-deploy
 visudo -cf /etc/sudoers.d/quant-deploy
 
+echo "== 3.5 tmpfiles.d（/run/quant sticky 1775 quant:quant-agent）=="
+install -m 644 -o root -g root "$REPO/deploy/templates/tmpfiles-quant.conf" /usr/lib/tmpfiles.d/quant.conf
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/quant.conf
+
 echo "== 4 deploy 密钥装 localhost（彩排走真 ssh 全链）=="
 install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
 # 2026-08-26 踩坑：sudo bash 下 $HOME=/root——公钥 cat 空串静默通过 set -e，

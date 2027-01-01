@@ -72,8 +72,9 @@ sudo -u quant bash -c 'set -a && source /data/websites/snailtrail.cc/quant/share
 └── var/                # deploy 状态（指纹/部署日志）
 ```
 
-- **root/michael 退出管道**：deploy 用户经 sudoers 白名单调 **12 只 wrapper**（root 属主 7：quant-flip-server / **quant-flip-web** / quant-install-units / quant-pinned / **quant-journal** / **quant-emd-build** / quant-svc；quant 属主 5：quant-alembic-wrapper / quant-importsmoke-wrapper / quant-pip-wrapper / **quant-dbro** / **quant-hbcheck**）——无裸 systemctl/裸 alembic/裸 psql。**wrapper 内容变更不进 release 管道，须 michael 重装位才生效**（清单见 `deploy/templates/sudoers-quant-deploy.j2`）
-- **新服务器装机**：`deploy/scripts/bootstrap_server.sh`（一次性加法：deploy 用户/sudoers/wrappers/单元）；本地彩排环境 `bootstrap_staging.sh`
+- **root/michael 退出管道**：deploy 用户经 sudoers 白名单调 **15 名 wrapper**（三别名：`QUANT_DEPLOY_ROOT` 8 / `QUANT_DEPLOY_SYS` 1 / `QUANT_DEPLOY_QUANT` 6，唯一真源 `deploy/templates/sudoers-quant-deploy.j2`）；bootstrap 装位属主 13 只 `root:root` + 2 只 `quant:quant`（`quant-dbro`/`quant-hbcheck`）；仓库 `wrappers/quant-*` 16 个另含不装位、不进 sudoers 的沙箱专用 `quant-hbfile`——无裸 systemctl/裸 alembic/裸 psql。**wrapper 内容变更不进 release 管道，须 michael 重装位才生效**
+- **D35 P0-1 真机验收脚本投递**：`deploy/tests/d35_p0_1_acceptance.sh` 属 SRC 扁平工件（置于 `<SRC>/d35_p0_1_acceptance.sh`，不装 `/usr/local/sbin`、不进 sudoers）；装位与上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_1_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_1_acceptance.sh --control`
+- **新服务器装机**：`deploy/scripts/bootstrap_server.sh`（一次性加法：deploy 用户/sudoers/wrappers/单元/tmpfiles.d）；本地彩排环境 `bootstrap_staging.sh`。bootstrap 同时安装 `/usr/lib/tmpfiles.d/quant.conf`（`d /run/quant 1775 quant quant-agent -`，root:root 644）并 `systemd-tmpfiles --create`（/run/quant sticky 1775 防低信任域替换可信域 socket）
 - **迁移**：随 release 自动走 quant-alembic-wrapper（timeout+ON_ERROR_STOP+破坏性 DDL 门）
 
 ## 已知边界（2026-08-27 G4 实证）
@@ -104,7 +105,7 @@ sudo -n /usr/local/sbin/quant-svc start quant-feishu-bot@<bot_id>.service
 - **唯一装位通道**：wrapper 内容或 sudoers 模板变更后，**重跑 `deploy/scripts/bootstrap_server.sh`**（生产）/ `bootstrap_staging.sh`（彩排）——幂等纯加法，可增量重跑。手工 `sudo install` 单件直装 `/usr/local/sbin` = **违规操作**。
 - **为什么立此规**：wrapper 是 sudoers 白名单命令（改内容=改提权面），且**不进 release 管道**——仓库改了不等于机上生效。2026-10-12 实测 staging 与仓库基线**分叉 5 只**（缺 3：journal/dnf/ssh；旧版 2：pip-wrapper/hbcheck）——全是手工装位无机制所致：staging 彩排「价值削弱」（彩排绿了 prod 仍可能撞缺位）。
 - **双机都要跑**：staging 与 prod 同路径同权限同 sudoers，装位动作两边各跑一次（michael 通道）；装完 md5 核对三方一致（staging=prod=仓库）。
-- **规约前置**：三清单对齐（`bootstrap_server.sh` 装位清单 / 仓库 `wrappers/` 14 只 / sudoers 模板三别名成员）——清单互不一致时先对齐再立规，防止规约固化旧集。
+- **规约前置**：三口径对齐（`bootstrap_server.sh` 装位属主 13+2=15 只 / 仓库 `wrappers/` 15 只装位（16 含沙箱专用 `quant-hbfile`）/ sudoers 模板三别名成员 8/1/6=15 名）——清单互不一致时先对齐再立规，防止规约固化旧集。
 
 ### 新增检查的准入判据：必须能回答「守什么不变量」
 

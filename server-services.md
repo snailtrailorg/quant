@@ -15,6 +15,8 @@
 ## 单元形态
 - `ExecStart=/data/.../quant/bin/run-current -m src.…`；`WorkingDirectory=.../shared`（禁穿 server 链接——版本收敛断言前提）；`EnvironmentFile=shared/.env`
 - 单元变更只经发布管道 quant-install-units 通道（A06 波次：加单元须进波次清单）
+- 单元精确表（单元名 → 生效 User:Group 全量映射与校验）唯一真源 = deploy/wrappers/quant-install-units（本文不复制映射；现行 10 单元生效值以该表为准）
+- 低信任 launcher 常驻单元（固定 `User=quant` + `Group=quant-agent`）归 P0-4 首个启用 UDS 服务批交付并同批入 `deploy_waves` 与阶段 8 收敛断言，P0-1 不安装；可信域 UDS 由 `agent_platform.uds_launcher` 显式 `bind_uds`（`0660 quant:quant-agent`）+ `--fd` 交接，`/run/quant` 由 tmpfiles.d 声明 sticky `1775 quant:quant-agent`，禁 `uvicorn --uds`（强制 0666）
 
 ## 模板单元（按需启停）
 | 服务 | 当前实例 | 说明 |
