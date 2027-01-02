@@ -377,7 +377,8 @@ lock = Path("../server/requirements.lock").read_text(encoding="utf-8")
 assert re.search(r"^mcp==1\.25\.0 ", lock, re.M)
 route = Path("../server/tests/test_route_auth_gate.py").read_text(encoding="utf-8")
 assert "/ws/chat" not in route and "/ws/market" not in route
-assert launcher.rstrip().endswith("/bin/run-current -m src.agent_platform.uds_launcher %i")
+assert any(ln.rstrip().endswith("/bin/run-current -m src.agent_platform.uds_launcher %i")
+           for ln in launcher.splitlines() if ln.startswith("ExecStart="))
 PY
   local env out
   for env in quant-staging quant-prod; do
