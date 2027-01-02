@@ -26,7 +26,7 @@ from .token_broker import CredentialCheck, SessionAnchor  # M09 仅类型引用
 _logger = logging.getLogger("agent_platform.entry_gate")
 
 _FORBIDDEN_CLAIM_KEYS = frozenset({"peer_pid", "act", "client_id", "user_id"})
-_DEFAULT_BROKER_UDS = "/run/quant/agent-token-broker.sock"
+_DEFAULT_BROKER_UDS = peer_auth.SOCKET_PATHS["token_broker"]
 
 
 @dataclass(frozen=True)
@@ -94,8 +94,10 @@ def _raise_reason(reason: str) -> None:
 def authorize_entry(peer, cred_token, target, method, rpc_method) -> AuthorizedCall:
     if not isinstance(cred_token, str) or not cred_token:
         _raise_reason("cred_invalid")
+    # 当跳 M07 行选择：目标服务 socket + 服务端已解析 op/JSON-RPC 方法（凭证 claim 绝不入行选择）
     if not peer_auth.authorize_peer(peer, target, method, rpc_method):
         _raise_reason(vocab.PEER_DENIED_REASON)
+    # 下游绑定三元组只传给 M09.verify_credential 做 cred.aud/endpoint/rpc_method 等值校验
     expected_aud, expected_target_endpoint, expected_rpc_method = (
         peer_auth.normalize_target_triple(target, method, rpc_method)
     )

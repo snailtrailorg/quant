@@ -73,7 +73,7 @@ def test_run_uses_market_wide_rating_for_single_symbol(monkeypatch):
 def test_chat_tool_handles_bad_json_and_shows_conclusion(monkeypatch):
     """批211：chat 研判工具转接个股 AI 分析，非法 JSON→提示指定标的。"""
     import src.astock_analysis.stock_ai as sd
-    from src.web_api.routes.chat import _execute_readonly_tool
+    from src.agent_platform.mcp_gateway import _tool_impl
 
     seen = []
 
@@ -82,7 +82,7 @@ def test_chat_tool_handles_bad_json_and_shows_conclusion(monkeypatch):
         return "共进股份(通信设备) 收14.12 评分=0.500; 风险信号多于催化"
 
     monkeypatch.setattr(sd, "analyze_stock_text", _analyze)
-    out = _execute_readonly_tool("get_astock_analysis", "not-json")
+    out = _tool_impl("get_astock_analysis", {})
     assert seen == [] and "请告诉我要研判的标的" in out
-    out = _execute_readonly_tool("get_astock_analysis", '{"symbol":"共进股份"}')
+    out = _tool_impl("get_astock_analysis", {"symbol": "共进股份"})
     assert seen == ["共进股份"] and "评分" in out

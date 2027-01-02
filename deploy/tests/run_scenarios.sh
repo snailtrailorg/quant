@@ -202,17 +202,44 @@ wneg() {  # $1=desc $2=unit content $3=unit filename $4=expected stderr substrin
     echo "✗ W精确表$1失败: rc=$rc out=$out" >&2; WPASS=0
   fi
 }
-out=$(wprobe '[Unit]
+# D35 P0-4：12 键三元组正例（含 web-api 附加组、可信 launcher 与低信任 M17）
+out=$(wprobe "[Unit]
 Description=p1
 [Service]
 User=quant
-' 'quant-web-api@.service') || { echo "✗ W精确表正例1失败: $out" >&2; WPASS=0; }
+Group=quant
+SupplementaryGroups=quant-agent
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys /bin/true
+" 'quant-web-api@.service') || { echo "✗ W精确表正例1失败: $out" >&2; WPASS=0; }
 out=$(wprobe '[Unit]
 Description=p2
 [Service]
 User=quant
 Group=quant
 ' 'quant-celery-risk@.service') || { echo "✗ W精确表正例2失败: $out" >&2; WPASS=0; }
+out=$(wprobe "[Unit]
+Description=p3
+[Service]
+User=quant
+Group=quant-agent
+EnvironmentFile=$ROOT/shared/.env
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys /bin/true
+" 'quant-agent-launcher@.service') || { echo "✗ W精确表 launcher 正例失败: $out" >&2; WPASS=0; }
+out=$(wprobe "[Unit]
+Description=p3b
+[Service]
+User=quant
+Group=quant
+SupplementaryGroups=quant-agent
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys /bin/true
+" 'quant-web-api@.service') || { echo "✗ W精确表 web-api 正例失败: $out" >&2; WPASS=0; }
+out=$(wprobe '[Unit]
+Description=p4
+[Service]
+User=quant-agent
+Group=quant-agent
+Environment=QUANT_AGENT_PEER_DENIED_REASON=peer_denied
+' 'quant-agent-orchestrator.service') || { echo "✗ W精确表 M17 正例失败: $out" >&2; WPASS=0; }
 wneg "负例缺User" '[Service]
 Group=quant
 ' 'quant-web-api@.service' "缺 'User='"
@@ -227,6 +254,34 @@ wneg "负例Group=quant-agent" '[Service]
 User=quant
 Group=quant-agent
 ' 'quant-web-api@.service' "Group 生效值不符"
+wneg "负例web-api缺附加组" '[Service]
+User=quant
+Group=quant
+' 'quant-web-api@.service' "SupplementaryGroups 生效值不符"
+wneg "负例∅夹带附加组" '[Service]
+User=quant
+Group=quant
+SupplementaryGroups=quant-agent
+' 'quant-celery-risk@.service' "夹带额外组"
+wneg "负例launcher缺EnvironmentFile" '[Service]
+User=quant
+Group=quant-agent
+' 'quant-agent-launcher@.service' "缺 EnvironmentFile"
+wneg "负例launcher缺密钥目录" "[Service]
+User=quant
+Group=quant-agent
+EnvironmentFile=$ROOT/shared/.env
+" 'quant-agent-launcher@.service' "缺 QUANT_AGENT_KEY_DIR"
+wneg "负例web-api缺密钥目录" '[Service]
+User=quant
+Group=quant
+SupplementaryGroups=quant-agent
+' 'quant-web-api@.service' "缺 QUANT_AGENT_KEY_DIR"
+wneg "负例M17占位未替换" '[Service]
+User=quant-agent
+Group=quant-agent
+@QUANT_AGENT_PEER_ENV@
+' 'quant-agent-orchestrator.service' "占位未替换"
 wneg "负例重复User" '[Service]
 User=quant
 User=root
@@ -424,7 +479,8 @@ seed_baseline
 mkdir -p "$ROOT/releases/$R_ORPHAN/src"        # 模拟上次中断的半截 staged（无 .deployed）
 echo "partial" > "$ROOT/releases/$R_ORPHAN/src/x.py"
 # GC keep-N 自证道具（双盲审修补: 数组切片删最旧）: 5 个旧已部署版 + 基线 = 6 个非当前候选，
-# keep=5（当前占 1 名额）→ 恰删字典序最旧两（dd1/dd2），留 dd3-dd5+基线+当前
+# keep=deploy_keep_releases=3（all.yml:57；当前占 1 名额 → 保留 2 个最近旧版）
+# → 恰删字典序最旧四（dd1-dd4），留 dd5+基线+当前（共 3）
 for i in 1 2 3 4 5; do
   mkdir -p "$ROOT/releases/20260826000$i-0000dd$i"
   touch "$ROOT/releases/20260826000$i-0000dd$i/.deployed"
@@ -437,11 +493,11 @@ S5=$?
 echo "  rc=$S5（期望零）"
 [ $S5 -eq 0 ] || { FAILED=$((FAILED + 1)); tail -30 "$LOGDIR/s5.log"; }
 check "S5: 孤儿 staged 已被 GC" test ! -e "$ROOT/releases/$R_ORPHAN"
-check "S5: 基线版保留（N=5 内）" test -d "$ROOT/releases/$R_BASE"
+check "S5: 基线版保留（keep=3 内）" test -d "$ROOT/releases/$R_BASE"
 check "S5: server 链接 → $R_NEW" test "$(link_id)" = "$R_NEW"
 check "S5: alembic 版本表到 head（真 PG 链路）" bash -c "psql -U quant -h 127.0.0.1 -d quant -tAc 'select version_num from sbx_deploy.alembic_version' | grep -qx 0001"
-check "S5: keep-N 删最旧两（dd1/dd2）" bash -c "test ! -e '$ROOT/releases/202608260001-0000dd1' && test ! -e '$ROOT/releases/202608260002-0000dd2'"
-check "S5: keep-N 留 dd3-dd5+基线+当前（共 5）" bash -c "test -d '$ROOT/releases/202608260003-0000dd3' && test -d '$ROOT/releases/202608260004-0000dd4' && test -d '$ROOT/releases/202608260005-0000dd5' && test -d '$ROOT/releases/$R_BASE' && test -d '$ROOT/releases/$R_NEW'"
+check "S5: keep-N 删最旧四（dd1-dd4）" bash -c "test ! -e '$ROOT/releases/202608260001-0000dd1' && test ! -e '$ROOT/releases/202608260002-0000dd2' && test ! -e '$ROOT/releases/202608260003-0000dd3' && test ! -e '$ROOT/releases/202608260004-0000dd4'"
+check "S5: keep-N 留 dd5+基线+当前（共 3）" bash -c "test -d '$ROOT/releases/202608260005-0000dd5' && test -d '$ROOT/releases/$R_BASE' && test -d '$ROOT/releases/$R_NEW'"
 [ $S5 -eq 0 ] && scenario_row 5 "中断残留GC" "零" "$S5" "PASS" || scenario_row 5 "中断残留GC" "零" "$S5" "FAIL"
 fi
 

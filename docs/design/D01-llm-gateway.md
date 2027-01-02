@@ -55,8 +55,8 @@ gateway.reload_models() -> None
 
 - `chat`：全 provider 失败时既有 `content=""`、`usage={"error": "所有 provider 不可用"}` 逐字不变，并新增 `failure=LLMFailureSignal()`。
 - `chat_stream_signaled`：正常产出 `str` delta；全 provider 失败末帧产出且仅产出一次 `LLMFailureSignal`，成功流不产出信号。
-- `chat_stream`：旧链包装 `chat_stream_signaled`，在输出边界将 `LLMFailureSignal.detail` 还原为既有 `"（所有 provider 不可用）"` 文案帧；`web_api/routes/chat.py`、`scheduler/tasks.py`、`alert_notify/runbook.py` 三处旧链 consumer-visible 行为逐字冻结。
-- `LLMFailureSignal` 类型与 `reason` 字面量由 `gateway.py` 单源定义（D01 核心，不进 M04 智能体词表）；P0-4 M13 代理按类型映射 `503 FAIL_CLOSED` 并留痕，禁按文案匹配。
+- `chat_stream`：包装 `chat_stream_signaled`，在输出边界将 `LLMFailureSignal.detail` 还原为 `"（所有 provider 不可用）"` 文案帧；`scheduler/tasks.py`、`alert_notify/runbook.py` 与 IM 过渡消费者 `im_bot/handlers.py` 消费此接口。
+- `LLMFailureSignal` 类型与 `reason` 字面量由 `gateway.py` 单源定义（D01 核心，不进 M04 智能体词表）；Web 通道经 M20→M17→M13 `proxy_chat_stream` 消费 `chat_stream_signaled`，按类型映射 `503 FAIL_CLOSED` 并留痕，禁按文案匹配。
 - `embed()` 走 bge-m3 独立 worker 进程，不经本网关。
 
 ## 3. 模型配置与路由容灾

@@ -32,12 +32,30 @@ _A06 = _REPO / "docs" / "architecture" / "A06-部署管道架构.md"
 
 # 抽核行（强断言样本）: (输入名片段, 消费者 path 尾段, 行锚, 该行±50 行窗口必含词)
 _STRONG_SPOT_CHECKS = [
-    ("requirements.lock", "quant-pip-wrapper", 84, "requirements.lock"),   # 批191 校准（DEV 段删除后行移）
-    ("deploy_slices", "release.yml", 189, "deploy_slices"),   # 批247 +16 行（venv_python preflight）
-    ("sudoers", "bootstrap.yml", 41, "sudoers-quant-deploy.j2"),
-    ("deploy_hub_md_providers", "release.yml", 283, "deploy_hub_md_providers"),  # 批247 +31 行
-    ("schema_expectations", "test_deploy_blast_radius.py", 23, "schema_expectations"),
-    ("deploy_markets", "server/src/md_hub/main.py", 414, "deploy_markets"),  # 批192d D32 部署分片
+    ("requirements.lock", "quant-pip-wrapper", 86, "requirements.lock"),
+    ("deploy_slices", "release.yml", 273, "deploy_slices"),
+    ("sudoers", "bootstrap.yml", 43, "sudoers-quant-deploy.j2"),
+    ("deploy_hub_md_providers", "release.yml", 361, "deploy_hub_md_providers"),
+    ("schema_expectations", "test_deploy_blast_radius.py", 38, "schema_expectations"),
+    ("deploy_markets", "server/src/md_hub/main.py", 99, "deploy_markets"),
+    ("run-current-agent", "d35_p0_4_acceptance.sh", 372, "PYTHONPATH"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 336, "scripts/agent_peer_env.sh"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 364, "@QUANT_AGENT_PEER_ENV@"),
+    ("UNIT_TABLE", "release.yml", 173, "UNIT_TABLE"),
+    ("UNIT_TABLE", "run_scenarios.sh", 227, "quant-agent-launcher@.service"),
+    ("QUANT_AGENT_PEER_DENIED_REASON", "orchestrator.py", 36, "PEER_DENIED_REASON"),
+    ("QUANT_AGENT_PEER_DENIED_REASON", "d35_p0_4_acceptance.sh", 97, "quant-agent-orchestrator.service.d"),
+    ("shared/.env", "quant-alembic-wrapper", 75, "shared/.env"),
+    ("切片清单", "release.yml", 499, "server_changed"),
+]
+
+# P0-4 新增行锚逐行精确断言（不用 ±50 窗口，防锚漂到邻近断言仍假绿）
+_P04_EXACT_ANCHORS = [
+    ("run-current-agent", "d35_p0_4_acceptance.sh", 372, "PYTHONPATH"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 336, "scripts/agent_peer_env.sh"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 364, "@QUANT_AGENT_PEER_ENV@"),
+    ("UNIT_TABLE", "run_scenarios.sh", 227, "quant-agent-launcher@.service"),
+    ("QUANT_AGENT_PEER_DENIED_REASON", "d35_p0_4_acceptance.sh", 97, "quant-agent-orchestrator.service.d"),
 ]
 
 
@@ -148,7 +166,7 @@ class TestAnchorsSubstantive:
     @pytest.mark.parametrize(
         "input_kw,path_tail,line,needle",
         _STRONG_SPOT_CHECKS,
-        ids=[s[0] for s in _STRONG_SPOT_CHECKS],
+        ids=[f"{s[0]}-{s[2]}" for s in _STRONG_SPOT_CHECKS],
     )
     def test_spot_anchor_window(self, input_kw, path_tail, line, needle):
         rows = _table_rows(_extract_section(_read_a06()))
@@ -164,3 +182,18 @@ class TestAnchorsSubstantive:
         assert needle in window, (
             f"[{row[0]}] {path_tail}:{line} ±50 行窗口未见锚词 {needle!r}（锚已漂移）"
         )
+
+    @pytest.mark.parametrize(
+        "input_kw,path_tail,line,needle",
+        _P04_EXACT_ANCHORS,
+        ids=[f"exact-{s[0]}-{s[2]}" for s in _P04_EXACT_ANCHORS],
+    )
+    def test_p04_exact_anchor_line(self, input_kw, path_tail, line, needle):
+        rows = _table_rows(_extract_section(_read_a06()))
+        matched = [r for r in rows if input_kw in r[0] and path_tail in r[2]]
+        assert matched, f"§11 找不到行: 输入含 {input_kw} 且消费者含 {path_tail}"
+        refs = [(rp, ln) for rp, ln in _consumer_refs(matched[0][2])
+                if rp.endswith(path_tail) and ln == line]
+        assert refs, f"[{matched[0][0]}] 消费者列缺 {path_tail}:{line} 精确锚"
+        actual = _resolve(refs[0][0]).read_text(encoding="utf-8").splitlines()[line - 1]
+        assert needle in actual, f"{path_tail}:{line} 锚行已漂移: {actual.strip()[:120]!r}"

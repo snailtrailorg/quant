@@ -6,6 +6,8 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=quant
+# D35 P0-4：可信通道单元经授权附加组取得 M17 socket 粗可达（真实授权=M07 内核单元白名单）
+SupplementaryGroups=quant-agent
 WorkingDirectory=/data/websites/snailtrail.cc/quant/shared
 EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
 Environment=QUANT_LOG_SOURCE=web-api
@@ -17,7 +19,9 @@ Environment=QUANT_DB_STMT_TIMEOUT_MS=10000
 Environment=QUANT_DB_IDLE_TX_TIMEOUT_MS=60000
 # 批14：graceful 2s——SSE 永久 in-flight 必烧满窗（客户端自愈重连,2s 足矣,盲审 A-P1-1②）；
 # 注意此窗封顶所有 in-flight 请求（超 2s 的合法长请求重启时刻被掐——部署窗内影响≈0,有意取舍）
-ExecStart=/data/websites/snailtrail.cc/quant/bin/run-current -m uvicorn src.web_api.main:app --host 127.0.0.1 --port 8001 --timeout-graceful-shutdown 2
+# D35 P0-4：M27 在 web_api 同进程签发 UserRequestToken，经 ExecStart env 注入 M28 密钥目录
+# （EnvironmentFile= 优先级高于 Environment=，故用 env 前缀保证不被 shared/.env 覆盖）
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=/data/websites/snailtrail.cc/quant/shared/agent_keys /data/websites/snailtrail.cc/quant/bin/run-current -m uvicorn src.web_api.main:app --host 127.0.0.1 --port 8001 --timeout-graceful-shutdown 2
 Restart=on-failure
 RestartPreventExitStatus=78
 RestartSec=5

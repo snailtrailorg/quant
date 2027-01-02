@@ -7,7 +7,7 @@
     "dev": "vite --port 5173",
     "build": "vite build",
     "preview": "vite preview",
-    "prebuild": "bash ../scripts/check-tokens.sh && node scripts/check-locales.mjs && node scripts/test-coldiff.mjs && node scripts/check-orphans.mjs && node scripts/check-missing-keys.mjs && node scripts/check-pageshell.mjs && node tests/test-localized.mjs && node tests/test-factor-labels.mjs && node tests/test-event-source-config.mjs && node tests/test-auth-401.mjs",
+    "prebuild": "bash ../scripts/check-tokens.sh && node scripts/check-locales.mjs && node scripts/test-coldiff.mjs && node scripts/check-orphans.mjs && node scripts/check-missing-keys.mjs && node scripts/check-pageshell.mjs && node tests/test-localized.mjs && node tests/test-factor-labels.mjs && node tests/test-event-source-config.mjs && node tests/test-auth-401.mjs && node tests/test-d35-p04-chat.mjs",
     "verify:csp": "node scripts/verify-csp.mjs"
   },
   "dependencies": {

@@ -47,6 +47,7 @@ mkdir -p "$SBX/dbro"
 # 批189（0189）：hub 期望集道具由数字 id 改为接口 code（dbro 新态输出 code|provider）——
 # 仍保持单行（沙箱彩排只需一个 hub 实例）；缺=沙箱 release 全在 preflight dbro hub 处中止。
 printf 'md-xtp|xtp\n' > "$SBX/dbro/hub.out"
+: > "$SBX/dbro/td.out"     # 批188 td_exec 波次采集道具（空=沙箱无在跑 TD 实例）
 
 # --- 2) staging 基线（__SBX_ROOT__ 占位符替换为实际沙箱根） ---
 cp -a "$FIX/." "$STAGE/"
@@ -70,7 +71,7 @@ cp "$HERE/../../server/deps/"*.whl "$STAGE/deps/"
 # 但基线只有 requirements.txt ⇒ 基线发布 rsync code 23 中止（整套六场景自 2026-09-29 起全红）。
 # 补占位 lock：**注释-only ⇒ pip `--dry-run --require-hashes` rc=0**（已实测），
 # 不引网络/不锁真实依赖（沙箱所验的是同步/pip **通道**，非真装）。
-printf '# 沙箱占位 lock（make_sandbox_root 生成；注释-only ⇒ pip --require-hashes 空装成功）\n' \
+printf '# 沙箱占位 lock（make_sandbox_root 生成；注释-only ⇒ pip --require-hashes 空装成功）\n# vnpy_xtp-1.0.0-cp312-cp312（批247 跨 ABI 回滚形态闸的沙箱 ABI 锚；注释不参与 pip 解析）\n' \
   > "$STAGE/requirements.lock"
 grep -rl '__SBX_ROOT__' "$STAGE" | while IFS= read -r f; do
   sed -i "s|__SBX_ROOT__|$ROOT|g" "$f"

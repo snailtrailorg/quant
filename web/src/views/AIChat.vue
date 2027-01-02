@@ -3,7 +3,10 @@
     <template #header>
       <div style="display: flex; justify-content: space-between; align-items: center">
         <span>{{ t('chat.title') }}</span>
-        <el-tag>{{ t('chat.tag') }}</el-tag>
+        <div style="display: flex; align-items: center; gap: var(--sp-2)">
+          <el-switch v-model="streamMode" active-text="流式" />
+          <el-tag>{{ t('chat.tag') }}</el-tag>
+        </div>
       </div>
     </template>
     <div class="chat-body" ref="body">
@@ -35,7 +38,8 @@
 import { ref, nextTick, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Promotion } from '@element-plus/icons-vue'
-import { chat } from '../api'
+import api, { apiErr } from '../api'
+import { isLoginExpired401 } from '../auth401.js'
 
 const { t } = useI18n()
 const messages = ref([
@@ -46,12 +50,13 @@ const loading = ref(false)
 const sending = ref(false)
 const body = ref(null)
 const streamingText = ref('')
+const conversationId = ref(null)
+// 默认 /api/chat（工具 + conversation_id 续聊）；流式开关切 /ws/chat 零工具纯文本流
+const streamMode = ref(false)
 let ws = null
 
 const scroll = () => nextTick(() => { if (body.value) body.value.scrollTop = body.value.scrollHeight })
 
-// P2-12：mini Markdown 渲染（零依赖—— fenced code/inline code/bold/表格式行）。只读助手,
-// 内容源为 LLM 输出经后端只读工具——v-html 前做 HTML 转义防注入。
 const esc = (x) => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 const renderMd = (src) => {
   const parts = String(src ?? '').split(/```/)
@@ -60,7 +65,6 @@ const renderMd = (src) => {
     let h = esc(seg)
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
       .replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-    // 表格行（连续 | 行成组,非表格行不裹进 table——A-P2-13 修正非法嵌套）
     const outRows = []
     let tbl = []
     const flush = () => { if (tbl.length) { outRows.push('<table class="md-tab">' + tbl.join('') + '</table>'); tbl = [] } }
@@ -73,14 +77,65 @@ const renderMd = (src) => {
     return outRows.join('<br>')
   }).join('')
 }
-// P2-12：停止生成（关闭 WS 流）
 const onStop = () => { try { ws?.close() } catch {} loading.value = false }
-
 onUnmounted(() => { if (ws) { ws.close(); ws = null } })
 
-const onSend = async () => {
+const fail = (e) => {
+  console.error('[D35 P0-4 chat]', e)
+  const code = e?.code
+  if (e?.status === 401 || e?.statusCode === 401) {
+    if (code && isLoginExpired401(code)) { localStorage.removeItem('token'); window.location.href = '/login' }
+  }
+  messages.value.push({ role: 'assistant', content: apiErr(e, t('chat.failed')) })
+}
+
+const openStream = (token, text, retries = 2) => new Promise((resolve, reject) => {
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  let done = false
+  let attempt = 0
+  let businessError = null
+  const start = () => {
+    ws = new WebSocket(`${protocol}//${location.host}/ws/chat?token=${encodeURIComponent(token)}`)
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ content: text, conversation_id: conversationId.value }))
+    }
+    ws.onmessage = (e) => {
+      let data
+      try { data = JSON.parse(e.data) } catch { done = true; resolve(false); return }
+      if (data && (data.detail || data.code)) { businessError = data; done = true; try { ws?.close() } catch {}; return }
+      if (data && data.done) { done = true; resolve(true); return }
+      if (data && typeof data.delta === 'string') { streamingText.value += data.delta; scroll() }
+    }
+    ws.onerror = () => { console.error('[D35 P0-4 chat] WS 传输错误') }
+    ws.onclose = (ev) => {
+      if (businessError) { reject(businessError); return }
+      if (done) { resolve(true); return }
+      // 1006 仅作传输层有界重试；绝不把缺码喂 isLoginExpired401
+      if (ev.code === 1006 && attempt < retries) {
+        attempt += 1
+        setTimeout(start, 300 * attempt)
+        return
+      }
+      console.error('[D35 P0-4 chat] WS 关闭', ev.code)
+      resolve(false)
+    }
+    setTimeout(() => { if (!done) { try { ws?.close() } catch {} } }, 60000)
+  }
+  start()
+})
+
+// 工具查询走 /api/chat（M14/M16 五只读工具 + conversation_id 续聊），非 WS 失败回退
+const sendTool = async (text) => {
+  const res = await api.post('/chat', { content: text, conversation_id: conversationId.value })
+  if (res && typeof res.conversation_id === 'string') conversationId.value = res.conversation_id
+  return res?.content || ''
+}
+
+const onSend = async (opts = {}) => {
   const text = input.value.trim()
   if (!text || sending.value) return
+  const token = localStorage.getItem('token')
+  if (!token) { fail({ detail: t('chat.failed') }); return }
   sending.value = true
   messages.value.push({ role: 'user', content: text })
   input.value = ''
@@ -88,51 +143,30 @@ const onSend = async () => {
   streamingText.value = ''
   scroll()
   try {
-    // P2-10：优先 WS 流式，fallback POST
-    const token = localStorage.getItem('token')
-    if (token && window.WebSocket) {
-      await new Promise((resolve) => {
-        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-        ws = new WebSocket(`${protocol}//${location.host}/ws/chat`)
-        let connected = false
-        ws.onopen = () => {
-          connected = true
-          ws.send(JSON.stringify({ type: 'auth', token }))
-          ws.send(JSON.stringify({ messages: [{ role: 'user', content: text }] }))
-        }
-        ws.onmessage = (e) => {
-          if (e.data === '[DONE]') { ws.close(); ws = null; resolve() }
-          else { streamingText.value += e.data; scroll() }
-        }
-        ws.onerror = () => { if (!connected) resolve() }
-        ws.onclose = () => { resolve() }
-        setTimeout(() => { if (ws && ws.readyState === 1) {} else resolve() }, 25000)
-      }).then(() => {
-        if (streamingText.value) {
-          messages.value.push({ role: 'assistant', content: streamingText.value })
-          streamingText.value = ''
-        } else {
-          throw new Error('ws 空')
-        }
-      }).catch(async () => {
-        // fallback POST
-        const res = await chat(text)
-        messages.value.push({ role: 'assistant', content: res.reply })
-      })
+    if (opts.tool || !streamMode.value) {
+      const reply = await sendTool(text)
+      messages.value.push({ role: 'assistant', content: reply || t('chat.failed') })
     } else {
-      const res = await chat(text)
-      messages.value.push({ role: 'assistant', content: res.reply })
+      if (!window.WebSocket) { fail({ detail: t('chat.failed') }); return }
+      // 浏览器读不到 WS 握手拒绝体：开 WS 前经同键 HTTP GET /api/runbook 预检取 {detail, code}
+      try { await api.get('/runbook') } catch (e) { fail(e); return }
+      const ok = await openStream(token, text)
+      if (ok && streamingText.value) {
+        messages.value.push({ role: 'assistant', content: streamingText.value })
+        streamingText.value = ''
+      } else if (!ok) {
+        throw new Error('WS 流未完成')
+      }
     }
   } catch (e) {
-    console.error(e)
-    messages.value.push({ role: 'assistant', content: t('chat.failed') })
+    fail(e)
   } finally {
     loading.value = false
     sending.value = false
     scroll()
   }
 }
-const quick = q => { input.value = q; onSend() }
+const quick = q => { input.value = q; onSend({ tool: true }) }
 </script>
 
 <style scoped>

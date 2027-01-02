@@ -122,8 +122,6 @@ export const deleteProxyBinding = (consumer) =>
 export const probeProxy = (name, target) =>
   api.post(`/proxies/${encodeURIComponent(name)}/probe`, target ? { target } : {})
 
-export const chat = message => api.post('/chat', { message })
-
 export const getLLMModels = () => api.get('/llm-models')
 export const createLLMModel = (data) => api.post('/llm-models', data)
 export const updateLLMModel = (id, data) => api.post(`/llm-models/${id}`, data)

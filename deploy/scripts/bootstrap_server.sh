@@ -47,9 +47,10 @@ install -m 755 -o root -g root \
   /usr/local/sbin/
 install -m 755 -o quant -g quant "$SRC/quant-dbro" "$SRC/quant-hbcheck" /usr/local/sbin/
 
-echo "== 5 bin/run-current + releases/（deploy 属主）=="
+echo "== 5 bin/run-current + bin/run-current-agent + releases/（deploy 属主）=="
 mkdir -p "$Q/bin" "$Q/releases" "$Q/var"
 install -m 755 -o root -g root "$SRC/run-current" "$Q/bin/run-current"
+install -m 755 -o root -g root "$SRC/run-current-agent" "$Q/bin/run-current-agent"
 chown deploy:deploy "$Q/releases" "$Q/var"
 # 首版回滚锚（六跑实锤）：手工 init 版无 .deployed 标记——阶段 6-8 失败时回滚目标
 # 断言拒（"未经完整发布"），翻转后悬空。init 是合法已部署态，此处补标记。

@@ -51,10 +51,54 @@ class PeerWhitelistRow:
     allowed_targets: tuple[tuple[str, str, str | None], ...] = ()
 
 
-# P0-2 白名单：仅按本批真实落地并实测的验收探针 UDS 对象（类① M09 / 类② M25）增行；
-# 无运行期业务监听，P0-4 启用批以真实服务对象行替换并退役探针行。
-# 探针单元由 deploy/tests/d35_p0_2_acceptance.sh 以真实 systemd 身份运行。
+# socket 路径 ↔ launcher 实例 ↔ 白名单 target 唯一声明（P0-4）
+SOCKET_PATHS: dict[str, str] = {
+    "token_broker": "/run/quant/agent-token-broker.sock",
+    "session": "/run/quant/agent-session.sock",
+    "llm_proxy": "/run/quant/agent-llm-proxy.sock",
+    "mcp_gateway": "/run/quant/agent-mcp-gateway.sock",
+    "orchestrator": "/run/quant/agent-orchestrator.sock",
+}
+
+# M07 白名单 target 文件名唯一派生自 SOCKET_PATHS（避免第二份 socket 名字符串）
+SOCKET_NAMES: dict[str, str] = {k: os.path.basename(v) for k, v in SOCKET_PATHS.items()}
+
+# systemd 单元名唯一声明（与 deploy/inventory/group_vars/* deploy_waves.agent_infra 等值）
+UNIT_NAMES: dict[str, str] = {
+    "token_broker": "quant-agent-launcher@token-broker.service",
+    "session": "quant-agent-launcher@session.service",
+    "llm_proxy": "quant-agent-launcher@llm-proxy.service",
+    "mcp_gateway": "quant-agent-launcher@mcp-gateway.service",
+    "orchestrator": "quant-agent-orchestrator.service",
+    "web_api": "quant-web-api@quant.service",
+}
+
+# 生产可签发目标三元组集合（M09 exchange_for_handle allowed_targets 与 mint_credential 交集同源）
+# 生产可签发目标三元组：凭证一目标一请求，经 M17 透传的最终下游 socket（M17 自身仅类③ peer 门）
+_PROD_TARGETS: tuple[tuple[str, str, str | None], ...] = (
+        (SOCKET_NAMES["session"], "POST", "open_session"),
+        (SOCKET_NAMES["session"], "POST", "continue_session"),
+        (SOCKET_NAMES["session"], "POST", "sanitize_context"),
+    (SOCKET_NAMES["llm_proxy"], "POST", "proxy_chat"),
+    (SOCKET_NAMES["llm_proxy"], "POST", "proxy_chat_stream"),
+    (SOCKET_NAMES["llm_proxy"], "POST", "proxy_reload_config"),
+    (SOCKET_NAMES["llm_proxy"], "POST", "proxy_test_model"),
+    (SOCKET_NAMES["mcp_gateway"], "POST", "tools/list"),
+    (SOCKET_NAMES["mcp_gateway"], "POST", "tools/call"),
+)
+
+_WEB = UNIT_NAMES["web_api"]
+_ORCH = UNIT_NAMES["orchestrator"]
+_BROKER = UNIT_NAMES["token_broker"]
+_SESSION = UNIT_NAMES["session"]
+_LLM = UNIT_NAMES["llm_proxy"]
+_MCP = UNIT_NAMES["mcp_gateway"]
+
+# 白名单按真实调用对象落地批次增行；P0-2 三条探针行保留为验收专用受控例外
+# （allowed_targets 仅 agent-p02-target.sock，不含生产 socket 与生产方法；探针单元仅 root 经
+#  deploy/tests/d35_p0_2_acceptance.sh 创建，peer_unit ∉ UNIT_TABLE ∪ deploy_waves）。
 WHITELIST: tuple[PeerWhitelistRow, ...] = (
+    # — 验收专用行（P0-2，不对应生产单元）—
     PeerWhitelistRow(
         "quant-p02-token-client.service", "agent-token-broker.sock", "POST", None,
         (("agent-p02-target.sock", "POST", None),),
@@ -67,6 +111,27 @@ WHITELIST: tuple[PeerWhitelistRow, ...] = (
         "quant-p02-entry-client.service", "agent-p02-target.sock", "POST", None,
         (),
     ),
+    # — P0-4 类① 凭证签发编排（M27 于 Web 入口进程；POST 行 rpc_method=None，
+    #    仅 JSON-RPC 目标方法入 rpc_method 行选择，见 §2「凭证 claim 绝不入行选择」）—
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["token_broker"], "POST", None, _PROD_TARGETS),
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["mcp_gateway"], "POST", None, _PROD_TARGETS),
+    # — P0-4 类② 凭证消费（M25 于各目标服务同进程调 UDS verify_credential；行选择键=M25 单元/M09/POST）—
+    PeerWhitelistRow(_SESSION, SOCKET_NAMES["token_broker"], "POST", None, ()),
+    PeerWhitelistRow(_LLM, SOCKET_NAMES["token_broker"], "POST", None, ()),
+    PeerWhitelistRow(_MCP, SOCKET_NAMES["token_broker"], "POST", None, ()),
+    # — P0-4 Web → M12 会话（类②，服务端解析 op 入行选择）与 → M17 类③ 编排器（service POST 行，rpc=None）—
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["session"], "POST", "open_session", ()),
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["session"], "POST", "continue_session", ()),
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["session"], "POST", "sanitize_context", ()),
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["orchestrator"], "POST", None, ()),
+    # — P0-4 Web → M13 模型配置重载/连通性探测（类②直连；op 入行选择）—
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["llm_proxy"], "POST", "proxy_reload_config", ()),
+    PeerWhitelistRow(_WEB, SOCKET_NAMES["llm_proxy"], "POST", "proxy_test_model", ()),
+    # — P0-4 低信任 M17 → M13 模型面 / M16 工具面（类②，服务端解析方法入行选择）—
+    PeerWhitelistRow(_ORCH, SOCKET_NAMES["llm_proxy"], "POST", "proxy_chat", ()),
+    PeerWhitelistRow(_ORCH, SOCKET_NAMES["llm_proxy"], "POST", "proxy_chat_stream", ()),
+    PeerWhitelistRow(_ORCH, SOCKET_NAMES["mcp_gateway"], "POST", "tools/list", ()),
+    PeerWhitelistRow(_ORCH, SOCKET_NAMES["mcp_gateway"], "POST", "tools/call", ()),
 )
 
 _LIB_CACHE = None

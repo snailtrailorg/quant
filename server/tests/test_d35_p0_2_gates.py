@@ -43,11 +43,61 @@ DAG = {
         "data_platform/agent_event_vocab.py", "data_platform/perms.py",
         "agent_platform/peer_auth.py", "agent_platform/token_broker.py",
     },
-    # M12（P0-3）：§1 M12 允许边集合；本批实际只 import M00/M01/M05/M25（严格子集，不启 M08）
+    # M12（P0-3 / P0-4 增类② UDS 监听）：本批实际 import M00/M01/M05/M08/M25（严格子集）
     "agent_platform/session_service.py": {
         "quant_common/agent_dto.py", "quant_common/errors.py",
-        "data_platform/perms.py", "data_platform/agent_store.py",
+        "data_platform/agent_store.py",
         "agent_platform/uds_launcher.py", "agent_platform/entry_gate.py",
+    },
+    # P0-4 M13–M17/M20/M27：§1 允许边集合（含经登记的非 D35 层1/核心边）
+    "agent_platform/agent_tool_registry.py": {
+        "data_platform/agent_event_vocab.py", "data_platform/perm_registry.py",
+    },
+    "agent_platform/tools_digest_payload.py": {
+        "quant_common/agent_dto.py", "quant_common/jcs.py",
+    },
+    "agent_platform/hmac_identity.py": {
+        "agent_platform/tools_digest_payload.py",
+        "quant_common/agent_dto.py", "quant_common/jcs.py",
+    },
+    "agent_platform/credential_bootstrap.py": {
+        "agent_platform/agent_tool_registry.py", "agent_platform/peer_auth.py",
+        "agent_platform/token_broker.py", "agent_platform/uds_launcher.py",
+        "data_platform/agent_event_vocab.py",
+        "quant_common/agent_dto.py", "quant_common/errors.py",
+    },
+    # M17 仅 M01/M07 + stdlib（AST 白名单守门另见 test_d35_p0_4_*.py）
+    "agent_platform/orchestrator.py": {
+        "agent_platform/peer_auth.py", "quant_common/errors.py",
+    },
+    "agent_platform/mcp_gateway.py": {
+        "agent_platform/agent_tool_registry.py", "agent_platform/entry_gate.py",
+        "agent_platform/peer_auth.py",
+        "agent_platform/tools_digest_payload.py", "agent_platform/uds_launcher.py",
+        "data_platform/agent_event_vocab.py", "data_platform/config_store.py",
+        "data_platform/perms.py",
+        "quant_common/agent_dto.py", "quant_common/errors.py", "quant_common/jcs.py",
+    },
+    "agent_platform/llm_proxy.py": {
+        "agent_platform/entry_gate.py", "agent_platform/peer_auth.py",
+        "agent_platform/uds_launcher.py", "data_platform/config_store.py",
+        "llm_gateway/gateway.py",
+        "quant_common/agent_dto.py", "quant_common/crypto.py", "quant_common/errors.py",
+    },
+    "web_api/routes/chat.py": {
+        "agent_platform/credential_bootstrap.py", "agent_platform/peer_auth.py",
+        "agent_platform/uds_launcher.py",
+        "data_platform/config_store.py", "data_platform/perms.py",
+        "quant_common/errors.py",
+    },
+    "web_api/auth.py": {
+        "data_platform/audit.py", "data_platform/db.py", "data_platform/perms.py",
+        "data_platform/settings.py", "quant_common/crypto.py", "quant_common/errors.py",
+    },
+    "web_api/models.py": set(),
+    "data_platform/config_store.py": {
+        "data_platform/db.py", "data_platform/iface_store.py", "data_platform/jsonb.py",
+        "quant_common/crypto.py",
     },
 }
 _SQL_OWNERS = {
@@ -57,7 +107,7 @@ _SQL_OWNERS = {
 }
 
 
-_REPO_PKGS = {"quant_common", "data_platform", "agent_platform"}
+_REPO_PKGS = {"quant_common", "data_platform", "agent_platform", "llm_gateway"}
 
 
 def _mod_refs(src: str, rel: str) -> set[str]:
@@ -92,11 +142,19 @@ def _mod_refs(src: str, rel: str) -> set[str]:
     return out
 
 
+# 核心集外允许边（D35 模块契约 §3 M13 唯一例外，登记为白名单而非把核心纳入 D35 DAG）
+# P0-4 声明边：M13→核心 LLMFailureSignal/chat_stream_signaled；M20 解码边界读 M04 PEER_DENIED_REASON
+_EXTRA_ALLOWED = {
+    "agent_platform/llm_proxy.py": {"llm_gateway/gateway.py"},
+    "web_api/routes/chat.py": {"data_platform/agent_event_vocab.py"},
+}
+
+
 def _dag_violations(sources: dict[str, str]) -> list[str]:
     out = []
     for rel, allowed in DAG.items():
         for ref in sorted(_mod_refs(sources[rel], rel)):
-            if ref != rel and ref not in allowed:
+            if ref != rel and ref not in allowed and ref not in _EXTRA_ALLOWED.get(rel, set()):
                 out.append(f"{rel} -> {ref} 越出 §1 DAG")
     return out
 
@@ -144,6 +202,12 @@ class TestOwnershipAndDag:
             ("agent_platform/peer_auth.py", "from src.data_platform.agent_event_vocab import PEER_DENIED_REASON"),
             ("agent_platform/session_service.py", "from src.data_platform.agent_event_vocab import MESSAGE_ROLES"),
             ("agent_platform/session_service.py", "from src.quant_common.redis_client import get_redis"),
+            ("agent_platform/mcp_gateway.py", "from src.agent_platform import token_broker"),
+            ("agent_platform/orchestrator.py", "from src.agent_platform.mcp_gateway import tools_list"),
+            ("agent_platform/orchestrator.py", "from src.data_platform.agent_event_vocab import PEER_DENIED_REASON"),
+            ("agent_platform/llm_proxy.py", "from src.data_platform.agent_store import controlled_transaction"),
+            ("web_api/routes/chat.py", "from src.data_platform.db import get_conn"),
+            ("web_api/routes/chat.py", "from src.agent_platform import session_service"),
         ]
         for rel, line in cases:
             mutated = dict(sources)

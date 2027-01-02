@@ -26,7 +26,7 @@ FROZEN_ROUTES = {
 #   全量下沉 `src/data_platform/config_store.py`（层 1）——该文件本是拆表后「域=表」两族
 #   端点的数据访问正位，顺手清掉路由层最后 19 处内联 SQL；本测试不扫 data_platform/，无需登记）。
 SQL_BASELINE = {
-    "alerts.py": 27, "auth_routes.py": 53, "backtest.py": 27, "chat.py": 14,
+    "alerts.py": 27, "auth_routes.py": 53, "backtest.py": 27, "chat.py": 0,
     "events.py": 0, "im_bots.py": 14, "mgmt.py": 0, "quality.py": 1,
     "risk.py": 17, "routing.py": 4, "stock.py": 8, "strategy.py": 14,
     "sync.py": 13,

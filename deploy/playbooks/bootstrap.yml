@@ -193,6 +193,14 @@
             group: root
             mode: "0755"
 
+        - name: 【3b】run-current-agent 安装 → {{ deploy_root }}/bin/（D35 P0-4：低信任 M17 启动入口）
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../run-current-agent"
+            dest: "{{ deploy_root }}/bin/run-current-agent"
+            owner: root
+            group: root
+            mode: "0755"
+
         - name: 【3b】tmpfiles.d 声明安装（D35 P0-1：/run/quant sticky 1775 quant:quant-agent）
           ansible.builtin.copy:
             src: "{{ playbook_dir }}/../templates/tmpfiles-quant.conf"

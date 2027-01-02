@@ -281,3 +281,198 @@ def delete_strategy_schedule(strategy_id: str, sch_id: int) -> bool:
         ok = cur.fetchone() is not None
         conn.commit()
     return ok
+
+
+# === D35 P0-4：LLM 配置/用量与只读工具查询唯一 SQL 归属（chat.py 14 处下沉）===
+
+
+def llm_config_version() -> str:
+    """llm_model_config 版本哨兵（行数/最大 id/最大 updated_at），供 M13 独立读探测与热生效。"""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT count(*), COALESCE(MAX(id), 0), "
+            "COALESCE(to_char(MAX(updated_at), 'YYYY-MM-DD\"T\"HH24:MI:SS.US'), '') "
+            "FROM llm_model_config"
+        )
+        row = cur.fetchone()
+    return f"{row[0]}:{row[1]}:{row[2]}"
+
+
+def load_llm_models_for_proxy() -> list[dict]:
+    """供 M13 独立识别核心吞异常/回落 config.yaml 的启用模型读探测；DB 失败直接抛（fail-closed）。"""
+    from src.quant_common.crypto import decrypt
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT id, name, provider, model, api_key_encrypted, base_url, "
+            "context_window, supports_tools, max_input_tokens, max_output_tokens, temperature, position "
+            "FROM llm_model_config WHERE enabled=true ORDER BY position, id"
+        )
+        rows = cur.fetchall()
+    models = []
+    for r in rows:
+        try:
+            api_key = decrypt(r[4]) if r[4] else ""
+        except Exception as e:
+            logger.warning("load_llm_models_for_proxy: 模型 %s/%s api_key 解密失败跳过: %s", r[2], r[3], e)
+            continue
+        models.append({
+            "id": r[0], "name": r[1], "provider": r[2], "model": r[3],
+            "api_key": api_key, "base_url": r[5], "context_window": r[6],
+            "supports_tools": r[7], "max_input_tokens": r[8],
+            "max_output_tokens": r[9], "temperature": r[10],
+        })
+    return models
+
+
+def list_llm_models() -> list[dict]:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT id, name, provider, model, api_key_encrypted, base_url, context_window, "
+            "supports_tools, max_input_tokens, max_output_tokens, temperature, position, enabled "
+            "FROM llm_model_config ORDER BY position, id"
+        )
+        rows = cur.fetchall()
+    return [{"id": r[0], "name": r[1], "provider": r[2], "model": r[3],
+             "has_key": bool(r[4]), "base_url": r[5], "context_window": r[6],
+             "supports_tools": r[7], "max_input_tokens": r[8], "max_output_tokens": r[9],
+             "temperature": r[10], "position": r[11], "enabled": r[12]} for r in rows]
+
+
+def create_llm_model(req) -> int:
+    from src.quant_common.crypto import encrypt
+    enc = encrypt(req.api_key) if req.api_key else ""
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO llm_model_config (name, provider, model, api_key_encrypted, base_url, "
+            "context_window, supports_tools, max_input_tokens, max_output_tokens, temperature, "
+            "position, enabled) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, "
+            "COALESCE((SELECT MAX(position) FROM llm_model_config), -1) + 1, %s) RETURNING id",
+            (req.name, req.provider, req.model, enc, req.base_url, req.context_window,
+             req.supports_tools, req.max_input_tokens, req.max_output_tokens,
+             req.temperature, req.enabled),
+        )
+        conn.commit()
+        return int(cur.fetchone()[0])
+
+
+def reorder_llm_models(ids: list[int]) -> None:
+    with get_conn() as conn:
+        cur = conn.execute("SELECT id FROM llm_model_config")
+        existing = {r[0] for r in cur.fetchall()}
+        if set(ids) != existing or len(ids) != len(existing):
+            raise ValueError("ids 必须等于当前全部模型 id")
+        for pos, rid in enumerate(ids):
+            conn.execute("UPDATE llm_model_config SET position=%s, updated_at=now() WHERE id=%s", (pos, rid))
+        conn.commit()
+
+
+def update_llm_model(mid: int, req) -> None:
+    from src.quant_common.crypto import encrypt
+    enc = encrypt(req.api_key) if req.api_key else None
+    with get_conn() as conn:
+        if enc is not None:
+            conn.execute(
+                "UPDATE llm_model_config SET name=%s, provider=%s, model=%s, api_key_encrypted=%s, "
+                "base_url=%s, context_window=%s, supports_tools=%s, max_input_tokens=%s, "
+                "max_output_tokens=%s, temperature=%s, enabled=%s, updated_at=now() WHERE id=%s",
+                (req.name, req.provider, req.model, enc, req.base_url, req.context_window,
+                 req.supports_tools, req.max_input_tokens, req.max_output_tokens,
+                 req.temperature, req.enabled, mid),
+            )
+        else:
+            conn.execute(
+                "UPDATE llm_model_config SET name=%s, provider=%s, model=%s, base_url=%s, "
+                "context_window=%s, supports_tools=%s, max_input_tokens=%s, "
+                "max_output_tokens=%s, temperature=%s, enabled=%s, updated_at=now() WHERE id=%s",
+                (req.name, req.provider, req.model, req.base_url, req.context_window,
+                 req.supports_tools, req.max_input_tokens, req.max_output_tokens,
+                 req.temperature, req.enabled, mid),
+            )
+        conn.commit()
+
+
+def delete_llm_model(mid: int) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM llm_model_config WHERE id=%s", (mid,))
+        conn.commit()
+
+
+def get_llm_model_secret(mid: int) -> tuple | None:
+    with get_conn() as conn:
+        cur = conn.execute("SELECT api_key_encrypted, base_url, model FROM llm_model_config WHERE id=%s", (mid,))
+        return cur.fetchone()
+
+
+def llm_usage_series() -> dict:
+    with get_conn() as conn:
+        cur = conn.execute("""
+            SELECT provider, model, count(*),
+                   COALESCE(sum(input_tokens+output_tokens),0),
+                   CASE WHEN count(*)>0 THEN round(sum(CASE WHEN success THEN 1 ELSE 0 END)*100.0/count(*),1) ELSE 0 END
+            FROM llm_usage WHERE (ts AT TIME ZONE 'Asia/Shanghai')::date = (now() AT TIME ZONE 'Asia/Shanghai')::date
+            GROUP BY provider, model
+        """)
+        today = {(r[0], r[1]): {"calls": r[2], "tokens": int(r[3]), "success_rate": float(r[4])}
+                 for r in cur.fetchall()}
+        cur = conn.execute("""
+            SELECT provider, model, date_trunc('day', ts AT TIME ZONE 'Asia/Shanghai') AS bucket,
+                   count(*), COALESCE(sum(input_tokens+output_tokens),0)
+            FROM llm_usage
+            GROUP BY provider, model, bucket ORDER BY bucket
+        """)
+        series = {}
+        for prov, model, b, calls, tokens in cur.fetchall():
+            series.setdefault((prov, model), []).append(
+                {"ts": b.strftime("%Y-%m-%d"), "calls": calls, "tokens": int(tokens)})
+        cur = conn.execute("""
+            SELECT to_char(gs, 'YYYY-MM-DD') FROM generate_series(
+                COALESCE((SELECT date_trunc('day', min(ts) AT TIME ZONE 'Asia/Shanghai') FROM llm_usage), (now() AT TIME ZONE 'Asia/Shanghai')::date),
+                date_trunc('day', now() AT TIME ZONE 'Asia/Shanghai'), '1 day') gs
+        """)
+        grid = [r[0] for r in cur.fetchall()]
+    models = []
+    for prov, model in set(today) | set(series):
+        pts = {p["ts"]: p for p in series.get((prov, model), [])}
+        models.append({"provider": prov, "model": model,
+                       "today": today.get((prov, model), {"calls": 0, "tokens": 0, "success_rate": 100.0}),
+                       "series": [{"ts": ts, "calls": pts[ts]["calls"] if ts in pts else 0,
+                                   "tokens": pts[ts]["tokens"] if ts in pts else 0} for ts in grid]})
+    models.sort(key=lambda m: -m["today"]["calls"])
+    return {"models": models}
+
+
+def readonly_positions() -> str:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT DISTINCT ON (a.account_code) a.account_code, a.total_value, e.name "
+            "FROM account_snapshot a JOIN trade_interface e ON e.code=a.account_code "
+            "ORDER BY a.account_code, a.ts DESC"
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return "无持仓数据"
+    return "总资产（按交易账号）: " + "; ".join(
+        f"{r[2] or r[0]}: {float(r[1]) if r[1] else 0}" for r in rows)
+
+
+def readonly_pnl() -> str:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "SELECT DISTINCT ON (a.account_code) a.account_code, a.total_value, a.daily_pnl, "
+            "a.initial_capital, e.name FROM account_snapshot a JOIN trade_interface e ON e.code=a.account_code "
+            "ORDER BY a.account_code, a.ts DESC"
+        )
+        rows = cur.fetchall()
+    if not rows:
+        return "无盈亏数据"
+    return "盈亏（按交易账号）: " + "; ".join(
+        f"{r[4] or r[0]}: 总资产{float(r[1]) if r[1] else 0}, 今日盈亏{float(r[2]) if r[2] else 0}, "
+        f"初始资金{float(r[3]) if r[3] else 0}" for r in rows)
+
+
+def readonly_strategy_status() -> str:
+    with get_conn() as conn:
+        cur = conn.execute("SELECT id, name, enabled FROM strategy_config ORDER BY id")
+        rows = cur.fetchall()
+    return str([{"id": r[0], "name": r[1], "enabled": r[2]} for r in rows])

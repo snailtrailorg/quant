@@ -23,6 +23,14 @@ load_dotenv()
 from src.quant_common.deploy_config import ensure_deploy_markets as _ensure_deploy_markets
 if os.environ.get("QUANT_ENFORCE_DEPLOY_MARKETS", "") not in ("", "0", "false"):
     _ensure_deploy_markets()
+    # D35 P0-4（批256）：组合根按 M28 用途注入 M09 token 签发/宽限验签窗口，
+    # 供 M27 在 web_api 进程同进程签发 UserRequestToken（QUANT_AGENT_KEY_DIR 由
+    # quant-web-api@.service 注入）；与 deploy_markets 同在模块顶层 fail-fast，绝不静默降级。
+    from src.quant_common.agent_dto import SigningKey as _SigningKey
+    from src.agent_platform import key_supply as _key_supply, token_broker as _token_broker
+    _kid, _key = _key_supply.active_signing_key("token")
+    _token_broker.configure(signing_key=_SigningKey(_kid, _key),
+                            verify_keys=_key_supply.load_signing_keys("token"))
 
 logger = logging.getLogger("web_api")
 

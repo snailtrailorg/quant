@@ -32,9 +32,12 @@ deploy_wrapper_env:
 deploy_systemctl_extra: "--user"
 
 # ---- 发布源（staging 由 make_sandbox_root.sh 生成，场景注入点）----
+# D35 P0-4：release preflight 的 stage 树生成守卫为 `when: "'sandbox' not in group_names"`——
+# 本值恒为沙箱注入点，绝不被 preflight 改写。
 deploy_stage_root: "{{ lookup('env', 'HOME') }}/Projects/quant/deploy/tests/sandbox_root/stage"
 
 # ---- 波次（结构对齐生产；沙箱用 quant-sbx-* 假单元，RestartSec=1/StartLimitBurst=2 压缩时间尺度）----
+# D35 P0-4：六场景不含 agent_infra 道具（launcher/M17 仅真机五实例，沙箱零道具、零波次）。
 deploy_waves:
   - name: web
     units: [quant-sbx-web.service]
@@ -49,6 +52,9 @@ deploy_waves:
   - name: task
     units: []                        # 生产由 DB 真相源填充；沙箱静态空
 deploy_postverify_units: [quant-sbx-web.service, quant-sbx-celery.service, quant-sbx-hub.service]
+
+# D32 部署分片：沙箱与 prod/staging 同取值（仅变量域，无 /etc/quant/deploy.toml 系统道具）
+deploy_markets: [astock, crypto]
 
 # ---- 验证参数（沙箱压缩/桩化）----
 deploy_emd_build: false               # 批 63：沙箱无 gcc-toolset/vendor/emt，跳过 EMQ 编译（只测编排）

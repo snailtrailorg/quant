@@ -17,6 +17,20 @@ _logger = logging.getLogger("quant_common.errors")
 # 字面量真源归 M04，由组合根注入本符号；M01 不定义字面量、不导入 M04。
 PEER_DENIED_REASON: str = ""
 
+# 低信任域共用线字面量与环境变量名符号载体（M17 AST 白名单仅许 M01/M07 + stdlib）。
+# 类③ reason 字面量真源归 M04，由可信组合根按 M04 静态注入 M17 systemd 环境。
+PEER_DENIED_ENV_VAR: str = "QUANT_AGENT_PEER_DENIED_REASON"
+
+# MCP JSON-RPC 2.0 工具面线方法名（M16 服务端与 M17 透传端口共读）
+RPC_TOOLS_LIST: str = "tools/list"
+RPC_TOOLS_CALL: str = "tools/call"
+
+# M13 模型面 UDS 线方法常量
+MODEL_RPC_CHAT: str = "proxy_chat"
+MODEL_RPC_CHAT_STREAM: str = "proxy_chat_stream"
+MODEL_RPC_RELOAD_CONFIG: str = "proxy_reload_config"
+MODEL_RPC_TEST_MODEL: str = "proxy_test_model"
+
 # 裸 reason 入参的补齐描述：固定纯 stdlib 文本，不含 reason / 错误码字面量。
 _BARE_REASON_DETAIL = "UDS request denied by kernel peer gate"
 
@@ -45,6 +59,7 @@ class OrchestrationTurn(TypedDict):
     """低信任域与可信入口共读的纯 stdlib 形状声明（不含 M00 导入）。"""
     turn_id: str
     action: str
+    rpc_method: str
     payload: dict
     credential: str | None
     digest: str | None

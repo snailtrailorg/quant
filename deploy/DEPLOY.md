@@ -23,7 +23,7 @@
 # ④ 发布后核对三证（翻链/心跳/版本收敛）
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
   'readlink -f /data/websites/snailtrail.cc/quant/server; sudo -n -u quant /usr/local/sbin/quant-hbcheck; sudo -n /usr/local/sbin/quant-pinned'
-# 预期：server→releases/<新id>；hub 心跳 9 字段全过；pinned={新id}
+# 预期：server→releases/<新id>；hub 心跳 9 字段全过；pinned={新id}（全部 quant-* 进程收敛）
 
 # ⑤ 查服务日志（quant-journal wrapper 只读通道；deploy 身份）
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
@@ -60,7 +60,7 @@ sudo -u quant bash -c 'set -a && source /data/websites/snailtrail.cc/quant/share
 ```bash
 .venv/bin/ansible quant-prod -i inventory/quant-prod.yml -m shell -o -a \
   'readlink -f /data/websites/snailtrail.cc/quant/server; sudo -n -u quant /usr/local/sbin/quant-hbcheck; sudo -n /usr/local/sbin/quant-pinned'
-# 预期：server→releases/<新 id>；hub 心跳 9 字段全过；pinned= {新 id}（九单元收敛）
+# 预期：server→releases/<新 id>；hub 心跳 9 字段全过；pinned={新 id}（全部 quant-* 进程收敛）
 ```
 
 ## 布局与特权（三权分立）
@@ -75,7 +75,8 @@ sudo -u quant bash -c 'set -a && source /data/websites/snailtrail.cc/quant/share
 - **root/michael 退出管道**：deploy 用户经 sudoers 白名单调 **15 名 wrapper**（三别名：`QUANT_DEPLOY_ROOT` 8 / `QUANT_DEPLOY_SYS` 1 / `QUANT_DEPLOY_QUANT` 6，唯一真源 `deploy/templates/sudoers-quant-deploy.j2`）；bootstrap 装位属主 13 只 `root:root` + 2 只 `quant:quant`（`quant-dbro`/`quant-hbcheck`）；仓库 `wrappers/quant-*` 16 个另含不装位、不进 sudoers 的沙箱专用 `quant-hbfile`——无裸 systemctl/裸 alembic/裸 psql。**wrapper 内容变更不进 release 管道，须 michael 重装位才生效**
 - **D35 P0-1 真机验收脚本投递**：`deploy/tests/d35_p0_1_acceptance.sh` 属 SRC 扁平工件（置于 `<SRC>/d35_p0_1_acceptance.sh`，不装 `/usr/local/sbin`、不进 sudoers）；装位与上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_1_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_1_acceptance.sh --control`
 - **D35 P0-2 真机验收脚本投递**：`deploy/tests/d35_p0_2_acceptance.sh` 与辅助脚本 `deploy/scripts/inject-agent-keys.sh`、`deploy/scripts/agent_audit_partitions.sh` 同以 SRC 扁平工件投递（置于 `<SRC>/` 根下，不装 `/usr/local/sbin`、不进 sudoers、不进 release 切片）；上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_2_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_2_acceptance.sh --control`
-- **新服务器装机**：`deploy/scripts/bootstrap_server.sh`（一次性加法：deploy 用户/sudoers/wrappers/单元/tmpfiles.d）；本地彩排环境 `bootstrap_staging.sh`。bootstrap 同时安装 `/usr/lib/tmpfiles.d/quant.conf`（`d /run/quant 1775 quant quant-agent -`，root:root 644）并 `systemd-tmpfiles --create`（/run/quant sticky 1775 防低信任域替换可信域 socket）
+- **D35 P0-4 真机验收脚本投递**：`deploy/tests/d35_p0_4_acceptance.sh` 以 SRC 扁平工件投递（置于 `<SRC>/` 根下，不装 `/usr/local/sbin`、不进 sudoers、不进 release 切片）；上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_4_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_4_acceptance.sh --control`
+- **新服务器装机**：`deploy/scripts/bootstrap_server.sh`（一次性加法：deploy 用户/sudoers/wrappers/`bin/run-current`+`bin/run-current-agent`/单元/tmpfiles.d）；本地彩排环境 `bootstrap_staging.sh`。bootstrap 同时安装 `/usr/lib/tmpfiles.d/quant.conf`（`d /run/quant 1775 quant quant-agent -`，root:root 644）并 `systemd-tmpfiles --create`（/run/quant sticky 1775 防低信任域替换可信域 socket）；本批重跑 bootstrap 还须装新 `quant-install-units`（12 键三元组精确表）
 - **迁移**：随 release 自动走 quant-alembic-wrapper（timeout+ON_ERROR_STOP+破坏性 DDL 门）
 
 ## 已知边界（2026-08-27 G4 实证）
@@ -98,6 +99,23 @@ sudo -n /usr/local/sbin/quant-svc start quant-feishu-bot@<bot_id>.service
 
 - **兼容性注意**（盲审 B-P1-3 核正）：`im_bot_config.credentials_encrypted` 自批11 建表（迁移 0051）起就是凭证存储且列名未变——批11C（迁移 0073）只 UPDATE `owner_user_id` 归属制，**情形 B 区间（0051~0072 间）回滚后旧版读同一列，凭证无需重录**。真正不可回滚的边界=批11 之前（IM 凭证在 `feishu_config` 表，0052 已 DROP 该表）——回滚目标早于批11 时 `im_bot_config` 表不存在，IM 整体不可用，需另行评估而非套本节。
 - **迁移方向注意**：0073（IM 用户化）之后前滚回现代版本不受影响；本节只在"整体回退到 pool 化之前"时使用。
+
+### UDS 链手工回滚 runbook（D35 P0-4 形态闸）
+
+`rollback.yml` 与 release `rescue(6-8)` 共用 `rollback-tasks.yml` UDS 形态闸：探针取回滚目标 `releases/<id>/scripts/systemd/quant-agent-orchestrator.service`（与 `deploy_slices` 同源，stat 异常 fail-closed）。
+
+- 目标含 M17 ⇒ 保留 `agent_infra` 波，随回滚重启 5 实例，收敛断言覆盖 5 单元。
+- 目标无 M17/MCP 实现 ⇒ 移除 `agent_infra` 波、仅断言存量单元收敛、5 单元 `MainPID=0`/inactive/disabled。恢复方式沿用 `quant-svc stop` + `disable`（`quant-svc` verb 白名单禁 `mask`，不扩权）；随后翻旧链 → 装旧版单元 → 重启收敛。
+- 手工处置示例（michael sudo root 通道；仅目标无 M17 时使用）：
+
+```bash
+for u in quant-agent-launcher@token-broker.service quant-agent-launcher@session.service \
+         quant-agent-launcher@llm-proxy.service quant-agent-launcher@mcp-gateway.service \
+         quant-agent-orchestrator.service; do
+  sudo -n /usr/local/sbin/quant-svc stop "$u"
+  sudo -n /usr/local/sbin/quant-svc disable "$u"
+done
+```
 
 ## 规约节（wrapper 生命周期 + 检查准入——批 121 立）
 

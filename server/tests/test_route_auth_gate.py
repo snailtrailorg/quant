@@ -7,7 +7,7 @@ Depends 包裹），FastAPI 不视为依赖——认证检查整体被跳过，�
 
 机制：递归走每条路由的 dependant 依赖树，断言至少一个依赖是
 require_authenticated 或 require_perm checker（_perm_key 属性）。
-白名单=当前实测 17 条合法无认证端点，禁增量。
+白名单=当前实测 15 条合法无认证端点，禁增量。
 """
 import sys
 
@@ -22,7 +22,7 @@ from starlette.routing import WebSocketRoute
 #                       /api/auth/reset-password /api/auth/invite/verify
 #                       /api/user/email-change/confirm（邮件 token 自认证）
 #   回调（签名校验）:   /lark/webhook /lark/card/callback /lark/test
-#   WebSocket（连接时鉴权）: /ws/chat /ws/market
+#   WebSocket 已由 M26 require_perm_ws + Depends 守门（D35 P0-4 17→15）
 NO_AUTH_ALLOWLIST = {
     ("/lark/webhook", "POST"),
     ("/lark/card/callback", "POST"),
@@ -33,8 +33,6 @@ NO_AUTH_ALLOWLIST = {
     ("/api/auth/register", "POST"),
     ("/api/auth/forgot-password", "POST"),
     ("/api/auth/reset-password", "POST"),
-    ("/ws/chat", ""),
-    ("/ws/market", ""),
     ("/api/_probe", "GET"),
     ("/health", "GET"),
     ("/healthz", "GET"),

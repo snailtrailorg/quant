@@ -61,7 +61,7 @@ const routes = [
       { path: 'ascreen', redirect: '/screener?tab=astock' },
       { path: 'cbscreen', redirect: '/screener?tab=cb' },
       { path: 'etfscreen', redirect: '/screener?tab=etf' },
-      { path: 'chat', name: 'chat', component: () => import('./views/AIChat.vue') },
+      { path: 'chat', name: 'chat', component: () => import('./views/AIChat.vue'), meta: { perm: 'strategy_control' } },
 
       // 风控
       { path: 'risk', name: 'risk', component: () => import('./views/Risk.vue') },

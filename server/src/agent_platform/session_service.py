@@ -1,8 +1,9 @@
 """M12 会话服务库级能力（D35 P0-3，层2）。
 
 仅做会话归属与隔离、跨通道指针映射、上下文脱敏；仅接受 M25 `authorize_entry`
-产出的 `AuthorizedCall`，SQL 全部经 M05 `agent_store`，本模块不建 UDS 监听、
-不构造 `AuthorizedCall`、不重复声明 M04 枚举字面量。
+产出的 `AuthorizedCall`，SQL 全部经 M05 `agent_store`，不构造 `AuthorizedCall`、
+不重复声明 M04 枚举字面量。P0-4 增类② UDS 监听（`serve_uds`），accept 侧经 M25
+产出 `AuthorizedCall` 后转调本模块纯函数。
 """
 from __future__ import annotations
 
@@ -11,9 +12,9 @@ import re
 from collections.abc import Iterable
 
 from src.quant_common.agent_dto import ConversationRef
-from src.quant_common.errors import ApiErrorBase
+from src.quant_common.errors import ApiErrorBase, uds_error_envelope
 
-from . import entry_gate  # M25 仅 AuthorizedCall 类型引用，不构造
+from . import entry_gate, uds_launcher  # M25 accept 门 + M08 accept 装配
 from src.data_platform import agent_store  # M05 唯一 SQL 归属
 
 _logger = logging.getLogger("agent_platform.session_service")
@@ -122,3 +123,73 @@ def sanitize_context(messages, protected_values: Iterable[str]) -> list[dict]:
         out.append({"role": _redact(role, protected),
                     "content": _redact(content, protected)})
     return out
+
+
+# === P0-4 类② UDS 监听（accept 侧经 M25 注入 AuthorizedCall）===
+
+_SESSION_OPS = frozenset({"open_session", "continue_session", "sanitize_context"})
+_SELF_REPORTED = frozenset({"peer_pid", "act", "client_id", "user_id"})
+
+
+def dispatch(authorized: entry_gate.AuthorizedCall, body: dict) -> dict:
+    if not isinstance(body, dict):
+        return uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", "请求体非法"))
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        return uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", "params 非法"))
+    if (set(body) | set(params)) & _SELF_REPORTED:
+        return uds_error_envelope(ApiErrorBase(403, "TOOL_DENIED", "自报身份字段拒放"))
+    op = body.get("op")
+    if op not in _SESSION_OPS:
+        return uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", f"未知会话面方法: {op}"))
+    try:
+        if op == "sanitize_context":
+            messages = params.get("messages")
+            if not isinstance(messages, list):
+                return uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", "messages 非法"))
+            # 受保护值由服务端从已验 AuthorizedCall 取，绝不信调用方自报 user_id
+            protected = [str(authorized.cred_claims.get("sub") or ""),
+                         str(authorized.session_anchor.get("sub") or "")]
+            return {"ok": True, "result": {"messages": sanitize_context(messages, protected)}}
+        if op == "open_session":
+            ref = open_session(authorized)
+        else:
+            ref_data = params.get("ref")
+            if not isinstance(ref_data, dict):
+                return uds_error_envelope(ApiErrorBase(403, "PERM_DENIED", "会话引用非法"))
+            ref = ConversationRef(
+                conversation_id=str(ref_data.get("conversation_id") or ""),
+                actor_user_id=str(ref_data.get("actor_user_id") or ""),
+                origin_channel=str(ref_data.get("origin_channel") or ""),
+            )
+            ref = continue_session(authorized, ref)
+        return {"ok": True, "result": {
+            "conversation_id": ref.conversation_id,
+            "actor_user_id": ref.actor_user_id,
+            "origin_channel": ref.origin_channel,
+        }}
+    except ApiErrorBase as e:
+        return uds_error_envelope(e)
+    except Exception as e:
+        _logger.error("M12 UDS 分发异常 fail-closed: %s", e)
+        return uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", "M12 处理失败"))
+
+
+def serve_uds(sock_fd: int, *, target: str, method: str) -> None:
+    """M12 UDS 监听：M08.accept_with_peer 单次转调 M07.bind_peer + M25 类②门。"""
+    def _handler(peer, conn_fd: int) -> None:
+        try:
+            body = uds_launcher.uds_read_line(conn_fd)
+            op = body.get("op") if isinstance(body.get("op"), str) else ""
+            rpc_method = op if op in _SESSION_OPS else None
+            credential = body.get("credential") if isinstance(body.get("credential"), str) else ""
+            authorized = entry_gate.authorize_entry(peer, credential, target, method, rpc_method)
+            resp = dispatch(authorized, body)
+        except ApiErrorBase as e:
+            resp = uds_error_envelope(e)
+        except Exception as e:
+            _logger.error("M12 accept 处理 fail-closed: %s", e)
+            resp = uds_error_envelope(ApiErrorBase(503, "FAIL_CLOSED", "M12 服务不可用"))
+        uds_launcher.uds_write_line(conn_fd, resp)
+
+    uds_launcher.accept_with_peer(sock_fd, _handler)

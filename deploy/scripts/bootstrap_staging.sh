@@ -47,7 +47,8 @@ install -m 755 -o root -g root \
   /usr/local/sbin/
 install -m 755 -o quant -g quant \
   "$REPO"/deploy/wrappers/quant-{dbro,hbcheck} /usr/local/sbin/
-install -m 755 -o root -g root "$REPO/deploy/wrappers/run-current" "$Q/bin/run-current"
+install -m 755 -o root -g root "$REPO/deploy/run-current" "$Q/bin/run-current"
+install -m 755 -o root -g root "$REPO/deploy/run-current-agent" "$Q/bin/run-current-agent"
 
 
 echo "== 5.5 web 工件化迁移（2026-08-30 批;三分支幂等——B-P0-2）=="
@@ -106,6 +107,5 @@ if sudo -u deploy sudo -n systemctl restart sshd >/dev/null 2>&1; then
 else
   echo "✅ 越权被拒"
 fi
-sudo -u quant "$Q/bin/run-current" -c "print('run-current OK')" 2>/dev/null \
-  || sudo -u quant "$Q/bin/run-current" -c "print('run-current OK（回退链生效）')"
+sudo -u quant "$Q/bin/run-current" -c "print('run-current OK')"
 echo "== staging 搭建完成（服务未启动——由彩排波次或手动 quant-svc 起）=="

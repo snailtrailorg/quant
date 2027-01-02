@@ -9,7 +9,7 @@
 #                 + 特权 wrapper 在位（v3.3: quant-dbro/quant-pinned）
 #   阶段 2-5   —— block（未切换）: synchronize/导入冒烟/DDL 门（恒跑，判定真源=migration_policy.py）/pip/迁移；rescue=清 staged+fail
 #   阶段 6-8   —— block（已切换）: flip/单元安装/波次/postverify；rescue=include rollback+fail
-#   post_tasks —— 仅成功路径可达: 已切换标记/freeze 滚动/GC（孤儿 staged+保留 N=5）
+#   post_tasks —— 仅成功路径可达: 已切换标记/freeze 滚动/GC（孤儿 staged+保留 deploy_keep_releases=3）
 #
 # 退出码语义（设计稿修死）: rescue 路径一律 fail: 收尾——中止/回滚=非零退出+告警，CI 门不吃假绿
 ---
@@ -167,6 +167,77 @@
       ansible.builtin.assert:
         that: rsync_ok.rc == 0
         msg: "rsync 不在位（目标机与控制机均需）"
+
+    # D35 P0-4（批256）：UNIT_TABLE 唯一真源住仓库 wrapper；此处仅做控制机形态探针，
+    # 零触碰目标机（目标机旧 10 键 wrapper 由阶段 6 quant-install-units 表外名拒放 fail-closed）。
+    - name: preflight —— D35 P0-4 仓库 UNIT_TABLE 12 键三元组形态探针（控制机）
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -c
+          - |
+            import re, sys
+            src = open(sys.argv[1], encoding='utf-8').read()
+            rows = re.findall(r'^  \["([^"]+)"\]="([^"]*)"$', src, re.M)
+            assert len(rows) == 12, f'UNIT_TABLE 键数 {len(rows)} ≠ 12'
+            pat = re.compile(r'^[a-z][a-z0-9_-]*:[a-z][a-z0-9_-]*:([a-z][a-z0-9_-]*)?$')
+            keys = set()
+            for k, v in rows:
+                assert pat.match(v), f'UNIT_TABLE 三元组非法: {k}={v}'
+                keys.add(k)
+            expect = {'quant-web-api@.service', 'quant-agent-launcher@.service',
+                      'quant-agent-orchestrator.service'}
+            assert expect <= keys, f'UNIT_TABLE 缺 P0-4 键: {sorted(expect - keys)}'
+            print('UNIT_TABLE 12 键形态 OK')
+          - "{{ playbook_dir }}/../wrappers/quant-install-units"
+      delegate_to: localhost
+      run_once: true
+      changed_when: false
+
+    # D35 P0-4 双重检查点之一：release preflight 检目标机 M17 drop-in 覆盖（运行期后加由 M17 启动自检兜底）。
+    # 目录不可读或 *.conf 存在均 fail-closed（find 对缺失目录 skipped 会 fail-open，故不用 find）。
+    - name: preflight —— D35 P0-4 M17 drop-in 缺位断言（非沙箱）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        d=/etc/systemd/system/quant-agent-orchestrator.service.d
+        if [ -e "$d" ]; then
+          [ -r "$d" ] && [ -x "$d" ] || { echo "✗ M17 drop-in 目录不可读（fail-closed）" >&2; exit 2; }
+          if compgen -G "$d/*.conf" >/dev/null; then
+            echo "✗ 检出 M17 drop-in 覆盖（fail-closed）" >&2
+            exit 2
+          fi
+        fi
+        echo "M17_DROPIN_ABSENT"
+      changed_when: false
+      when: "'sandbox' not in group_names"
+
+    # D35 P0-4：打包期生成器把 M04 字面量注入临时 stage 树 M17 单元；仓库模板保持零字面量。
+    # 非沙箱守卫——sandbox.yml:35 的注入点绝不被改写（六场景不含 agent_infra 道具）。
+    - name: preflight —— D35 P0-4 临时 stage 树生成（非沙箱；M17 环境行由生成器注入）
+      ansible.builtin.shell: |
+        set -euo pipefail
+        src='{{ deploy_stage_root }}'
+        dst=$(mktemp -d /tmp/quant-d35-stage-XXXXXX)
+        trap 'rc=$?; [ "$rc" -eq 0 ] || rm -rf "$dst"; exit $rc' EXIT
+        for item in {% for s in deploy_sync_whitelist %}'{{ s.path }}' {% endfor %}; do
+          [ -e "$src/$item" ] || { echo "✗ stage 切片缺失: $src/$item" >&2; exit 1; }
+          cp -a "$src/$item" "$dst/$item"
+        done
+        bash '{{ playbook_dir }}/../scripts/agent_peer_env.sh' "$dst" "$src"
+        ! grep -q '^Environment=QUANT_AGENT_PEER_DENIED_REASON=' \
+          "$src/scripts/systemd/quant-agent-orchestrator.service" \
+          || { echo "✗ 仓库 M17 单元模板夹带 PEER_DENIED 字面量（须经生成器注入）" >&2; exit 1; }
+        echo "STAGE_TREE=$dst"
+      delegate_to: localhost
+      register: stage_tree_raw
+      changed_when: true
+      when: "'sandbox' not in group_names"
+
+    - name: preflight —— 临时 stage 树路径固化（非沙箱守卫，不覆盖 sandbox.yml:35）
+      ansible.builtin.set_fact:
+        deploy_stage_tree_cleanup: "{{ stage_tree_raw.stdout_lines[-1] | regex_replace('^STAGE_TREE=', '') }}"
+        deploy_stage_root: "{{ stage_tree_raw.stdout_lines[-1] | regex_replace('^STAGE_TREE=', '') }}"
+      when: "'sandbox' not in group_names"
 
     # D32 部署分片（批192d）：deploy_markets 变量在位 + 值域断言（防 host_vars 未加载=空→template 渲染错）
     - name: preflight —— deploy_markets 值域断言（非空且 ⊆ 市场词表）
@@ -381,6 +452,7 @@
               exit 1
             }
           changed_when: false
+          when: "'sandbox' not in group_names"   # 沙箱无 /etc/quant/deploy.toml 系统道具
 
         - name: 阶段 2 —— deploy-market.txt 留证（渲染值 + 真实文件 md5）
           ansible.builtin.shell: |
@@ -389,6 +461,7 @@
             md5=$(md5sum /etc/quant/deploy.toml | cut -d' ' -f1)
             printf 'deploy_markets=%s\nmd5=%s\n' '{{ deploy_markets | to_json }}' "$md5" > "$rel/deploy-market.txt"
           changed_when: false
+          when: "'sandbox' not in group_names"
 
         - name: 阶段 2 —— staged 四切片指纹采集
           ansible.builtin.shell: |
@@ -520,7 +593,7 @@
           when: ddl_gate.rc == 3
 
         # 人工审计留痕（无自动消费方——措辞诚实，不假装有自动闸门）。
-        # 落 var/ 不落 release 树：release 树受 deploy_keep_releases:5 GC，标记会被删（自相矛盾）。
+        # 落 var/ 不落 release 树：release 树受 deploy_keep_releases GC（当前值见 all.yml:57），标记会被删（自相矛盾）。
         - name: 阶段 4 —— 旁路留痕落盘（var/ddl-gate-bypassed-<release_id>.txt；人工审计留痕）
           ansible.builtin.copy:
             content: >-
@@ -903,6 +976,14 @@
               【告警：3b 接通知中心】
 
   post_tasks:
+    - name: 收尾 —— D35 P0-4 临时 stage 树清理（控制机）
+      ansible.builtin.file:
+        path: "{{ deploy_stage_tree_cleanup }}"
+        state: absent
+      delegate_to: localhost
+      changed_when: false
+      when: (deploy_stage_tree_cleanup | default('')) | length > 0
+
     # 批 120：dnf --security 快照采集（独立任务——wrapper 内部三态全 exit 0：
     # ok/degraded 都落文件；此处 failed_when:false 再兜一层：**任何异常不阻发布收尾**，
     # 采集器读不到文件自会标 degraded，假绿不可能）

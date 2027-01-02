@@ -143,9 +143,38 @@
   ansible.builtin.set_fact:
     deploy_td_exec_units: "{{ rb_td_exec_units.stdout_lines | default([]) }}"
 
+# D35 P0-4（批256）：UDS 单元回滚形态闸。探针取回滚目标 release 自带 M17 单元（与
+# deploy_slices/scripts/systemd 同源），stat 异常即 fail-closed；目标无 M17/MCP 实现时
+# 移除 agent_infra 波、停+disable 5 单元（mask 弃用）、收敛仅断言存量单元 + 5 单元归零。
+- name: 回滚 pre —— UDS 形态闸探测（目标 release 是否含 M17 单元）
+  ansible.builtin.stat:
+    path: "{{ deploy_root }}/releases/{{ rollback_target | default('x') }}/scripts/systemd/quant-agent-orchestrator.service"
+  register: rb_m17_unit
+
+- name: 回滚 pre —— UDS 形态事实固化
+  ansible.builtin.set_fact:
+    rb_has_agent_infra: "{{ rb_m17_unit.stat.exists | default(false) | bool }}"
+    rb_agent_infra_units: >-
+      {{ (deploy_waves | selectattr('name', 'equalto', 'agent_infra') | map(attribute='units') | flatten | list) }}
+
+- name: 回滚 pre —— 目标无 M17：停旧 launcher/M17 五单元（stop+disable，不 mask）
+  ansible.builtin.command: "{{ quant_svc_cmd }} {{ item.1 }} {{ item.0 }}"
+  loop: "{{ rb_agent_infra_units | product(['stop', 'disable']) | list }}"
+  failed_when: false
+  changed_when: true
+  when: not (rb_has_agent_infra | bool)
+
 - name: 回滚 —— 波次对象解析（名单 → deploy_waves 全对象，供 include_tasks/wave.yml）
   ansible.builtin.set_fact:
-    rollback_waves_resolved: "{{ deploy_waves | selectattr('name', 'in', rb_wave_names) | list }}"
+    rollback_waves_resolved: >-
+      {{ (deploy_waves | selectattr('name', 'in', rb_wave_names) | list)
+         if (rb_has_agent_infra | bool)
+         else (deploy_waves | selectattr('name', 'in', rb_wave_names)
+                            | rejectattr('name', 'equalto', 'agent_infra') | list) }}
+    deploy_postverify_units_effective: >-
+      {{ deploy_postverify_units
+         if (rb_has_agent_infra | bool)
+         else (deploy_postverify_units | reject('in', rb_agent_infra_units) | list) }}
 
 # 批198a：受控 DB downgrade 紧贴 flip 之前——目标存在断言已通过，且此后只剩 flip，
 # 无任何可失败任务，杜绝「DB 已降级、代码未回滚」的撕裂。
@@ -191,12 +220,24 @@
     link=$(readlink -f "$root/server")
     rc=0
     # ① 每单元在跑（MainPID 非空；show 为只读查询，deploy 可直查）
-    for unit in {% for u in deploy_postverify_units %}'{{ u }}' {% endfor %}; do
+    #    D35 P0-4：目标无 M17 时只断言存量单元收敛（deploy_postverify_units_effective）
+    for unit in {% for u in deploy_postverify_units_effective | default(deploy_postverify_units) %}'{{ u }}' {% endfor %}; do
       pid=$(systemctl {{ deploy_systemctl_extra }} show -p MainPID --value "$unit" 2>/dev/null || true)
       if [ -z "$pid" ] || [ "$pid" = "0" ]; then
         echo "✗ $unit MainPID 为空（未运行）"; rc=1
       fi
     done
+    # ①b 目标无 M17：5 单元 MainPID=0 / inactive / disabled（形态闸）
+    if [ "{{ 'True' if not (rb_has_agent_infra | default(false) | bool) else 'False' }}" = "True" ]; then
+      for unit in {% for u in rb_agent_infra_units | default([]) %}'{{ u }}' {% endfor %}; do
+        pid=$(systemctl {{ deploy_systemctl_extra }} show -p MainPID --value "$unit" 2>/dev/null || true)
+        state=$(systemctl {{ deploy_systemctl_extra }} is-active "$unit" 2>/dev/null || true)
+        en=$(systemctl {{ deploy_systemctl_extra }} is-enabled "$unit" 2>/dev/null || true)
+        if { [ -n "$pid" ] && [ "$pid" != "0" ]; } || [ "$state" = "active" ] || [ "$en" = "enabled" ]; then
+          echo "✗ UDS 形态闸：$unit 未归零（pid=$pid state=$state enabled=$en）"; rc=1
+        fi
+      done
+    fi
     # ② 被钉集合须恰为 {回滚目标}（v3.3: quant-pinned——与 release.yml postverify/GC 同通道）
     pinned=$({{ quant_pinned_cmd }} 2>/dev/null || true)
     pinned_flat=$(printf '%s\n' "$pinned" | sort -u | paste -sd, -)

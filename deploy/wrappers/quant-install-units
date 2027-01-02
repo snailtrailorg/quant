@@ -7,18 +7,22 @@
 #   生产:  /etc/systemd/system + systemctl daemon-reload（root）
 #   沙箱:  QUANT_UNIT_DEST（~/.config/systemd/user）+ systemctl --user daemon-reload（QUANT_SVC_OPTS）
 #
-# 单元精确表（D35 P0-1 / M23）：UNIT_TABLE = 单元名 → "User:Group" 生效值全量显式映射
-#   唯一 L1 真源；绝不从被测单元文件读取期望值；新增单元由启用批增行并经 michael 重装位。
+# 单元精确表（D35 P0-4 / M23）：UNIT_TABLE = 单元名 → "User:Group:SupplementaryGroups" 三元组
+#   唯一 L1 真源；绝不从被测单元文件读取期望值；第三项空串=∅ 严格断言 [Service] 无
+#   SupplementaryGroups= 行（非 /etc/group 继承）；新增单元由启用批增行并经 michael 重装位。
 #   期望 Group 取生效值：显式 Group= 行值；无 Group= 行按 systemd 缺省取该 User 主组。
 #
 # 校验顺序（每单元）:
 #   1) 单元名正则 / 拒符号链接 / realpath 收敛本次 release
 #   2) 精确表查名取期望（表外名即拒，独立错误原因）
-#   3) 逐单元算生效 User/Group 并整值比对（先 User 后 Group）
-#   通道：生产通道与 --user 通道对表内成员名同样执行 2/3；
-#         --user 通道仅对既有沙箱道具 quant-w-* / quant-sbx-* 豁免 2/3。
+#   3) 逐单元算生效 User/Group/SupplementaryGroups 并整值比对
+#   4) 可信 launcher 模板另断言 EnvironmentFile=<root>/shared/.env 等值；M17 模板断言
+#      @QUANT_AGENT_PEER_ENV@ 占位已由打包期生成、无空值
+#   通道：生产通道与 --user 通道对表内成员名同样执行 2/3/4；
+#         --user 通道仅对既有沙箱道具 quant-w-* / quant-sbx-* 豁免 2/3/4。
 #   失败原因（stderr 可区分）：单元名非法 / 拒绝符号链接 / 真实路径逃逸 / 单元不在精确表 /
-#     单元缺 User= / 单元 User 生效值不符 / 单元 Group 生效值不符
+#     单元缺 User= / 单元 User 生效值不符 / 单元 Group 生效值不符 / 附加组生效值不符 /
+#     可信 launcher EnvironmentFile 缺位或漂移 / M17 环境占位未替换
 #
 # 环境变量:
 #   QUANT_DEPLOY_ROOT —— 部署根（生产默认 /data/websites/snailtrail.cc/quant）
@@ -29,18 +33,20 @@ set -euo pipefail
 ROOT=${QUANT_DEPLOY_ROOT:-/data/websites/snailtrail.cc/quant}
 DEST=${QUANT_UNIT_DEST:-/etc/systemd/system}
 
-# —— 单元精确表（唯一真源，全量显式；本批 10 单元生效 User=quant / Group=quant）——
+# —— 单元精确表（唯一真源，12 模板键三元组；∅ = 无 SupplementaryGroups= 行）——
 declare -A UNIT_TABLE=(
-  ["quant-web-api@.service"]="quant:quant"
-  ["quant-celery-beat@.service"]="quant:quant"
-  ["quant-celery-risk@.service"]="quant:quant"
-  ["quant-celery-worker@.service"]="quant:quant"
-  ["quant-feishu-bot@.service"]="quant:quant"
-  ["quant-im-pool@.service"]="quant:quant"
-  ["quant-live-task@.service"]="quant:quant"
-  ["quant-md-hub@.service"]="quant:quant"
-  ["quant-task-failed@.service"]="quant:quant"
-  ["quant-td-exec@.service"]="quant:quant"
+  ["quant-web-api@.service"]="quant:quant:quant-agent"
+  ["quant-celery-beat@.service"]="quant:quant:"
+  ["quant-celery-risk@.service"]="quant:quant:"
+  ["quant-celery-worker@.service"]="quant:quant:"
+  ["quant-feishu-bot@.service"]="quant:quant:"
+  ["quant-im-pool@.service"]="quant:quant:"
+  ["quant-live-task@.service"]="quant:quant:"
+  ["quant-md-hub@.service"]="quant:quant:"
+  ["quant-task-failed@.service"]="quant:quant:"
+  ["quant-td-exec@.service"]="quant:quant:"
+  ["quant-agent-launcher@.service"]="quant:quant-agent:"
+  ["quant-agent-orchestrator.service"]="quant-agent:quant-agent:"
 )
 
 [ $# -eq 1 ] || { echo "用法: quant-install-units <release_id>" >&2; exit 2; }
@@ -92,18 +98,21 @@ for f in "${units[@]}"; do
   fi
 
   # 2) 精确表查名取期望（表外名即拒，独立原因）
-  expected="${UNIT_TABLE[$base]:-}"
+  expected="${UNIT_TABLE[$base]+x}"
   if [ -z "$expected" ]; then
     echo "✗ 单元不在精确表: $base" >&2
     exit 2
   fi
-  want_user="${expected%%:*}"
-  want_group="${expected#*:}"
+  triple="${UNIT_TABLE[$base]}"
+  want_user="${triple%%:*}"
+  rest="${triple#*:}"
+  want_group="${rest%%:*}"
+  want_supp="${rest#*:}"
 
-  # 3) 逐单元算 systemd 生效 User/Group 并整值比对（先 User 后 Group）
-  #   只认 [Service] 节；重复 User=/Group= 或写在非 [Service] 节一律 fail-closed 拒绝
+  # 3) 逐单元算 systemd 生效 User/Group/SupplementaryGroups 并整值比对
+  #    只认 [Service] 节；重复或写在非 [Service] 节一律 fail-closed 拒绝
   parse=$(awk '
-    BEGIN { sec=""; u=""; g=""; uc=0; gc=0; bad=0 }
+    BEGIN { sec=""; u=""; g=""; s=""; uc=0; gc=0; sc=0; bad=0 }
     /^[[:space:]]*\[/ {
       sec=$0; gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec); next
     }
@@ -115,20 +124,25 @@ for f in "${units[@]}"; do
       if (sec != "[Service]") { bad=1; next }
       gc++; g=substr($0, index($0, "Group=") + 6); next
     }
+    /^[[:space:]]*SupplementaryGroups=/ {
+      if (sec != "[Service]") { bad=1; next }
+      sc++; s=substr($0, index($0, "SupplementaryGroups=") + 20); next
+    }
     END {
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", u)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", g)
-      gsub(/\r$/, "", u); gsub(/\r$/, "", g)
-      printf "%s|%s|%d|%d|%d", u, g, uc, gc, bad
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", s)
+      gsub(/\r$/, "", u); gsub(/\r$/, "", g); gsub(/\r$/, "", s)
+      printf "%s|%s|%s|%d|%d|%d|%d", u, g, s, uc, gc, sc, bad
     }
   ' "$f")
-  IFS='|' read -r got_user got_group user_cnt grp_cnt bad_sec <<< "$parse"
+  IFS='|' read -r got_user got_group got_supp user_cnt grp_cnt supp_cnt bad_sec <<< "$parse"
   if [ "$bad_sec" -ne 0 ]; then
-    echo "✗ 单元 User/Group 位于非 [Service] 节: $base" >&2
+    echo "✗ 单元 User/Group/SupplementaryGroups 位于非 [Service] 节: $base" >&2
     exit 2
   fi
-  if [ "$user_cnt" -gt 1 ] || [ "$grp_cnt" -gt 1 ]; then
-    echo "✗ 单元 User/Group 重复定义: $base" >&2
+  if [ "$user_cnt" -gt 1 ] || [ "$grp_cnt" -gt 1 ] || [ "$supp_cnt" -gt 1 ]; then
+    echo "✗ 单元 User/Group/SupplementaryGroups 重复定义: $base" >&2
     exit 2
   fi
   if [ -z "$got_user" ]; then
@@ -145,6 +159,38 @@ for f in "${units[@]}"; do
   if [ "$got_group" != "$want_group" ]; then
     echo "✗ 单元 Group 生效值不符: $base (got ${got_group:-<empty>}, want $want_group)" >&2
     exit 2
+  fi
+  if [ -z "$want_supp" ]; then
+    if [ "$supp_cnt" -ne 0 ] || [ -n "$got_supp" ]; then
+      echo "✗ 单元 SupplementaryGroups 夹带额外组: $base (got ${got_supp:-<empty>}, want ∅)" >&2
+      exit 2
+    fi
+  elif [ "$got_supp" != "$want_supp" ]; then
+    echo "✗ 单元 SupplementaryGroups 生效值不符: $base (got ${got_supp:-<empty>}, want $want_supp)" >&2
+    exit 2
+  fi
+
+  # 4) launcher EnvironmentFile、M27 签发方密钥目录与 M17 环境占位形态探针
+  # QUANT_AGENT_KEY_DIR 经 ExecStart env 注入（systemd EnvironmentFile= 优先级高于 Environment=）
+  if [ "$base" = "quant-agent-launcher@.service" ] || [ "$base" = "quant-web-api@.service" ]; then
+    if [ "$base" = "quant-agent-launcher@.service" ]; then
+      want_env="EnvironmentFile=$ROOT/shared/.env"
+      if ! grep -qxF "$want_env" "$f"; then
+        echo "✗ 可信 launcher 缺 EnvironmentFile=<root>/shared/.env: $base" >&2
+        exit 2
+      fi
+    fi
+    want_key="ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys "
+    if ! grep -qF "$want_key" "$f"; then
+      echo "✗ $base 缺 QUANT_AGENT_KEY_DIR 注入" >&2
+      exit 2
+    fi
+  fi
+  if [ "$base" = "quant-agent-orchestrator.service" ]; then
+    if grep -q '^@QUANT_AGENT_PEER_ENV@$' "$f" || ! grep -qE '^Environment=[A-Z_]+=.+$' "$f"; then
+      echo "✗ M17 环境行缺位或占位未替换: $base" >&2
+      exit 2
+    fi
   fi
 done
 

@@ -29,6 +29,14 @@ deploy_stage_root: "{{ lookup('env', 'HOME') }}/Projects/quant/server"
 
 # ---- 波次（批 56b 翻转：web→celery→feishu→task→hub——新 worker 先起兼容旧 hub +08:00 流；反序=当日 bar 全丢）----
 deploy_waves:
+  # D35 P0-4：可信 launcher 四实例 + 低信任 M17 编排器，置于 web 前（web 通道依赖其 UDS 链）
+  - name: agent_infra
+    units:
+      - quant-agent-launcher@token-broker.service
+      - quant-agent-launcher@session.service
+      - quant-agent-launcher@llm-proxy.service
+      - quant-agent-launcher@mcp-gateway.service
+      - quant-agent-orchestrator.service
   - name: web
     units: [quant-web-api@quant.service]
     healthz: "http://127.0.0.1:8001/healthz"

@@ -42,7 +42,7 @@ gateway.reload_models() -> None
 ```
 
 - 全 provider 失败：`chat` 既有 `content=""`、`usage={"error": "所有 provider 不可用"}` 不变，附加 `failure=LLMFailureSignal()`；`chat_stream_signaled` 末帧仅一次 `LLMFailureSignal`；`chat_stream` 包装信号流并还原 `"（所有 provider 不可用）"` 文案帧。
-- 失败信号类型与 `reason` 字面量由 `gateway.py` 单源定义，供 P0-4 M13 按类型映射 `503 FAIL_CLOSED`，禁按文案匹配；旧链三处消费保持不变。
+- 失败信号类型与 `reason` 字面量由 `gateway.py` 单源定义；M13 `llm_proxy` 按类型映射 `503 FAIL_CLOSED` 并留痕，禁按文案匹配；`scheduler/tasks.py`、`alert_notify/runbook.py` 与 IM 过渡消费者 `im_bot/handlers.py` 消费 `chat_stream`/`chat` 不变。
 
 工具白名单常量：`READ_TOOLS`、`TRADER_TOOLS`、`LIVE_TOOLS`、`ADMIN_TOOLS`、`FORBIDDEN_TOOLS`、`OPERATIONAL_TOOLS`、`UNFREEZE_TOOLS`，放行键与角色档位见 D01 §4。
 
@@ -64,20 +64,18 @@ gateway.reload_models() -> None
 
 | 调用方 | 调什么 |
 |---|---|
-| `web_api.routes.chat` `/api/chat` | `gateway.chat(..., caller="web_chat")` |
-| `web_api.routes.chat` `/ws/chat` | `gateway.chat_stream(...)`（旧链冻结） |
+| `agent_platform.llm_proxy`（M13，M20 Web 通道经 M17 UDS） | `gateway.chat` / `gateway.chat_stream_signaled` / `gateway.reload_models`；`tools or []`、永不传 `perms`；独立经 `data_platform/config_store.py` 读配置版本与启用模型 |
 | `web_api.routes.chat` `/api/stock/{symbol}/analyze` | `gateway.chat(..., caller="stock_analyze")` |
-| `web_api` `/api/llm-models/*` | `gateway.reload_models()`（配置 CRUD 直调 `data_platform` 配置模块） |
-| `astock_analysis` / `scheduler.tasks` / `feishu_bot.bot` | `gateway.chat(...)`（`caller` 写 `llm_usage.caller` 做用量归因） |
-| `scheduler.tasks` 健康检测 | 读 `chat` 空内容（旧链冻结） |
+| `astock_analysis` / `scheduler.tasks` / `feishu_bot.bot` / `alert_notify.runbook` | `gateway.chat(...)`（`caller` 写 `llm_usage.caller` 做用量归因） |
+| `scheduler.tasks` 健康检测 | 读 `chat` 空内容 |
 
 ## 五、读写表
 
 | 表 | 写 | 读 |
 |---|---|---|
-| `llm_model_config` | `web_api` 配置端点 | `_load_models_from_db`（启动 + `reload_models`） |
+| `llm_model_config` | `data_platform/config_store.py`（`web_api.routes.chat` CRUD） | `_load_models_from_db`（启动 + `reload_models`）；M13 经 `config_store.llm_config_version()`/`load_llm_models_for_proxy()` 独立读探测 |
 | `system_config` | `web_api` 运行配置 | `_failover_params`（三参数 TTL 缓存） |
-| `llm_usage` | `_log_usage` | `web_api /api/llm-usage/series` |
+| `llm_usage` | `_log_usage` | `data_platform/config_store.llm_usage_series()`（`web_api /api/llm-usage/series`） |
 | `data_source_usage` | `_log_usage`（`api_name="llm:chat"`） | 数据源用量看板 |
 
 schema 全走 alembic，运行时零 DDL。

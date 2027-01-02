@@ -18,7 +18,8 @@ import bcrypt
 import jwt
 import psycopg
 from dotenv import load_dotenv
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Query, WebSocket
+from starlette.websockets import WebSocketDisconnect
 
 from src.data_platform.db import get_conn
 
@@ -112,6 +113,27 @@ def require_perm(perm: str):
             raise ApiError(403, "PERM_DENIED", f"角色 {ctx.role} 无 {perm} 权限")
         return payload
     checker._perm_key = perm   # 批33b：绑定扫描提取点
+    return checker
+
+
+def require_perm_ws(perm: str):
+    """D35 P0-4 M26：WebSocket 单键依赖，取 query token 经同一 verify_jwt→M03 权限校验。
+
+    认证/权限失败在 ws.accept() 前以 1008 关闭并 journald 留痕，挂 _perm_key 过
+    `perm_registry.scan_perm_bindings` 与 `test_route_auth_gate.py`；不在路由内另立判定。
+    """
+    async def checker(ws: WebSocket, token: str | None = Query(None)):
+        try:
+            payload = verify_jwt(token or "")
+            ctx = payload.get("_auth_ctx") or permissions_for_user_id(payload.get("sub", ""))
+            if perm not in ctx.perms:
+                raise HTTPException(403, f"角色 {ctx.role} 无 {perm} 权限")
+            return payload
+        except Exception as e:
+            _logger.warning("WS auth denied path=%s perm=%s err=%s", ws.url.path, perm, e)
+            await ws.close(code=1008, reason="authentication or permission denied")
+            raise WebSocketDisconnect(code=1008) from e
+    checker._perm_key = perm
     return checker
 
 

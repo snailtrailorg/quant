@@ -1,0 +1,22 @@
+[Unit]
+Description=Quant Agent Trusted UDS Launcher (%i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quant
+Group=quant-agent
+EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
+# QUANT_AGENT_KEY_DIR 经 ExecStart env 注入：systemd EnvironmentFile= 优先级高于 Environment=，
+# 用 env 前缀保证 M28 密钥目录显式注入且不被 shared/.env 覆盖。
+# 可信 launcher 四实例：token-broker / session / llm-proxy / mcp-gateway
+# 由 M08 bind_uds(quant:quant-agent 0660) + handoff_fd(--fd) 单进程 exec 进入目标服务
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=/data/websites/snailtrail.cc/quant/shared/agent_keys /data/websites/snailtrail.cc/quant/bin/run-current -m src.agent_platform.uds_launcher main %i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target

@@ -73,12 +73,47 @@ def test_m08_no_second_peercontext_producer_and_uses_bind_peer():
 
 
 def test_p0_2_probe_whitelist_exact_rows():
-    """批254 同批重写：P0-2 仅按实测验收探针 UDS 对象增行，P0-1 探针单元仍零命中。"""
-    assert [(r.peer_unit, r.target, r.method, r.rpc_method) for r in peer_auth.WHITELIST] == [
+    """批256 同批重写：保留 P0-2 三条探针行（验收受控例外）+ P0-4 生产调用边整表冻结。"""
+    probe_rows = [
         ("quant-p02-token-client.service", "agent-token-broker.sock", "POST", None),
         ("quant-p02-entry-server.service", "agent-token-broker.sock", "POST", None),
         ("quant-p02-entry-client.service", "agent-p02-target.sock", "POST", None),
     ]
+    assert [(r.peer_unit, r.target, r.method, r.rpc_method) for r in peer_auth.WHITELIST][:3] == probe_rows
+    # 探针行 allowed_targets 仅 agent-p02-target.sock，不含生产 socket/方法
+    assert all(all(t[0] == "agent-p02-target.sock" for t in r.allowed_targets)
+               for r in peer_auth.WHITELIST[:3])
+    # 探针单元不对应任何生产单元名
+    assert not set(r[0] for r in probe_rows) & set(peer_auth.UNIT_NAMES.values())
+    assert [(r.peer_unit, r.target, r.method, r.rpc_method) for r in peer_auth.WHITELIST] == [
+        *probe_rows,
+        ("quant-web-api@quant.service", "agent-token-broker.sock", "POST", None),
+        ("quant-web-api@quant.service", "agent-mcp-gateway.sock", "POST", None),
+        ("quant-agent-launcher@session.service", "agent-token-broker.sock", "POST", None),
+        ("quant-agent-launcher@llm-proxy.service", "agent-token-broker.sock", "POST", None),
+        ("quant-agent-launcher@mcp-gateway.service", "agent-token-broker.sock", "POST", None),
+        ("quant-web-api@quant.service", "agent-session.sock", "POST", "open_session"),
+        ("quant-web-api@quant.service", "agent-session.sock", "POST", "continue_session"),
+        ("quant-web-api@quant.service", "agent-session.sock", "POST", "sanitize_context"),
+        ("quant-web-api@quant.service", "agent-orchestrator.sock", "POST", None),
+        ("quant-web-api@quant.service", "agent-llm-proxy.sock", "POST", "proxy_reload_config"),
+        ("quant-web-api@quant.service", "agent-llm-proxy.sock", "POST", "proxy_test_model"),
+        ("quant-agent-orchestrator.service", "agent-llm-proxy.sock", "POST", "proxy_chat"),
+        ("quant-agent-orchestrator.service", "agent-llm-proxy.sock", "POST", "proxy_chat_stream"),
+        ("quant-agent-orchestrator.service", "agent-mcp-gateway.sock", "POST", "tools/list"),
+        ("quant-agent-orchestrator.service", "agent-mcp-gateway.sock", "POST", "tools/call"),
+    ]
+    assert set(peer_auth._PROD_TARGETS) == {
+        ("agent-session.sock", "POST", "open_session"),
+        ("agent-session.sock", "POST", "continue_session"),
+        ("agent-session.sock", "POST", "sanitize_context"),
+        ("agent-llm-proxy.sock", "POST", "proxy_chat"),
+        ("agent-llm-proxy.sock", "POST", "proxy_chat_stream"),
+        ("agent-llm-proxy.sock", "POST", "proxy_reload_config"),
+        ("agent-llm-proxy.sock", "POST", "proxy_test_model"),
+        ("agent-mcp-gateway.sock", "POST", "tools/list"),
+        ("agent-mcp-gateway.sock", "POST", "tools/call"),
+    }
     assert not peer_auth.authorize_peer(
         peer_auth.PeerContext(1, "quant-peer-probe.service"), "agent-token-broker.sock", "POST")
 
@@ -307,23 +342,33 @@ def _parse_unit_table(wrapper_src):
     return rows
 
 
-def _effective_user_group(unit_text):
+def _effective_triple(unit_text):
+    """算 systemd 生效 (User, Group, SupplementaryGroups)；∅ 严格为无该行。"""
     sec = None
-    user = None
-    group = None
+    user = group = supp = None
+    supp_cnt = 0
     for line in unit_text.splitlines():
         ls = line.strip()
         if ls.startswith("[") and ls.endswith("]"):
             sec = ls
             continue
-        if sec == "[Service]" and ls.startswith("User="):
+        if sec != "[Service]":
+            continue
+        if ls.startswith("User="):
             user = ls[len("User="):].strip()
-        if sec == "[Service]" and ls.startswith("Group="):
+        elif ls.startswith("Group="):
             group = ls[len("Group="):].strip()
+        elif ls.startswith("SupplementaryGroups="):
+            supp_cnt += 1
+            supp = ls[len("SupplementaryGroups="):].strip()
     if user and not group:
         import pwd
         group = grp.getgrgid(pwd.getpwnam(user).pw_gid).gr_name
-    return user, group
+    if supp_cnt > 1:
+        return f"__DUP_SUPP_{supp_cnt}__", group or "", supp or ""
+    if supp_cnt == 0:
+        supp = ""
+    return user, group, supp
 
 
 def _validate_unit_table(wrapper_src, systemd_dir):
@@ -337,9 +382,11 @@ def _validate_unit_table(wrapper_src, systemd_dir):
         if not f.is_file():
             errors.append(f"表项无单元文件: {name}")
             continue
-        got = _effective_user_group(f.read_text(encoding="utf-8"))
-        if got != tuple(want.split(":", 1)):
+        got = _effective_triple(f.read_text(encoding="utf-8"))
+        if got != tuple(want.split(":")):
             errors.append(f"{name}: 生效值 {got} != 表值 {want}")
+        if name == "quant-agent-launcher@.service" and "EnvironmentFile=" not in f.read_text(encoding="utf-8"):
+            errors.append(f"{name}: 缺 EnvironmentFile")
     return errors
 
 
@@ -350,9 +397,26 @@ def test_unit_table_covers_existing_units_without_extras():
     systemd_dir = _SRC_ROOT.parent / "scripts" / "systemd"
     assert _validate_unit_table(wrapper_src, systemd_dir) == []
     rows = _parse_unit_table(wrapper_src)
-    assert len(rows) == 10
-    # 反向注入自证：删表项 / 改期望值必红
-    broken_missing = wrapper_src.replace('["quant-web-api@.service"]="quant:quant"' + chr(10), "")
+    assert len(rows) == 12
+    assert rows["quant-web-api@.service"] == "quant:quant:quant-agent"
+    assert rows["quant-agent-launcher@.service"] == "quant:quant-agent:"
+    assert rows["quant-agent-orchestrator.service"] == "quant-agent:quant-agent:"
+    # 反向注入自证：删表项 / 改期望值 / ∅ 夹带额外组必红
+    broken_missing = wrapper_src.replace('["quant-web-api@.service"]="quant:quant:quant-agent"' + chr(10), "")
     assert _validate_unit_table(broken_missing, systemd_dir)
-    broken_value = wrapper_src.replace('["quant-web-api@.service"]="quant:quant"', '["quant-web-api@.service"]="quant:root"')
+    broken_value = wrapper_src.replace('["quant-web-api@.service"]="quant:quant:quant-agent"', '["quant-web-api@.service"]="quant:quant:"')
     assert _validate_unit_table(broken_value, systemd_dir)
+    broken_supp = (systemd_dir / "quant-celery-risk@.service").read_text(encoding="utf-8").replace(
+        "Group=quant", "Group=quant\nSupplementaryGroups=quant-agent", 1)
+    assert _validate_unit_table(wrapper_src, systemd_dir) == []
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        for f in Path(systemd_dir).glob("*.service"):
+            (Path(td) / f.name).write_text(f.read_text(encoding="utf-8"), encoding="utf-8")
+        (Path(td) / "quant-celery-risk@.service").write_text(broken_supp, encoding="utf-8")
+        assert _validate_unit_table(wrapper_src, td)
+        # 重复 SupplementaryGroups= 必红（与 wrapper 一致）
+        dup_supp = (systemd_dir / "quant-celery-risk@.service").read_text(encoding="utf-8").replace(
+            "Group=quant", "Group=quant\nSupplementaryGroups=quant-agent\nSupplementaryGroups=quant-agent", 1)
+        (Path(td) / "quant-celery-risk@.service").write_text(dup_supp, encoding="utf-8")
+        assert _validate_unit_table(wrapper_src, td)

@@ -1,0 +1,23 @@
+[Unit]
+Description=Quant Agent Low-Trust Orchestrator (M17)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=quant-agent
+Group=quant-agent
+WorkingDirectory=/data/websites/snailtrail.cc/quant/bin
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+# 类③ reason 字面量由可信组合根打包期生成到 stage 树（M01 变量名 + M04 字面量，仓库模板零字面量）
+@QUANT_AGENT_PEER_ENV@
+Environment=PYTHONPATH=/data/websites/snailtrail.cc/quant/server
+ExecStart=/data/websites/snailtrail.cc/quant/bin/run-current-agent /data/websites/snailtrail.cc/quant/server/scripts/agent_orchestrator_entry.py
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target

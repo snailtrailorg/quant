@@ -80,7 +80,15 @@ class ChangePwdReq(BaseModel):
     new_password: str
 
 class ChatReq(BaseModel):
-    message: str
+    """D35 P0-4 M20 Web 聊天请求体：仅 content/conversation_id?；channel 由服务端钉死。
+
+    声明可选 `channel` 字段供 M20 判定自报并返 `403 TOOL_DENIED`（先于其余字段 422），
+    其余未知字段由 `extra="forbid"` 拒放。
+    """
+    model_config = {"extra": "forbid"}
+    content: str
+    conversation_id: str | None = None
+    channel: str | None = None
 
 class LLMModelReq(BaseModel):
     name: str

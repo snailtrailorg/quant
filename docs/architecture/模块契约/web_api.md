@@ -73,12 +73,12 @@ PERMISSIONS: dict[str, set[str]]    # 角色 -> 权限集
 | 策略 | `/api/strategy` `/api/strategy/{sid}/{start,stop,verify}` | GET/POST/POST/POST | viewer+ / strategy_control | CRUD + 启停 + 回测验证标记 |
 | 持仓/盈亏/订单/账户 | `/api/position` `/api/pnl` `/api/orders` `/api/account` `/api/account/{aid}` | GET | viewer+ | 读查询（XTP query） |
 | 日志/告警 | `/api/log` `/api/alert` | GET | viewer+ | 系统/告警日志 |
-| **聊天（AI）** | `/api/chat` | POST | viewer+ | `gateway.chat(tools=READ_TOOLS, caller="web_chat")` |
-| **WS 流式（AI）** | `/ws/chat` | WS | viewer+ | `gateway.chat_stream`（D1） |
+| **聊天（AI）** | `/api/chat` | POST | strategy_control | M20 服务端钉死 `channel="web"`；M27 类①凭证链 + M17 类③ UDS → M16 `tools/list` 五只读工具；M13 模型面 `caller="web_chat"`；`ChatReq={content, conversation_id?, channel?}`（`channel` 自报拒放 `403 TOOL_DENIED`） |
+| **WS 流式（AI）** | `/ws/chat?token=...` | WS | strategy_control | M26 `require_perm_ws("strategy_control")` accept 前 1008；零工具纯文本流（M12+M13 `proxy_chat_stream(tools=None)`），`ChatChunk={delta,done}`；HTTP 预检 `GET /api/runbook` 取 `{detail, code}` |
 | A股分析 | `/api/astock/selection` | GET | viewer+ | `DailySelectionEngine.run` |
 | 风控 | `/api/risk/state` `/api/risk/halt` `/api/risk/resume` | GET/POST | viewer+ / halt | RiskControl 查/熔断/恢复 |
 | 实盘开关 | `/api/live-trading` `/api/live-trading/{market}` | GET/POST | viewer+ / strategy_control | 三级第二级（5 分项） |
-| LLM模型管理 | `/api/llm-models` `/api/llm-models/{mid}/{test}` | GET/POST/POST/DELETE | admin | CRUD + 测试 + reload_models |   **批50**：+`/api/llm-models/reorder`（拖拽行序=容灾链序）；priority 字段退役（position 接管）；create 补 reload
+| LLM模型管理 | `/api/llm-models` `/api/llm-models/{mid}/{test}` | GET/POST/POST/DELETE | admin | CRUD 经 `data_platform/config_store.py`；测试与 reload 经 M13 UDS；`/api/llm-models/reorder`（拖拽行序=容灾链序）；priority 字段退役（position 接管） |
 | IM 统一接入 | `/api/im-bots` `/api/im-bots/providers` `/api/im-bots/onboarding/{provider}` `/api/im-bots/onboarding-status/{ticket}` `/api/im-bots/{bid}` `/api/im-bots/{bid}/{start,stop,test}` `/api/im-bots/{bid}/users[/{im_user_id}]` | GET/POST/DELETE | im_bots_config | arch-19：多 IM CRUD + 接入向导状态机（interactive 平台）+ 启停/测试 + bound_users 管理（取代已删的 `/api/feishu/*`） |
 | Lark 回调 | `/lark/{webhook,card/callback,test}` | POST/GET | 无（事件体/签名内校验） | feishu_bot.router 内嵌：Lark 事件回调入口 |
 | 数据同步 | `/api/sync/{config,config/{sid},trigger/{sid}/progress,symbols/{sid},symbol/{sid}/{ts_code}/backfill,all/{sid}/progress,data/{sid},log}` | GET/POST/POST/DELETE | viewer+ / **data_sync**（P3 回写 2026-08-20：原写 strategy_control 有误，实况 require_perm("data_sync")，analyst/admin 有此权限） | 同步配置 + 触发 + 标的 + 进度 |
@@ -164,7 +164,7 @@ from src.quant_common.crypto import encrypt, decrypt, mask
 | `src.strategy_framework.broker._REGISTRY` | 交易通道端点枚举 provider |
 | `src.astock_analysis.DailySelectionEngine` | A股选股端点 |
 | `src.risk_control.RiskControl` / `risk_rule._REGISTRY` | 风控端点 + 规则端点 |
-| `src.llm_gateway.gateway` / `READ_TOOLS` | /api/chat + /ws/chat + llm-models |
+| `src.agent_platform.{credential_bootstrap,orchestrator,mcp_gateway,llm_proxy,agent_tool_registry}` / `src.data_platform.config_store` | /api/chat + /ws/chat + /api/llm-models* + /api/llm-usage/series |
 | `src.data_sync.engine`（list_symbols/sync_symbol/backfill_symbol/delete_symbol） | 同步端点 |
 | `src.scheduler.tasks`（sync_via_celery/sync_all_symbols/reconcile_three_books/backtest_run_task） | 同步触发 + 对账 + 回测 |
 | `src.scheduler.app`（celery_app） | 同步进度查询 |
@@ -226,7 +226,7 @@ from src.quant_common.crypto import encrypt, decrypt, mask
 - **凭证加密**：所有 `_encrypted` 字段经 `crypto_utils.encrypt/decrypt`（data_source/broker/channel/llm_model/feishu）
 - **平台化 _REGISTRY**：数据源/通道/规则端点用 `_REGISTRY.keys()` 枚举可选 provider/type
 - **SSE/WS**：回测流 `/api/backtest/{run_id}/{symbol}/stream`（SSE）+ `/ws/chat`（WebSocket）
-- **caller 标识**：/api/chat 传 `caller="web_chat"`（llm_usage 归因）
+- **caller 标识**：由已验上下文与单源常量推导 `caller="web_chat"`（llm_usage 归因）；SQL 全下沉 `data_platform/config_store.py`，`chat.py` 内联 SQL 0
 
 ---
 

@@ -17,4 +17,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)     # <root>/bin
 ROOT=$(cd "$HERE/.." && pwd)            # <root>
 CUR=$(readlink -f "$ROOT/server")
 cd "$CUR"
+# D35 P0-4：脚本路径形态调用（如 server/scripts/agent_service_entry.py）的 sys.path[0]
+# 是 scripts/，导出 release server 目录保证 `import src.*` 与 cwd 同真源。
+export PYTHONPATH="$CUR${PYTHONPATH:+:$PYTHONPATH}"
 exec "$ROOT/shared/venv/bin/python" "$@"

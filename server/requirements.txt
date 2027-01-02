@@ -39,6 +39,7 @@ croniter>=2.0        # cron 表达式解析（sync_config.schedule）
 # === AI / LLM 网关（01）===
 openai>=3.37                # DeepSeek/GLM OpenAI 兼容客户端（批 150 前滚）
 httpx>=0.27
+mcp>=1.25.0                 # D35 P0-4 M16 标准 MCP SDK（JSON-RPC 2.0 / Streamable-HTTP over UDS；批256）
 
 # === 数据源（06）===
 tushare>=1.4

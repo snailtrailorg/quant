@@ -37,7 +37,7 @@ def test_series_day_grid_and_today():
     today_rows = [("deepseek", "m1", 5, 100, 100.0)]
     day_rows = [("deepseek", "m1", datetime(2026, 9, 15), 1, 50)]
     grid_rows = [("2026-09-15",), ("2026-09-16",), ("2026-09-17",)]
-    with patch("src.web_api.routes.chat.get_conn", return_value=_conn_with(today_rows, day_rows, grid_rows)):
+    with patch("src.data_platform.config_store.get_conn", return_value=_conn_with(today_rows, day_rows, grid_rows)):
         r = llm_usage_series(payload={"username": "t"})
     assert len(r["models"]) == 1
     m = r["models"][0]
@@ -50,6 +50,6 @@ def test_series_day_grid_and_today():
 def test_series_empty():
     """零数据:models 空(前端空态)。"""
     from src.web_api.routes.chat import llm_usage_series
-    with patch("src.web_api.routes.chat.get_conn", return_value=_conn_with([], [], [])):
+    with patch("src.data_platform.config_store.get_conn", return_value=_conn_with([], [], [])):
         r = llm_usage_series(payload={"username": "t"})
     assert r["models"] == []
