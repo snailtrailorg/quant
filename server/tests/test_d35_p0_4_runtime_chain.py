@@ -626,3 +626,24 @@ def test_launcher_unit_argv_matches_uds_launcher_main():
     lines = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
     assert len(lines) == 1
     assert lines[0].endswith("/bin/run-current -m src.agent_platform.uds_launcher %i")
+
+
+def test_launcher_main_maps_systemd_instance_to_socket_key(monkeypatch):
+    """%i 连字符实例名须映射到 M07 下划线规范键，四实例逐一绑对 socket 并交接正确服务名。"""
+    from src.agent_platform import uds_launcher
+
+    calls = []
+    monkeypatch.setattr(uds_launcher, "bind_uds",
+                        lambda path, group, mode: (calls.append(("bind", path, group, mode)), 42)[1])
+    monkeypatch.setattr(uds_launcher, "handoff_fd",
+                        lambda fd, argv: calls.append(("exec", fd, argv)))
+    for inst, key in (("token-broker", "token_broker"), ("session", "session"),
+                      ("llm-proxy", "llm_proxy"), ("mcp-gateway", "mcp_gateway")):
+        calls.clear()
+        uds_launcher.main(inst)
+        assert calls[0] == ("bind", peer_auth.SOCKET_PATHS[key], "quant-agent", 0o660)
+        assert calls[1][0] == "exec" and calls[1][1] == 42
+        argv = calls[1][2]
+        assert argv[1].endswith("/scripts/agent_service_entry.py")
+        assert argv[2] == inst
+        assert argv[4] == "42" and argv[6] == peer_auth.SOCKET_NAMES[key]

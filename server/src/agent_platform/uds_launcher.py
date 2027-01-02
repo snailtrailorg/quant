@@ -272,19 +272,20 @@ def accept_with_peer(sock_fd: int, handler: Callable[[peer_auth.PeerContext, int
 # === P0-4 可信 launcher 四实例组合根 ===
 
 SERVICES: dict[str, tuple[str, str]] = {
-    "token-broker": ("token_broker", peer_auth.SOCKET_NAMES["token_broker"]),
+    "token_broker": ("token_broker", peer_auth.SOCKET_NAMES["token_broker"]),
     "session": ("session_service", peer_auth.SOCKET_NAMES["session"]),
-    "llm-proxy": ("llm_proxy", peer_auth.SOCKET_NAMES["llm_proxy"]),
-    "mcp-gateway": ("mcp_gateway", peer_auth.SOCKET_NAMES["mcp_gateway"]),
+    "llm_proxy": ("llm_proxy", peer_auth.SOCKET_NAMES["llm_proxy"]),
+    "mcp_gateway": ("mcp_gateway", peer_auth.SOCKET_NAMES["mcp_gateway"]),
 }
 
 
 def main(service: str, root: str = "/data/websites/snailtrail.cc/quant") -> None:
-    """可信 launcher 入口：按实例名绑 UDS 并经 `--fd` 单进程 exec 进入可信组合根。"""
-    if service not in SERVICES or service not in peer_auth.SOCKET_PATHS:
+    """可信 launcher 入口：systemd `%i` → M07 规范键绑 UDS，经 `--fd` exec 进可信组合根。"""
+    key = service.replace("-", "_")
+    if key not in SERVICES or key not in peer_auth.SOCKET_PATHS:
         raise ApiErrorBase(500, "UDS_BIND_FAILED", f"未知 launcher 实例: {service}")
-    _mod, target = SERVICES[service]
-    fd = bind_uds(peer_auth.SOCKET_PATHS[service], "quant-agent", 0o660)
+    _mod, target = SERVICES[key]
+    fd = bind_uds(peer_auth.SOCKET_PATHS[key], "quant-agent", 0o660)
     argv = [
         f"{root}/bin/run-current",
         f"{root}/server/scripts/agent_service_entry.py",
