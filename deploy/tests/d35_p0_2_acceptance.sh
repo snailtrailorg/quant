@@ -21,6 +21,8 @@ ALL_UNITS=("${SERVER_UNITS[@]}" "${CLIENT_UNITS[@]}")
 PY_AGENT=${QUANT_AGENT_PY:-/usr/bin/python3.12}
 
 fail() { echo "✗ [d35_p0_2_acceptance] $*" >&2; exit 1; }
+dump_logs() { local f; for f in "$@"; do if [ -f "$f" ] && [ -s "$f" ]; then echo "--- $f" >&2; cat "$f" >&2; fi; done; }
+dump_journal() { journalctl -u quant-p02-token-server.service -u quant-p02-entry-server.service --no-pager -n 80 >&2 || true; }
 need_root() { [ "$(id -u)" -eq 0 ] || fail "本模式须 root（michael sudo 通道）"; }
 
 cleanup_target() {
@@ -342,11 +344,13 @@ mode_target() {
   cp "$helper_dir/inject-agent-keys.sh" "$inject"
   chmod 0755 "$inject"; chown quant:quant "$inject"
 
+  # 与生产单元同机制：以 quant 身份从 shared/.env 注入 QUANT_DB_URL 等运行配置
   _run_quant() {
-    ( cd "$ROOT/shared" && sudo -u quant env \
-        PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
-        QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" \
-        "$py" "$PROBE_PY" "$@" )
+    ( cd "$ROOT/shared" && sudo -u quant bash -c \
+        'set -a && . ./.env && set +a && \
+         PYTHONPATH="$1" P02_SERVER_DIR="$1" QUANT_AGENT_KEY_DIR="$2" \
+         exec "$3" "$4" "${@:5}"' \
+        _ "$server_dir" "$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" "$@" )
   }
 
   # 1) M23 密钥注入通道 + M28 轮换/宽限窗口/失败留痕（scratch root，不写 release/真实 shared）
@@ -366,52 +370,59 @@ mode_target() {
   chmod 0755 "$patrol"; chown quant:quant "$patrol"
   ( cd "$ROOT/shared" && sudo -u quant bash -c 'set -a && . ./.env && set +a && exec bash "$1" 3' _ "$patrol" ) \
     >"$SCRATCH/patrol.log" 2>&1 || { cat "$SCRATCH/patrol.log" >&2; fail "月分区巡检失败"; }
-  grep -qx 'OK: agent_audit 月分区巡检完成（3 个月）' "$SCRATCH/patrol.log" || fail "月分区巡检哨兵缺失"
+  grep -qx 'OK: agent_audit 月分区巡检完成（3 个月）' "$SCRATCH/patrol.log" \
+    || { cat "$SCRATCH/patrol.log" >&2; fail "月分区巡检哨兵缺失"; }
   echo "✓ 真库 CHECK/权限/审计链与月分区巡检通过"
 
   # 3) 真实 systemd 单元 + M07 白名单内核 peer 判定 + 类①/类② UDS 端到端
-  local tlog="$SCRATCH/token.log" elog="$SCRATCH/entry.log"
+  #    EnvironmentFile= 覆盖 Environment=；PYTHONPATH/P02_SERVER_DIR/密钥目录统一用
+  #    ExecStart 命令前缀 env 钉死，与 _run_quant 的 bash 前缀赋值同构，
+  #    杜绝 .env 同名键造成配置/密钥真源分叉。systemd 239 无 append: 属性，常驻服务诊断走 journalctl。
+  
   systemd-run --collect --unit=quant-p02-token-server -p User=quant -p Group=quant-agent \
-    -p "WorkingDirectory=$ROOT/shared" -p "Environment=PYTHONPATH=$server_dir" \
-    -p "Environment=P02_SERVER_DIR=$server_dir" \
-    -p "Environment=QUANT_AGENT_KEY_DIR=$SCRATCH/shared/agent_keys" \
-    "$py" "$PROBE_PY" broker >"$tlog" 2>&1
+    -p "WorkingDirectory=$ROOT/shared" -p "EnvironmentFile=$ROOT/shared/.env" \
+    env PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
+    QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" broker \
+    >"$SCRATCH/token_sr.log" 2>&1 || { dump_logs "$SCRATCH/token_sr.log"; dump_journal; fail "token-broker 服务启动失败"; }
   systemd-run --collect --unit=quant-p02-entry-server -p User=quant -p Group=quant-agent \
-    -p "WorkingDirectory=$ROOT/shared" -p "Environment=PYTHONPATH=$server_dir" \
-    -p "Environment=P02_SERVER_DIR=$server_dir" \
-    -p "Environment=QUANT_AGENT_KEY_DIR=$SCRATCH/shared/agent_keys" \
-    "$py" "$PROBE_PY" target >"$elog" 2>&1
+    -p "WorkingDirectory=$ROOT/shared" -p "EnvironmentFile=$ROOT/shared/.env" \
+    env PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
+    QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" target \
+    >"$SCRATCH/entry_sr.log" 2>&1 || { dump_logs "$SCRATCH/entry_sr.log"; dump_journal; fail "entry-target 服务启动失败"; }
   local ready=0
   for _ in $(seq 1 40); do
     [ -S "$BROKER_SOCK" ] && [ -S "$TARGET_SOCK" ] && { ready=1; break; }
     sleep 0.2
   done
-  [ "$ready" -eq 1 ] || { cat "$tlog" "$elog" >&2; fail "UDS 服务未就绪（超时 fail-closed）"; }
+  [ "$ready" -eq 1 ] || { dump_logs "$SCRATCH/token_sr.log" "$SCRATCH/entry_sr.log"; dump_journal; fail "UDS 服务未就绪（超时 fail-closed）"; }
   [ "$(stat -c '%a %U %G' "$BROKER_SOCK" 2>/dev/null || true)" = "660 quant quant-agent" ] \
     || fail "token-broker socket 属性不符"
   [ "$(stat -c '%a %U %G' "$TARGET_SOCK" 2>/dev/null || true)" = "660 quant quant-agent" ] \
     || fail "entry-target socket 属性不符"
 
-  systemd-run --collect --wait --unit=quant-p02-token-client -p User=quant \
-    -p "WorkingDirectory=$ROOT/shared" -p "Environment=P02_SERVER_DIR=$server_dir" \
-    -p "Environment=PYTHONPATH=$server_dir" \
-    -p "Environment=QUANT_AGENT_KEY_DIR=$SCRATCH/shared/agent_keys" \
-    "$py" "$PROBE_PY" token-client >"$SCRATCH/tc.log" 2>&1 || { cat "$SCRATCH/tc.log" >&2; fail "类①令牌链探针失败"; }
-  grep -qx TOKEN_CHAIN_OK "$SCRATCH/tc.log" || fail "类①令牌链断言缺失"
+  systemd-run --collect --wait --pipe --unit=quant-p02-token-client -p User=quant \
+    -p "WorkingDirectory=$ROOT/shared" -p "EnvironmentFile=$ROOT/shared/.env" \
+    env PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
+    QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" token-client \
+    >"$SCRATCH/tc.log" 2>&1 || { dump_logs "$SCRATCH/tc.log"; fail "类①令牌链探针失败"; }
+  grep -qx TOKEN_CHAIN_OK "$SCRATCH/tc.log" \
+    || { dump_logs "$SCRATCH/tc.log"; dump_journal; fail "类①令牌链断言缺失"; }
 
-  systemd-run --collect --wait --unit=quant-p02-entry-client -p User=quant \
-    -p "WorkingDirectory=$ROOT/shared" -p "Environment=P02_SERVER_DIR=$server_dir" \
-    -p "Environment=PYTHONPATH=$server_dir" \
-    -p "Environment=QUANT_AGENT_KEY_DIR=$SCRATCH/shared/agent_keys" \
-    "$py" "$PROBE_PY" entry-client >"$SCRATCH/ec.log" 2>&1 || { cat "$SCRATCH/ec.log" >&2; fail "类②入口门探针失败"; }
-  grep -qx ENTRY_OK "$SCRATCH/ec.log" || fail "类②入口门断言缺失"
+  systemd-run --collect --wait --pipe --unit=quant-p02-entry-client -p User=quant \
+    -p "WorkingDirectory=$ROOT/shared" -p "EnvironmentFile=$ROOT/shared/.env" \
+    env PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
+    QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" entry-client \
+    >"$SCRATCH/ec.log" 2>&1 || { dump_logs "$SCRATCH/ec.log"; fail "类②入口门探针失败"; }
+  grep -qx ENTRY_OK "$SCRATCH/ec.log" \
+    || { dump_logs "$SCRATCH/ec.log"; dump_journal; fail "类②入口门断言缺失"; }
 
-  systemd-run --collect --wait --unit=quant-p02-unlisted -p User=quant \
-    -p "WorkingDirectory=$ROOT/shared" -p "Environment=P02_SERVER_DIR=$server_dir" \
-    -p "Environment=PYTHONPATH=$server_dir" \
-    -p "Environment=QUANT_AGENT_KEY_DIR=$SCRATCH/shared/agent_keys" \
-    "$py" "$PROBE_PY" unlisted >"$SCRATCH/ul.log" 2>&1 || { cat "$SCRATCH/ul.log" >&2; fail "反向拒放探针失败"; }
-  grep -qx PEER_DENY_OK "$SCRATCH/ul.log" || fail "反向拒放断言缺失"
+  systemd-run --collect --wait --pipe --unit=quant-p02-unlisted -p User=quant \
+    -p "WorkingDirectory=$ROOT/shared" -p "EnvironmentFile=$ROOT/shared/.env" \
+    env PYTHONPATH="$server_dir" P02_SERVER_DIR="$server_dir" \
+    QUANT_AGENT_KEY_DIR="$SCRATCH/shared/agent_keys" "$py" "$PROBE_PY" unlisted \
+    >"$SCRATCH/ul.log" 2>&1 || { dump_logs "$SCRATCH/ul.log"; fail "反向拒放探针失败"; }
+  grep -qx PEER_DENY_OK "$SCRATCH/ul.log" \
+    || { dump_logs "$SCRATCH/ul.log"; dump_journal; fail "反向拒放断言缺失"; }
 
   echo "✓ target 验收全通过"
 }
