@@ -79,6 +79,14 @@ install -m 700 -o quant -g quant "$SRC/inject-agent-keys.sh" "$Q/shared/.inject-
 sudo -u quant bash "$Q/shared/.inject-agent-keys.sh"
 rm -f "$Q/shared/.inject-agent-keys.sh"
 
+echo "== 5.7 P0-4 五 agent 实例开机自启（幂等；--target 断言 enabled；只 enable 不 start）=="
+systemctl enable \
+  quant-agent-launcher@token-broker.service \
+  quant-agent-launcher@session.service \
+  quant-agent-launcher@llm-proxy.service \
+  quant-agent-launcher@mcp-gateway.service \
+  quant-agent-orchestrator.service
+
 echo "== 6 目标机前置（python3.12 已在=venv 同源；rsync assert）=="
 /usr/bin/python3.12 --version
 rsync --version | head -1

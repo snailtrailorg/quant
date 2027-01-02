@@ -103,6 +103,14 @@ install -m 700 -o quant -g quant "$REPO/deploy/scripts/inject-agent-keys.sh" "$Q
 sudo -u quant bash "$Q/shared/.inject-agent-keys.sh"
 rm -f "$Q/shared/.inject-agent-keys.sh"
 
+echo "== 9.6 P0-4 五 agent 实例开机自启（幂等；--target 断言 enabled；只 enable 不 start）=="
+systemctl enable \
+  quant-agent-launcher@token-broker.service \
+  quant-agent-launcher@session.service \
+  quant-agent-launcher@llm-proxy.service \
+  quant-agent-launcher@mcp-gateway.service \
+  quant-agent-orchestrator.service
+
 echo "== 10 权限自证（白名单过/越权拒）=="
 # 批191：同 bootstrap_server —— 用 web-api（hub 过渡 concrete 单元已退役）
 sudo -u deploy sudo -n /usr/local/sbin/quant-svc is-active quant-web-api@quant.service >/dev/null 2>&1 \
