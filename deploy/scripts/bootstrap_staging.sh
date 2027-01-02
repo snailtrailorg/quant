@@ -98,6 +98,11 @@ echo "== 9 单元装位（run-current 形态 9 单元同款；daemon-reload）==
 install -m 644 -o root -g root "$REPO"/server/scripts/systemd/quant-*.service /etc/systemd/system/
 systemctl daemon-reload
 
+echo "== 9.5 M28 密钥材料注入（P0-4 launcher/web-api fail-closed 前置；已注入幂等跳过）=="
+install -m 700 -o quant -g quant "$REPO/deploy/scripts/inject-agent-keys.sh" "$Q/shared/.inject-agent-keys.sh"
+sudo -u quant bash "$Q/shared/.inject-agent-keys.sh"
+rm -f "$Q/shared/.inject-agent-keys.sh"
+
 echo "== 10 权限自证（白名单过/越权拒）=="
 # 批191：同 bootstrap_server —— 用 web-api（hub 过渡 concrete 单元已退役）
 sudo -u deploy sudo -n /usr/local/sbin/quant-svc is-active quant-web-api@quant.service >/dev/null 2>&1 \

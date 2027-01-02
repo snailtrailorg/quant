@@ -74,6 +74,11 @@ else
   echo "  web 不存在（no-op;首次 release 建链）"
 fi
 
+echo "== 5.6 M28 密钥材料注入（P0-4 launcher/web-api fail-closed 前置；已注入幂等跳过）=="
+install -m 700 -o quant -g quant "$SRC/inject-agent-keys.sh" "$Q/shared/.inject-agent-keys.sh"
+sudo -u quant bash "$Q/shared/.inject-agent-keys.sh"
+rm -f "$Q/shared/.inject-agent-keys.sh"
+
 echo "== 6 目标机前置（python3.12 已在=venv 同源；rsync assert）=="
 /usr/bin/python3.12 --version
 rsync --version | head -1
