@@ -364,7 +364,9 @@ mode_target() {
   local patrol="$SCRATCH/agent_audit_partitions.sh"
   cp "$helper_dir/agent_audit_partitions.sh" "$patrol"
   chmod 0755 "$patrol"; chown quant:quant "$patrol"
-  ( cd "$ROOT/shared" && sudo -u quant bash "$patrol" 3 ) >/dev/null || fail "月分区巡检失败"
+  ( cd "$ROOT/shared" && sudo -u quant bash -c 'set -a && . ./.env && set +a && exec bash "$1" 3' _ "$patrol" ) \
+    >"$SCRATCH/patrol.log" 2>&1 || { cat "$SCRATCH/patrol.log" >&2; fail "月分区巡检失败"; }
+  grep -qx 'OK: agent_audit 月分区巡检完成（3 个月）' "$SCRATCH/patrol.log" || fail "月分区巡检哨兵缺失"
   echo "✓ 真库 CHECK/权限/审计链与月分区巡检通过"
 
   # 3) 真实 systemd 单元 + M07 白名单内核 peer 判定 + 类①/类② UDS 端到端

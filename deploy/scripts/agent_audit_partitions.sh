@@ -3,6 +3,7 @@
 # 迁移 0235 建当月+后两月；本脚本幂等补齐后续月份，由 quant 身份执行（cron/运维通道）。
 # quant 为父表属主（拥有 schema CREATE），建分区后剥夺 quant 写权、授予 NOLOGIN 写角色
 # INSERT/SELECT 并授予 quant SELECT；与迁移 0235 ACL 保持一致。
+# 运行前须注入 QUANT_DB_URL（cd shared && set -a && . ./.env && set +a）。
 set -euo pipefail
 
 MONTHS_AHEAD=${1:-3}
