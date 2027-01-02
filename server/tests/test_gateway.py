@@ -1,5 +1,6 @@
 """LLM 网关单测：token 限制 + 工具过滤（越权）+ 熔断半开。"""
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 
@@ -184,3 +185,99 @@ def test_n_row_chain_third_model_tried(gateway):
                       return_value={"cooldown_min": 30, "fail_threshold": 1, "retry_wait_s": 0, "_ts": 0}):
         resp = gateway._do_chat([{"role": "user", "content": "hi"}], [], 30, 0, caller="test")
     assert tried == [1, 2, 3] and resp.content == "ok"   # 第三行被尝试且成功（原二级硬编码下 3 号永不入列）
+
+
+# ── D35 P0-3：核心结构化失败信号与旧链冻结 ──
+
+def _signal_model(gateway):
+    gateway._models = [{"id": 1, "provider": "p1", "model": "m1", "api_key": "k",
+                        "base_url": "http://x", "max_input_tokens": None,
+                        "max_output_tokens": None}]
+    gateway._failed_counts.clear()
+    gateway._last_fail_time.clear()
+    gateway._half_open.clear()
+
+
+def test_llmfailure_signal_serialization():
+    from src.llm_gateway.gateway import LLMFailureSignal
+    sig = LLMFailureSignal()
+    assert sig.to_dict() == {"reason": "all_providers_unavailable",
+                             "detail": "（所有 provider 不可用）"}
+
+
+def test_chat_stream_signaled_single_failure_signal(gateway):
+    import asyncio
+    from src.llm_gateway.gateway import LLMFailureSignal
+    _signal_model(gateway)
+    async def _run():
+        with patch.object(gateway, "_is_circuit_open", return_value=False), \
+                patch("src.llm_gateway.gateway.AsyncOpenAI", side_effect=RuntimeError("down")), \
+                patch.object(gateway, "_record_fail"), \
+                patch.object(gateway, "_log_usage"):
+            return [x async for x in gateway.chat_stream_signaled(
+                [{"role": "user", "content": "hi"}], caller="test")]
+    items = asyncio.run(_run())
+    assert len(items) == 1 and isinstance(items[0], LLMFailureSignal)
+
+
+def test_legacy_chat_stream_frame_frozen(gateway):
+    import asyncio
+    _signal_model(gateway)
+    async def _run():
+        with patch.object(gateway, "_is_circuit_open", return_value=False), \
+                patch("src.llm_gateway.gateway.AsyncOpenAI", side_effect=RuntimeError("down")), \
+                patch.object(gateway, "_record_fail"), \
+                patch.object(gateway, "_log_usage"):
+            return [x async for x in gateway.chat_stream(
+                [{"role": "user", "content": "hi"}], caller="test")]
+    assert asyncio.run(_run()) == ["（所有 provider 不可用）"]
+
+
+def test_success_stream_has_no_failure_signal(gateway):
+    import asyncio
+    from src.llm_gateway.gateway import LLMFailureSignal
+
+    class _Chunk:
+        def __init__(self, content, usage=None):
+            self.choices = [SimpleNamespace(delta=SimpleNamespace(content=content))]
+            self.usage = usage
+
+    class _FakeCompletions:
+        async def create(self, **kwargs):
+            async def _gen():
+                yield _Chunk("hello")
+            return _gen()
+
+    class _FakeClient:
+        chat = SimpleNamespace(completions=_FakeCompletions())
+
+    _signal_model(gateway)
+    async def _run():
+        with patch.object(gateway, "_is_circuit_open", return_value=False), \
+                patch("src.llm_gateway.gateway.AsyncOpenAI", return_value=_FakeClient()), \
+                patch.object(gateway, "_reset_fail"), \
+                patch.object(gateway, "_log_usage"):
+            signaled = [x async for x in gateway.chat_stream_signaled(
+                [{"role": "user", "content": "hi"}], caller="test")]
+            legacy = [x async for x in gateway.chat_stream(
+                [{"role": "user", "content": "hi"}], caller="test")]
+            return signaled, legacy
+    items, legacy = asyncio.run(_run())
+    assert items == ["hello"] and not any(isinstance(x, LLMFailureSignal) for x in items)
+    assert legacy == ["hello"]
+
+
+def test_chat_additive_failure_signal(gateway):
+    from src.llm_gateway.gateway import LLMFailureSignal
+    _signal_model(gateway)
+    with patch.object(gateway, "_is_circuit_open", return_value=False), \
+            patch.object(gateway, "_get_client", side_effect=RuntimeError("down")), \
+            patch.object(gateway, "_record_fail"), \
+            patch.object(gateway, "_log_usage"), \
+            patch.object(gateway, "_failover_params",
+                         return_value={"cooldown_min": 30, "fail_threshold": 5,
+                                       "retry_wait_s": 0, "_ts": 0}):
+        resp = gateway.chat([{"role": "user", "content": "hi"}], retries=0, caller="test")
+    assert resp.content == "" and resp.usage == {"error": "所有 provider 不可用"}
+    assert isinstance(resp.failure, LLMFailureSignal)
+

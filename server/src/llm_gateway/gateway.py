@@ -1,7 +1,7 @@
 """LLM 网关 -- 平台所有 AI 调用的唯一入口。
 
 国内模型 DeepSeek(主) + GLM(备)，路由+容灾+工具白名单+用量日志。
-按 priority 全局主备容灾（2026-08-07 移除 tier 分级 + lang 注入）。
+按 llm_model_config.position N 行链容灾（行级熔断 + 指数退避）；核心结构化失败信号供 P0-4 代理映射 503 FAIL_CLOSED。
 熔断半开探测 + 指数退避（P1.9）；用量写 llm_usage（PG，架构 §8）。
 """
 
@@ -32,12 +32,32 @@ class Tool:
     input_schema: dict
 
 
+# --- 核心结构化失败信号（D35 P0-3：层2 D01 核心单源，不进 M04 词表） ---
+
+LLM_FAILURE_REASON_ALL_PROVIDERS_UNAVAILABLE = "all_providers_unavailable"
+LLM_FAILURE_DETAIL_ALL_PROVIDERS_UNAVAILABLE = "（所有 provider 不可用）"
+
+
+@dataclass(frozen=True)
+class LLMFailureSignal:
+    """LLMGateway 核心结构化失败信号：同步与流式共用，纯 stdlib JSON 可序列化。
+
+    P0-4 M13 代理按类型映射 503 FAIL_CLOSED，禁按文案匹配；旧链逐字冻结。
+    """
+    reason: str = LLM_FAILURE_REASON_ALL_PROVIDERS_UNAVAILABLE
+    detail: str = LLM_FAILURE_DETAIL_ALL_PROVIDERS_UNAVAILABLE
+
+    def to_dict(self) -> dict[str, str]:
+        return {"reason": self.reason, "detail": self.detail}
+
+
 @dataclass
 class LLMResponse:
     content: str
     tool_calls: list[dict] | None = None
     usage: dict = field(default_factory=dict)
     raw: Any = None
+    failure: LLMFailureSignal | None = None
 
 
 # --- 工具白名单（分层，按 RBAC 角色） ---
@@ -109,7 +129,7 @@ class LLMGateway:
     """LLM 网关。"""
 
     def __init__(self, config_path: str | Path | None = None):
-        self._models = self._load_models_from_db()  # list[dict] 按 priority 排序
+        self._models = self._load_models_from_db()  # list[dict] 按 position 排序
         if not self._models:
             logger.warning("LLM 网关初始化：无 enabled 模型")
         self._failover = self._load_failover_config(config_path)
@@ -356,6 +376,20 @@ class LLMGateway:
         async for chunk in self._do_chat_stream(messages, openai_tools, caller):
             yield chunk
 
+    async def chat_stream_signaled(self, messages: list[dict], *,
+                                   tools: list[Tool] | None = None,
+                                   role: Role = "viewer",
+                                   perms: set | None = None,
+                                   caller: str | None = None,
+                                   ) -> AsyncGenerator[str | LLMFailureSignal, None]:
+        """结构化信号流：正常产出 str 帧，所有 provider 失败末帧产出且仅产出一次 LLMFailureSignal。"""
+        self._check_input_chars(messages)
+        openai_tools = self._filter_tools(role, tools, perms)
+        self._ensure_models()
+        messages = self._truncate_messages(messages, self._models[0].get("max_input_tokens"))
+        async for item in self._do_chat_stream_signaled(messages, openai_tools, caller):
+            yield item
+
     # ── 内部执行 ──
 
     def _do_chat(self, messages: list[dict],
@@ -398,11 +432,20 @@ class LLMGateway:
             # 指数退避（最后一次不睡）——批50：retry_wait_s 读参数缓存（system_config 真源）
             if attempt < max_attempts:
                 time.sleep(self._failover_params()["retry_wait_s"] * (2 ** attempt))
-        return LLMResponse(content="", usage={"error": "所有 provider 不可用"})
+        return LLMResponse(content="",
+                           usage={"error": "所有 provider 不可用"},
+                           failure=LLMFailureSignal())
 
     async def _do_chat_stream(self, messages: list[dict],
                               openai_tools: list[dict], caller: str | None) -> AsyncGenerator[str, None]:
-        """流式调 LLM。批50：N 行链（同 _do_chat）+行级熔断键。"""
+        """旧链包装：将结构化失败信号还原为既有文案帧，consumer-visible 行为逐字不变。"""
+        async for item in self._do_chat_stream_signaled(messages, openai_tools, caller):
+            yield item.detail if isinstance(item, LLMFailureSignal) else item
+
+    async def _do_chat_stream_signaled(self, messages: list[dict],
+                                       openai_tools: list[dict], caller: str | None
+                                       ) -> AsyncGenerator[str | LLMFailureSignal, None]:
+        """流式调 LLM。批50：N 行链（同 _do_chat）+行级熔断键；失败末帧为结构化信号。"""
         for conf in self._models:
             prov = f"{conf['provider']}:{conf['id']}"
             if self._is_circuit_open(prov):
@@ -443,7 +486,7 @@ class LLMGateway:
                 self._log_usage(conf["provider"], conf["model"], 0, 0, latency,
                                 success=False, error_type=type(e).__name__, caller=caller)
                 continue
-        yield "（所有 provider 不可用）"
+        yield LLMFailureSignal()
 
     # ── 辅助 ──
 

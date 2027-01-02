@@ -43,6 +43,12 @@ DAG = {
         "data_platform/agent_event_vocab.py", "data_platform/perms.py",
         "agent_platform/peer_auth.py", "agent_platform/token_broker.py",
     },
+    # M12（P0-3）：§1 M12 允许边集合；本批实际只 import M00/M01/M05/M25（严格子集，不启 M08）
+    "agent_platform/session_service.py": {
+        "quant_common/agent_dto.py", "quant_common/errors.py",
+        "data_platform/perms.py", "data_platform/agent_store.py",
+        "agent_platform/uds_launcher.py", "agent_platform/entry_gate.py",
+    },
 }
 _SQL_OWNERS = {
     "data_platform/agent_store.py": ("agent_conversation", "agent_message",
@@ -136,6 +142,8 @@ class TestOwnershipAndDag:
             ("agent_platform/key_supply.py", "from src.data_platform.perms import permissions_for_user_id"),
             ("data_platform/agent_audit.py", "from src.data_platform.agent_store import controlled_transaction"),
             ("agent_platform/peer_auth.py", "from src.data_platform.agent_event_vocab import PEER_DENIED_REASON"),
+            ("agent_platform/session_service.py", "from src.data_platform.agent_event_vocab import MESSAGE_ROLES"),
+            ("agent_platform/session_service.py", "from src.quant_common.redis_client import get_redis"),
         ]
         for rel, line in cases:
             mutated = dict(sources)
