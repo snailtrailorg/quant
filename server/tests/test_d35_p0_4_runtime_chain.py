@@ -615,3 +615,14 @@ def test_m16_http_over_uds_loopback_and_denial_mapping(monkeypatch):
     out = llm_proxy.dispatch(object(),
                              {"op": errors.MODEL_RPC_CHAT, "params": {"user_id": "attacker"}})
     assert out["status_code"] == 403 and out["code"] == "TOOL_DENIED"
+
+
+def test_launcher_unit_argv_matches_uds_launcher_main():
+    """launcher 单元唯一位置参数是 %i（__main__ 把 sys.argv[1] 当实例名，多一字即崩）。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    unit = (root / "server/scripts/systemd/quant-agent-launcher@.service").read_text(encoding="utf-8")
+    lines = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
+    assert len(lines) == 1
+    assert lines[0].endswith("/bin/run-current -m src.agent_platform.uds_launcher %i")

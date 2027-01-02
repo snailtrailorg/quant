@@ -12,7 +12,7 @@ EnvironmentFile=/data/websites/snailtrail.cc/quant/shared/.env
 # 用 env 前缀保证 M28 密钥目录显式注入且不被 shared/.env 覆盖。
 # 可信 launcher 四实例：token-broker / session / llm-proxy / mcp-gateway
 # 由 M08 bind_uds(quant:quant-agent 0660) + handoff_fd(--fd) 单进程 exec 进入目标服务
-ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=/data/websites/snailtrail.cc/quant/shared/agent_keys /data/websites/snailtrail.cc/quant/bin/run-current -m src.agent_platform.uds_launcher main %i
+ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=/data/websites/snailtrail.cc/quant/shared/agent_keys /data/websites/snailtrail.cc/quant/bin/run-current -m src.agent_platform.uds_launcher %i
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30

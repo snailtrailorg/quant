@@ -73,6 +73,8 @@ mode_target() {
     grep -qxF "EnvironmentFile=$ROOT/shared/.env" "$f" || fail "$f 缺 EnvironmentFile=<root>/shared/.env"
     grep -qF "ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys " "$f" \
       || fail "$f 缺 QUANT_AGENT_KEY_DIR 注入"
+    grep -qF "$ROOT/bin/run-current -m src.agent_platform.uds_launcher %i" "$f" \
+      || fail "$f launcher argv 与 uds_launcher.__main__ 单参入口不一致"
   done
   for f in "$CUR/scripts/systemd/quant-web-api@.service" "/etc/systemd/system/quant-web-api@.service"; do
     grep -qF "ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=$ROOT/shared/agent_keys " "$f" \

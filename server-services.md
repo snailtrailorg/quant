@@ -28,7 +28,7 @@
 
 ## 单元形态
 - 存量单元 `ExecStart=/data/.../quant/bin/run-current -m src.…`；`WorkingDirectory=.../shared`（禁穿 server 链接——版本收敛断言前提）；`EnvironmentFile=shared/.env`
-- 可信 launcher 模板 `quant-agent-launcher@.service`：`(quant, quant-agent, ∅)` + `EnvironmentFile=<root>/shared/.env` + `ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=<root>/shared/agent_keys bin/run-current -m src.agent_platform.uds_launcher main %i`（`env` 前缀绕开 systemd `EnvironmentFile=` 高于 `Environment=` 的优先级），以 M08 `bind_uds`+`handoff_fd`（`os.execv`）单进程 exec 进入 `server/scripts/agent_service_entry.py`；`quant-web-api@.service` 同以 `env` 前缀注入 `QUANT_AGENT_KEY_DIR` 供 M27 同进程签发 UserRequestToken；禁 `uvicorn --uds`（内部强制 `chmod 0666`）
+- 可信 launcher 模板 `quant-agent-launcher@.service`：`(quant, quant-agent, ∅)` + `EnvironmentFile=<root>/shared/.env` + `ExecStart=/usr/bin/env QUANT_AGENT_KEY_DIR=<root>/shared/agent_keys bin/run-current -m src.agent_platform.uds_launcher %i`（`env` 前缀绕开 systemd `EnvironmentFile=` 高于 `Environment=` 的优先级），以 M08 `bind_uds`+`handoff_fd`（`os.execv`）单进程 exec 进入 `server/scripts/agent_service_entry.py`；`quant-web-api@.service` 同以 `env` 前缀注入 `QUANT_AGENT_KEY_DIR` 供 M27 同进程签发 UserRequestToken；禁 `uvicorn --uds`（内部强制 `chmod 0666`）
 - 低信任 M17 单元 `quant-agent-orchestrator.service`：`(quant-agent, quant-agent, ∅)` + `RestrictAddressFamilies=AF_UNIX` + `NoNewPrivileges=yes` + `WorkingDirectory=<root>/bin`（仅启动前目录、非 cwd 真源）+ `Environment=QUANT_AGENT_PEER_DENIED_REASON=<M04 字面量>`（打包期生成器注入），经 `bin/run-current-agent` 以系统 `/usr/bin/python3.12` 纯 stdlib 自绑 socket 并直接调 M07 `bind_peer`
 - `bin/run-current` 与 `bin/run-current-agent` 共享同一 cwd 解析片段 `CUR=$(readlink -f "$ROOT/server"); cd "$CUR"` ⇒ 全部进程 `/proc/<pid>/cwd == releases/<id>`
 - 单元变更只经发布管道 quant-install-units 通道（A06 波次：加单元须进波次清单）
