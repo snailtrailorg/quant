@@ -94,9 +94,21 @@ if [ ! -L "$Q/server" ]; then
   ln -s "$Q/releases/$INIT_ID" "$Q/server"
 fi
 
-echo "== 9 单元装位（run-current 形态 9 单元同款；daemon-reload）=="
-install -m 644 -o root -g root "$REPO"/server/scripts/systemd/quant-*.service /etc/systemd/system/
+echo "== 9 单元装位（run-current 形态存量单元；M17 仓库模板含占位，不直装 /etc）=="
+for f in "$REPO"/server/scripts/systemd/quant-*.service; do
+  [ "$(basename "$f")" = "quant-agent-orchestrator.service" ] && continue
+  install -m 644 -o root -g root "$f" /etc/systemd/system/
+done
 systemctl daemon-reload
+
+echo "== 9.1 M17 生成态单元装位（走 quant-install-units，仓库模板零字面量）=="
+REL=$(basename "$(readlink -f "$Q/server")")
+M17="$Q/releases/$REL/scripts/systemd/quant-agent-orchestrator.service"
+if [ -f "$M17" ] && ! grep -q '^@QUANT_AGENT_PEER_ENV@$' "$M17"; then
+  /usr/local/sbin/quant-install-units "$REL"
+else
+  echo "  （当前 release 无生成态 M17 单元，由后续 release 通道装位）"
+fi
 
 echo "== 9.5 M28 密钥材料注入（P0-4 launcher/web-api fail-closed 前置；已注入幂等跳过）=="
 install -m 700 -o quant -g quant "$REPO/deploy/scripts/inject-agent-keys.sh" "$Q/shared/.inject-agent-keys.sh"

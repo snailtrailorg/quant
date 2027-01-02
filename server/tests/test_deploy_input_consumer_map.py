@@ -38,9 +38,9 @@ _STRONG_SPOT_CHECKS = [
     ("deploy_hub_md_providers", "release.yml", 361, "deploy_hub_md_providers"),
     ("schema_expectations", "test_deploy_blast_radius.py", 38, "schema_expectations"),
     ("deploy_markets", "server/src/md_hub/main.py", 99, "deploy_markets"),
-    ("run-current-agent", "d35_p0_4_acceptance.sh", 374, "PYTHONPATH"),
-    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 338, "scripts/agent_peer_env.sh"),
-    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 366, "@QUANT_AGENT_PEER_ENV@"),
+    ("run-current-agent", "d35_p0_4_acceptance.sh", 375, "PYTHONPATH"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 339, "scripts/agent_peer_env.sh"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 367, "@QUANT_AGENT_PEER_ENV@"),
     ("UNIT_TABLE", "release.yml", 173, "UNIT_TABLE"),
     ("UNIT_TABLE", "run_scenarios.sh", 227, "quant-agent-launcher@.service"),
     ("QUANT_AGENT_PEER_DENIED_REASON", "orchestrator.py", 36, "PEER_DENIED_REASON"),
@@ -51,9 +51,9 @@ _STRONG_SPOT_CHECKS = [
 
 # P0-4 新增行锚逐行精确断言（不用 ±50 窗口，防锚漂到邻近断言仍假绿）
 _P04_EXACT_ANCHORS = [
-    ("run-current-agent", "d35_p0_4_acceptance.sh", 374, "PYTHONPATH"),
-    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 338, "scripts/agent_peer_env.sh"),
-    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 366, "@QUANT_AGENT_PEER_ENV@"),
+    ("run-current-agent", "d35_p0_4_acceptance.sh", 375, "PYTHONPATH"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 339, "scripts/agent_peer_env.sh"),
+    ("agent_peer_env.sh", "d35_p0_4_acceptance.sh", 367, "@QUANT_AGENT_PEER_ENV@"),
     ("UNIT_TABLE", "run_scenarios.sh", 227, "quant-agent-launcher@.service"),
     ("QUANT_AGENT_PEER_DENIED_REASON", "d35_p0_4_acceptance.sh", 99, "quant-agent-orchestrator.service.d"),
 ]

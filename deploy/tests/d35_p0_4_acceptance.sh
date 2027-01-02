@@ -108,6 +108,7 @@ PY
     /usr/local/sbin/quant-install-units "$REL" 2>&1) && fail "launcher 缺 EnvironmentFile 未被拒"
   [[ "$out" == *"缺 EnvironmentFile"* ]] || fail "launcher 拒放原因不符: $out"
   [ -z "$(ls -A "$SCRATCH/units")" ] || fail "拒放后仍写入单元"
+  rm -f "$SCRATCH/releases/$REL/scripts/systemd/quant-agent-launcher@.service"
 
   printf '[Service]\nUser=quant-agent\nGroup=quant-agent\n@QUANT_AGENT_PEER_ENV@\n' \
     > "$SCRATCH/releases/$REL/scripts/systemd/quant-agent-orchestrator.service"
