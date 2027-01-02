@@ -29,7 +29,7 @@
 ## 当前下一待办与未排期项
 
 - **下一待办（运维动作）**：V2-4b 限流 fail-closed 灰度启用——`system_config.rate_limit_fail_closed_enabled` 由 seed 默认 false（fail-open）置 true，补 SELECT 断言与 staging 开态 Valkey 故障注入证据链；判据与指针见 `flow/待办.md` 进行中行。
-- **下一架构批次（设计阶段）**：D35 智能体平台按 `flow/审查/D35-顶层复审与重分层计划.md` §四逐批推进，当前 L0 闸 1 已 PASS、可推进性闸已闭合，下一步立项 P0-0（全站权限严格模式 + 层0 `ApiErrorBase` + seed 单源）；仅审「L0 + 当批 L2 切片」，裁定史在 `flow/decisions.md`。
+- **下一架构批次（设计阶段）**：D35 智能体平台按 `flow/审查/D35-顶层复审与重分层计划.md` §四逐批推进，P0-0（批252）/P0-0.5/P0-1（批253）/P0-2（批254）均已上产并完成真机验收，下一步立项 P0-3（Session Service 库级落地 + LLMGateway 核心结构化流式失败信号）；仅审「L0 + 当批 L2 切片」，裁定史在 `flow/decisions.md`。
 - **未排期项**（见 `flow/待办.md` 二～五节）：D32-P5 残余、D32-P7 销账、D32-P6 非结构化研究评估及各项观察/遗留债按指针推进。
 - **外部 gate**：币安/欧易 API 未开通（不阻塞开发与已上产主线）。
 
