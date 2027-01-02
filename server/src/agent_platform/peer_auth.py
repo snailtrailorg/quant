@@ -51,9 +51,23 @@ class PeerWhitelistRow:
     allowed_targets: tuple[tuple[str, str, str | None], ...] = ()
 
 
-# P0-1 生产白名单：尚无已装位并实测的业务 UDS 调用对象 → 零行；
-# 按真实调用对象落地批次增行（测试以 monkeypatch 注入夹具）。
-WHITELIST: tuple[PeerWhitelistRow, ...] = ()
+# P0-2 白名单：仅按本批真实落地并实测的验收探针 UDS 对象（类① M09 / 类② M25）增行；
+# 无运行期业务监听，P0-4 启用批以真实服务对象行替换并退役探针行。
+# 探针单元由 deploy/tests/d35_p0_2_acceptance.sh 以真实 systemd 身份运行。
+WHITELIST: tuple[PeerWhitelistRow, ...] = (
+    PeerWhitelistRow(
+        "quant-p02-token-client.service", "agent-token-broker.sock", "POST", None,
+        (("agent-p02-target.sock", "POST", None),),
+    ),
+    PeerWhitelistRow(
+        "quant-p02-entry-server.service", "agent-token-broker.sock", "POST", None,
+        (),
+    ),
+    PeerWhitelistRow(
+        "quant-p02-entry-client.service", "agent-p02-target.sock", "POST", None,
+        (),
+    ),
+)
 
 _LIB_CACHE = None
 _LIB_TRIED = False

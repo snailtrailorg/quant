@@ -294,7 +294,7 @@ export const sse = (() => {
           headers: token ? { Authorization: `Bearer ${token}` } : {},
           signal: ctrl.signal,
         })
-        if (resp.status === 401) {   // 与 axios 共消费唯一判定；AUTH_UNAVAILABLE 保留 token 但停止本次循环
+        if (resp.status === 401) {   // 与 axios 共消费唯一判定；AUTH_UNAVAILABLE / CREDENTIAL_REPLAY 保留 token，ACCOUNT_UNAVAILABLE 清登录态
           const body = await resp.json().catch(() => ({}))
           if (isLoginExpired401(body.code)) {
             localStorage.removeItem('token')

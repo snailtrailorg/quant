@@ -1,5 +1,10 @@
 account_permission :: login_key,allowed_categories,allowed_exchanges,allowed_boards,is_st_allowed,convertible_allowed,created_at,updated_at
 account_snapshot :: id,ts,total_value,daily_pnl,initial_capital,available_cash,margin_used,equity,account_code
+agent_approval :: approval_id,conversation_id,actor_user_id,tool_name,normalized_args,request_hash,approval_nonce,state,lease_owner,lease_expires_at,result_key,outcome_status,outcome_result,outcome_error,created_at,updated_at
+agent_audit :: event_seq,created_at,actor_user_id,action,target,outcome,ts,detail_digest,kid,prev_hash,entry_hash
+agent_channel_session_ref :: id,actor_user_id,conversation_id,channel,channel_ref,created_at,updated_at
+agent_conversation :: conversation_id,actor_user_id,origin_channel,created_at,updated_at
+agent_message :: id,conversation_id,actor_user_id,role,content,created_at
 alembic_version :: version_num
 alert_channel_sub :: id,channel,target,categories,min_level,enabled,updated_at
 alert_user_sub :: id,user_id,categories,min_level,enabled,created_at,updated_at,channels

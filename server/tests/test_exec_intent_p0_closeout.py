@@ -1071,4 +1071,4 @@ def test_schema_expectations_contains_0233_and_excludes_dev_probe_tables():
     assert {"intent_id", "slice_index"} <= exp["order_log"]
     assert "intent_id" in exp["paper_trade_log"]
     assert "_ctx_probe" not in exp and "b189_counts" not in exp
-    assert len(exp) == 121   # HEAD 120 张表 + 0233 唯一新表 exec_intent_slice（防再次混入 dev 临时表）
+    assert len(exp) == 126   # HEAD 120 + 0233 exec_intent_slice + 0235 五张 agent_* 表（防再次混入 dev 临时表）

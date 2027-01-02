@@ -756,8 +756,8 @@ class TestMigration0137Shape:
             mod = importlib.import_module(f"migrations.versions.{p.stem}")
             revs[mod.revision] = str(mod.down_revision)
         heads = set(revs) - set(revs.values())
-        # 0228（策略类型重定义 combo/python + 删 factor_def.domain）；前序 0227（预置因子前缀）
-        assert heads == {"0234"}, f"head 不是唯一 0234：{sorted(heads)}"
+        # 批254 D35 P0-2：0235（智能体四表 + agent_audit 月分区哈希链）接续 0234
+        assert heads == {"0235"}, f"head 不是唯一 0235：{sorted(heads)}"
 
     def test_expand_only_no_ddl(self):
         """expand-only：upgrade 零 DDL（阶段 4 破坏性门不拦；回滚只回代码）。"""

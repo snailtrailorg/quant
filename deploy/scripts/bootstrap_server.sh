@@ -5,8 +5,11 @@
 # 性质：纯加法零服务影响；此后常态部署=root-ssh 零依赖（deploy 密钥+sudoers 白名单）
 # 前置：SRC 扁平工件目录已就位（默认 /home/michael/3b2；用
 #       SRC=<dir> sudo bash bootstrap_server.sh 覆盖——dir 根下须直接有 15 只 quant-* wrapper、
-#       run-current、sudoers-quant-deploy.j2、tmpfiles-quant.conf 与 deploy/tests/d35_p0_1_acceptance.sh）
+#       run-current、sudoers-quant-deploy.j2、tmpfiles-quant.conf、deploy/tests/d35_p0_1_acceptance.sh）
 #       D35 P0-1 验收：装位与上产后由 michael sudo bash <SRC>/d35_p0_1_acceptance.sh --target
+#       D35 P0-2 验收：SRC 另扁平携带 deploy/tests/d35_p0_2_acceptance.sh、
+#       deploy/scripts/inject-agent-keys.sh、deploy/scripts/agent_audit_partitions.sh，
+#       上产后由 michael sudo bash <SRC>/d35_p0_2_acceptance.sh --target
 # 幂等说明（web 工件化批 2026-08-30 增量）：wrapper 重装=sudoers 重写=幂等覆盖；
 #       web 迁移段三分支（链接在=no-op/目录在=迁移/不存在=no-op）。
 # ====================================================================

@@ -72,8 +72,26 @@ def test_m08_no_second_peercontext_producer_and_uses_bind_peer():
     assert not _m08_calls_bind_peer(broken)
 
 
-def test_production_whitelist_zero_rows():
-    assert peer_auth.WHITELIST == ()
+def test_p0_2_probe_whitelist_exact_rows():
+    """批254 同批重写：P0-2 仅按实测验收探针 UDS 对象增行，P0-1 探针单元仍零命中。"""
+    assert [(r.peer_unit, r.target, r.method, r.rpc_method) for r in peer_auth.WHITELIST] == [
+        ("quant-p02-token-client.service", "agent-token-broker.sock", "POST", None),
+        ("quant-p02-entry-server.service", "agent-token-broker.sock", "POST", None),
+        ("quant-p02-entry-client.service", "agent-p02-target.sock", "POST", None),
+    ]
+    assert not peer_auth.authorize_peer(
+        peer_auth.PeerContext(1, "quant-peer-probe.service"), "agent-token-broker.sock", "POST")
+
+
+def test_p0_2_whitelist_reverse_rejection():
+    """反向拒放自证：非白名单单元/错 target/错 rpc_method 均零命中。"""
+    for unit, target, method, rpc in (
+        ("quant-agent.service", "agent-token-broker.sock", "POST", None),
+        ("quant-p02-token-client.service", "agent-p02-target.sock", "POST", None),
+        ("quant-p02-token-client.service", "agent-token-broker.sock", "GET", None),
+        ("quant-p02-entry-client.service", "agent-p02-target.sock", "POST", "tools_call"),
+    ):
+        assert peer_auth.authorize_peer(peer_auth.PeerContext(1, unit), target, method, rpc) is False
 
 
 def test_normalize_target_triple_mapping_and_idempotent():

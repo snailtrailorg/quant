@@ -74,6 +74,7 @@ sudo -u quant bash -c 'set -a && source /data/websites/snailtrail.cc/quant/share
 
 - **root/michael 退出管道**：deploy 用户经 sudoers 白名单调 **15 名 wrapper**（三别名：`QUANT_DEPLOY_ROOT` 8 / `QUANT_DEPLOY_SYS` 1 / `QUANT_DEPLOY_QUANT` 6，唯一真源 `deploy/templates/sudoers-quant-deploy.j2`）；bootstrap 装位属主 13 只 `root:root` + 2 只 `quant:quant`（`quant-dbro`/`quant-hbcheck`）；仓库 `wrappers/quant-*` 16 个另含不装位、不进 sudoers 的沙箱专用 `quant-hbfile`——无裸 systemctl/裸 alembic/裸 psql。**wrapper 内容变更不进 release 管道，须 michael 重装位才生效**
 - **D35 P0-1 真机验收脚本投递**：`deploy/tests/d35_p0_1_acceptance.sh` 属 SRC 扁平工件（置于 `<SRC>/d35_p0_1_acceptance.sh`，不装 `/usr/local/sbin`、不进 sudoers）；装位与上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_1_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_1_acceptance.sh --control`
+- **D35 P0-2 真机验收脚本投递**：`deploy/tests/d35_p0_2_acceptance.sh` 与辅助脚本 `deploy/scripts/inject-agent-keys.sh`、`deploy/scripts/agent_audit_partitions.sh` 同以 SRC 扁平工件投递（置于 `<SRC>/` 根下，不装 `/usr/local/sbin`、不进 sudoers、不进 release 切片）；上产后由 michael 在目标机跑 `sudo bash <SRC>/d35_p0_2_acceptance.sh --target`，控制机跑 `bash deploy/tests/d35_p0_2_acceptance.sh --control`
 - **新服务器装机**：`deploy/scripts/bootstrap_server.sh`（一次性加法：deploy 用户/sudoers/wrappers/单元/tmpfiles.d）；本地彩排环境 `bootstrap_staging.sh`。bootstrap 同时安装 `/usr/lib/tmpfiles.d/quant.conf`（`d /run/quant 1775 quant quant-agent -`，root:root 644）并 `systemd-tmpfiles --create`（/run/quant sticky 1775 防低信任域替换可信域 socket）
 - **迁移**：随 release 自动走 quant-alembic-wrapper（timeout+ON_ERROR_STOP+破坏性 DDL 门）
 
